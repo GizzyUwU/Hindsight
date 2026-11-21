@@ -5,7 +5,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 export type ByteMode = 'question' | 'note' | 'info';
-export type ByteMood = 'wave' | 'happy' | 'nerd';
+/** Matches `static/byte/byte-<mood>.png`: wave (default), happy (excited), nerd (smart), dumb (confused). */
+export type ByteMood = 'wave' | 'happy' | 'nerd' | 'dumb';
 
 export interface BytePrompt {
   mode: ByteMode;
@@ -31,6 +32,27 @@ export interface Recap {
   projects: RecapProject[];
 }
 
+export interface DaemonStatus {
+  version: string;
+  uptime_s: number;
+  event_count: number;
+  pending_events: number;
+  last_sync_at: string | null;
+  logged_in: boolean;
+  /** Set after `hindsight-daemon login`; missing on older daemons. */
+  username?: string | null;
+  /** Slack ID shared by Hack Club Auth at sign-in. */
+  slack_id?: string | null;
+  snoozed_until: string | null;
+  attention_window_s: number;
+}
+
+export interface SlackProfile {
+  slack_id: string;
+  display_name: string | null;
+  image_url: string | null;
+}
+
 /** True when running inside the Tauri webview (false in a plain browser `vite dev` tab). */
 export const inTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -39,14 +61,72 @@ export const byteSubmit = (text: string) => invoke<void>('byte_submit', { text }
 export const byteSkip = () => invoke<void>('byte_skip');
 export const byteDismiss = () => invoke<void>('byte_dismiss');
 export const getRecap = () => invoke<Recap>('get_recap');
+export const getStatus = () => invoke<DaemonStatus>('get_status');
+/** Slack picture and display name, looked up by Slack ID (cached per session in Rust). */
+export const getSlackProfile = (slackId: string) =>
+  invoke<SlackProfile>('get_slack_profile', { slackId });
+/** Opens the Byte popup in note mode. */
+export const openNote = () => invoke<void>('open_note');
+/** Records a snapshot; Byte confirms (or explains the failure) in its popup. */
+export const takeSnapshot = () => invoke<void>('take_snapshot');
+export const snoozeByte = (minutes: number) => invoke<void>('snooze_byte', { minutes });
 
 export const onBytePrompt = (cb: (p: BytePrompt) => void): Promise<UnlistenFn> =>
   listen<BytePrompt>('byte:prompt', (e) => cb(e.payload));
 
-/** `3725` -> `1 h 02 m`; `540` -> `9 m`; `0` -> `0 m`. */
+/** `3725` -> `1h 02m`; `540` -> `9m`; `0` -> `0m`. */
 export function formatDuration(seconds: number): string {
   const minutes = Math.floor(Math.max(0, seconds) / 60);
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
-  return h > 0 ? `${h} h ${String(m).padStart(2, '0')} m` : `${m} m`;
+  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
 }
+
+/** `'14:05'` -> 845 (minutes after midnight). */
+export function clockMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+/** `'2026-11-21'` for a local Date. */
+export function isoDay(date: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
+}
+
+/** `'2026-11-21'` read as a local date, never shifted by time zone. */
+export function localDate(isoDate: string): Date {
+  const [y, mo, d] = isoDate.split('-').map(Number);
+  return new Date(y, mo - 1, d);
+}
+
+/** `2026-11-21` -> `Saturday, 21 November`. */
+export function formatDay(isoDate: string): string {
+  const date = localDate(isoDate);
+  if (Number.isNaN(date.getTime())) return isoDate;
+  const weekday = date.toLocaleDateString('en-GB', { weekday: 'long' });
+  const rest = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+  return `${weekday}, ${rest}`;
+}
+
+/** `2026-11-21` -> `Sat 21 Nov`. */
+export function formatShortDay(isoDate: string): string {
+  return localDate(isoDate).toLocaleDateString('en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short'
+  });
+}
+
+/** "just now", "4 min ago", "2 h ago". */
+export function ago(iso: string | null, now = Date.now()): string | null {
+  if (!iso) return null;
+  const min = Math.round((now - new Date(iso).getTime()) / 60000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  return `${Math.round(min / 60)} h ago`;
+}
+
+/** `14:05` in the user's own clock style. */
+export const formatClock = (date: Date): string =>
+  date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });

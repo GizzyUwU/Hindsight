@@ -1,4 +1,4 @@
-//! Hindsight desktop app: tray icon, the Byte popup and the recap window.
+//! Hindsight desktop app: tray icon, the Byte popup and the dashboard window.
 //!
 //! The app is a thin client of the local daemon (`hindsight-daemon run`). It reads the
 //! daemon's token file and talks to `127.0.0.1` itself, so the webview never sees the token.
@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use hindsight_core::api::{ByteNextResponse, CheckinRequest, NoteRequest, Recap, SnoozeRequest};
+use hindsight_core::api::{
+    ByteNextResponse, CheckinRequest, DaemonStatus, NoteRequest, Recap, SnoozeRequest,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -38,7 +40,7 @@ pub struct BytePrompt {
     pub mode: Mode,
     pub id: Option<Uuid>,
     pub text: String,
-    /// `wave`, `happy` or `nerd` (matches `static/byte/byte-<mood>.png`).
+    /// `wave`, `happy`, `nerd` or `dumb` (matches `static/byte/byte-<mood>.png`).
     pub mood: String,
     pub project: Option<String>,
 }
@@ -68,6 +70,8 @@ impl BytePrompt {
 struct AppState {
     prompt: Mutex<Option<BytePrompt>>,
     client: reqwest::Client,
+    /// The last Slack profile looked up, so Cachet is asked once per session.
+    slack: Mutex<Option<SlackProfile>>,
 }
 
 impl AppState {
@@ -78,6 +82,7 @@ impl AppState {
             .unwrap_or_default();
         Self {
             prompt: Mutex::new(None),
+            slack: Mutex::new(None),
             client,
         }
     }
@@ -203,8 +208,8 @@ fn hide_byte(app: &AppHandle) {
     }
 }
 
-fn show_recap(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("recap") {
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
@@ -245,7 +250,7 @@ async fn byte_submit(
         // Keep the user informed instead of silently dropping what they wrote.
         Err(e) => show_byte(
             &app,
-            BytePrompt::info(format!("Could not save that: {e}"), "nerd"),
+            BytePrompt::info(format!("Could not save that: {e}"), "dumb"),
         ),
     }
     Ok(())
@@ -279,6 +284,112 @@ async fn get_recap(state: State<'_, AppState>) -> Result<Recap, String> {
     get_json(&state.client, "/v1/recap/today").await
 }
 
+// ---- Slack profile ---------------------------------------------------------------------------
+
+/// Hack Club's Slack profile cache (https://cachet.dunkirk.sh): picture and name by Slack ID.
+const CACHET_URL: &str = "https://cachet.dunkirk.sh";
+
+/// Mirrors `SlackProfile` in `src/lib/api.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackProfile {
+    pub slack_id: String,
+    pub display_name: Option<String>,
+    pub image_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachetUser {
+    display_name: Option<String>,
+    real_name: Option<String>,
+    image_url: Option<String>,
+}
+
+/// Slack IDs look like `U062UG485EE`; anything else never leaves the app.
+fn valid_slack_id(id: &str) -> bool {
+    (9..=12).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+#[tauri::command]
+async fn get_slack_profile(
+    state: State<'_, AppState>,
+    slack_id: String,
+) -> Result<SlackProfile, String> {
+    if !valid_slack_id(&slack_id) {
+        return Err("not a Slack ID".into());
+    }
+    if let Some(p) = state.slack.lock().ok().and_then(|g| g.clone()) {
+        if p.slack_id == slack_id {
+            return Ok(p);
+        }
+    }
+    let user: CachetUser = state
+        .client
+        .get(format!("{CACHET_URL}/users/{slack_id}"))
+        .send()
+        .await
+        .map_err(|_| "cannot reach the Slack profile service".to_string())?
+        .error_for_status()
+        .map_err(|e| format!("Slack profile lookup failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("bad Slack profile response: {e}"))?;
+    let profile = SlackProfile {
+        display_name: user
+            .display_name
+            .filter(|n| !n.trim().is_empty())
+            .or(user.real_name.filter(|n| !n.trim().is_empty())),
+        image_url: user.image_url.filter(|u| u.starts_with("https://")),
+        slack_id,
+    };
+    if let Ok(mut g) = state.slack.lock() {
+        *g = Some(profile.clone());
+    }
+    Ok(profile)
+}
+
+#[tauri::command]
+async fn get_status(state: State<'_, AppState>) -> Result<DaemonStatus, String> {
+    get_json(&state.client, "/v1/status").await
+}
+
+/// Open Byte in note mode (the dashboard's "Write a note").
+#[tauri::command]
+fn open_note(app: AppHandle) {
+    show_byte(&app, BytePrompt::note());
+}
+
+#[tauri::command]
+async fn take_snapshot(app: AppHandle) {
+    snapshot(&app).await;
+}
+
+#[tauri::command]
+async fn snooze_byte(app: AppHandle, minutes: u32) {
+    snooze(&app, minutes).await;
+}
+
+/// Record a snapshot; Byte confirms or explains the failure.
+async fn snapshot(app: &AppHandle) {
+    let client = app.state::<AppState>().client.clone();
+    let prompt = match post_json::<()>(&client, "/v1/snapshot", None).await {
+        Ok(()) => BytePrompt::info("Snapshot saved.", "happy"),
+        Err(e) => BytePrompt::info(format!("Could not save snapshot: {e}"), "dumb"),
+    };
+    show_byte(app, prompt);
+}
+
+/// Silence Byte for a while; Byte confirms or explains the failure.
+async fn snooze(app: &AppHandle, minutes: u32) {
+    let client = app.state::<AppState>().client.clone();
+    let body = SnoozeRequest { minutes };
+    let prompt = match post_json(&client, "/v1/snooze", Some(&body)).await {
+        Ok(()) => BytePrompt::info(format!("Okay, quiet for {}.", snooze_label(minutes)), "wave"),
+        Err(e) => BytePrompt::info(format!("Could not snooze: {e}"), "dumb"),
+    };
+    show_byte(app, prompt);
+}
+
 // ---- tray ---------------------------------------------------------------------------------------
 
 fn snooze_label(minutes: u32) -> String {
@@ -292,7 +403,7 @@ fn snooze_label(minutes: u32) -> String {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let snapshot = MenuItem::with_id(app, "snapshot", "Add snapshot", true, None::<&str>)?;
     let note = MenuItem::with_id(app, "note", "Write a note", true, None::<&str>)?;
-    let recap = MenuItem::with_id(app, "recap", "Today's recap", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Hindsight", true, None::<&str>)?;
 
     let snooze_items = [30u32, 60, 120]
         .iter()
@@ -314,7 +425,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let quit = MenuItem::with_id(app, "quit", "Quit Hindsight", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&snapshot, &note, &recap, &snooze, &sep, &quit])?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&open, &sep, &snapshot, &note, &snooze, &sep2, &quit])?;
 
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("Hindsight")
@@ -333,17 +445,10 @@ fn handle_menu(app: &AppHandle, event: MenuEvent) {
     match id.as_str() {
         "snapshot" => {
             let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let client = app.state::<AppState>().client.clone();
-                let prompt = match post_json::<()>(&client, "/v1/snapshot", None).await {
-                    Ok(()) => BytePrompt::info("Snapshot saved.", "happy"),
-                    Err(e) => BytePrompt::info(format!("Could not save snapshot: {e}"), "nerd"),
-                };
-                show_byte(&app, prompt);
-            });
+            tauri::async_runtime::spawn(async move { snapshot(&app).await });
         }
         "note" => show_byte(app, BytePrompt::note()),
-        "recap" => show_recap(app),
+        "open" => show_main(app),
         "quit" => app.exit(0),
         other => {
             let Some(minutes) = other
@@ -353,18 +458,7 @@ fn handle_menu(app: &AppHandle, event: MenuEvent) {
                 return;
             };
             let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let client = app.state::<AppState>().client.clone();
-                let body = SnoozeRequest { minutes };
-                let prompt = match post_json(&client, "/v1/snooze", Some(&body)).await {
-                    Ok(()) => BytePrompt::info(
-                        format!("Okay, quiet for {}.", snooze_label(minutes)),
-                        "wave",
-                    ),
-                    Err(e) => BytePrompt::info(format!("Could not snooze: {e}"), "nerd"),
-                };
-                show_byte(&app, prompt);
-            });
+            tauri::async_runtime::spawn(async move { snooze(&app, minutes).await });
         }
     }
 }
@@ -419,7 +513,12 @@ pub fn run() {
             byte_submit,
             byte_skip,
             byte_dismiss,
-            get_recap
+            get_recap,
+            get_status,
+            get_slack_profile,
+            open_note,
+            take_snapshot,
+            snooze_byte
         ])
         // Closing a window only hides it: the app lives in the tray until "Quit".
         .on_window_event(|window, event| {
@@ -455,6 +554,14 @@ mod tests {
         assert!(v["project"].is_null());
         assert_eq!(serde_json::to_value(Mode::Question).unwrap(), "question");
         assert_eq!(serde_json::to_value(Mode::Info).unwrap(), "info");
+    }
+
+    #[test]
+    fn slack_ids_are_checked_before_lookup() {
+        assert!(valid_slack_id("U062UG485EE"));
+        assert!(!valid_slack_id("u062ug485ee"));
+        assert!(!valid_slack_id("../reset"));
+        assert!(!valid_slack_id(""));
     }
 
     #[test]

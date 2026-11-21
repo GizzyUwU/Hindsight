@@ -17,8 +17,8 @@
         "label": "byte",
         "title": "Byte",
         "url": "/byte",
-        "width": 380,
-        "height": 230,
+        "width": 420,
+        "height": 270,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -29,14 +29,15 @@
         "focus": false
       },
       {
-        "label": "recap",
-        "title": "Hindsight - today's recap",
-        "url": "/recap",
-        "width": 520,
-        "height": 640,
-        "minWidth": 360,
-        "minHeight": 420,
-        "visible": false
+        "label": "main",
+        "title": "Hindsight",
+        "url": "/",
+        "width": 1280,
+        "height": 860,
+        "minWidth": 380,
+        "minHeight": 520,
+        "center": true,
+        "visible": true
       }
     ],
     "security": {

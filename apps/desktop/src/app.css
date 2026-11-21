@@ -1,44 +1,97 @@
+/*
+ * Hindsight desktop: one token system for the dashboard and the Byte popup.
+ * Source: design/DESIGN.md. Flat surfaces, no borders or shadows on cards, one accent.
+ *
+ * The accent marks the primary action, counted time, check-ins and the AI share. Nothing else.
+ * Ink marks your own effort and commits. Agent time with nobody there is hatched (never credit).
+ */
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+
 :root {
-  --bg: #fffaf3;
-  --surface: #ffffff;
-  --text: #2b2118;
-  --muted: #7a6a5b;
-  --border: #eadfce;
-  --accent: #ec3750; /* Hack Club red */
-  --accent-text: #ffffff;
-  --human: #338eda;
-  --ai: #a633d6;
-  --shadow: 0 10px 30px rgb(43 33 24 / 0.18);
-  color-scheme: light dark;
+  color-scheme: light;
+
+  --bg: #ffffff;
+  --surface: #f4f4f4;
+  --raised: #ffffff; /* a white well inside a surface card (timeline track, inputs) */
+  --line: #e2e2e2;
+  --line-strong: #cfcfcf;
+  --grid: #ebebeb;
+  --ink: #111111;
+  --muted: #6b6b6b;
+  --faint: #d4d4d4; /* empty sparkline days, inactive bars */
+  --neutral: #8a8a8a; /* single-series bars that are neither effort nor AI (languages, tools) */
+  --accent: #1a4be0;
+  --accent-hover: #1238a8;
+  --accent-ink: #ffffff;
+  --accent-tint: rgb(26 75 224 / 0.16);
+  --hatch: rgb(17 17 17 / 0.22);
+
+  /* the one dark panel per screen */
+  --field: #111111;
+  --field-ink: #ffffff;
+  --field-muted: #a3a3a3;
+  --field-line: #2e2e2e;
+  --field-button: #ffffff;
+  --field-button-ink: #111111;
+
+  --ok: #1f8a4c;
+  --off: #c4352b;
+
+  --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.06), 0 12px 32px rgb(0 0 0 / 0.14);
+
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  --r-bar: 6px;
+  --r-control: 10px;
+  --r-card: 16px;
+
+  --font: 'Geist Variable', system-ui, sans-serif;
+  --mono: 'Geist Mono Variable', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --m-in: 150ms;
+  --m-out: 120ms;
+  --m-press: 90ms;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17171d;
-    --surface: #252429;
-    --text: #f3ede6;
-    --muted: #a79d93;
-    --border: #38363d;
-    --shadow: 0 10px 30px rgb(0 0 0 / 0.5);
-  }
-}
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
 html,
 body {
   margin: 0;
-  height: 100%;
-  font: 15px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  color: var(--text);
+  min-height: 100%;
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink);
   background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
 }
 
 button,
 input,
-textarea {
+textarea,
+select {
   font: inherit;
   color: inherit;
 }
@@ -47,7 +100,332 @@ button {
   cursor: pointer;
 }
 
+img {
+  display: block;
+}
+
+a {
+  color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  a:hover {
+    color: var(--accent-hover);
+  }
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- cards ----------------------------------------------------------------------------- */
+
+.card {
+  min-width: 0;
+  padding: var(--s-5);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-3);
+}
+
+.card-title {
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.card-title--sm {
+  font-size: 17px;
+  letter-spacing: -0.01em;
+}
+
+.card-sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* "Sample" marks a card still fed by mock data inside the real app. */
+.sample {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* A key/value list with hairlines (tokens, evidence, settings). */
+.kv {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.kv > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s-4);
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.kv > div:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.kv dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.kv dd {
+  margin: 0;
+  text-align: right;
+}
+
+/* ---- page header --------------------------------------------------------------------- */
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s-4);
+}
+
+.page-head .eyebrow {
+  display: block;
+  margin-bottom: 6px;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.page-title {
+  font-size: 40px;
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: -0.04em;
+}
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+/* ---- buttons --------------------------------------------------------------------------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  min-height: 44px;
+  padding: 0 20px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    transform var(--m-out) var(--ease),
+    background-color var(--m-out) var(--ease),
+    border-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease);
+}
+
+.btn--primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.btn--field {
+  border-color: transparent;
+  background: var(--field-button);
+  color: var(--field-button-ink);
+  font-weight: 600;
+}
+
+.btn--block {
+  width: 100%;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+    border-color: var(--ink);
+    color: var(--ink);
+    transition-duration: var(--m-in);
+  }
+
+  .btn--primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: transparent;
+    color: var(--accent-ink);
+  }
+
+  .btn--field:hover:not(:disabled) {
+    border-color: transparent;
+    color: var(--field-button-ink);
+    opacity: 0.9;
+  }
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+  transition-duration: var(--m-press);
+}
+
+.btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.btn--primary:disabled {
+  opacity: 1;
+  background: var(--faint);
+  color: var(--muted);
+}
+
+/* A segmented control (Week / Month, attention window). */
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.segmented button {
+  min-height: 38px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 14px;
+  color: var(--muted);
+  transition:
+    background-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease);
+}
+
+.segmented button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .segmented button[aria-pressed='false']:hover {
+    color: var(--ink);
+  }
+}
+
+/* A square icon button (close, copy). */
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  transition:
+    background-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .icon-btn:hover {
+    background: var(--surface);
+    color: var(--ink);
+    transition-duration: var(--m-in);
+  }
+}
+
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* ---- small data marks ---------------------------------------------------------------- */
+
+/* Effort / AI split: ink then accent, 2px surface gap between the two. */
+.split {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+}
+
+.split > span {
+  border-radius: 3px;
+  min-width: 2px;
+}
+
+.split .hand {
+  background: var(--ink);
+}
+
+.split .ai {
+  background: var(--accent);
+}
+
+.hatched {
+  background-color: transparent;
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--hatch) 0 2px,
+    transparent 2px 6px
+  );
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
 }
