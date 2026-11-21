@@ -63,6 +63,12 @@ pub const CONFIRM_SECS: i64 = 30;
 /// out while an agent is working, so someone actually following along keeps earning.
 pub const DEFAULT_CONTRIBUTION_SECS: i64 = 5 * 60;
 
+/// Version of the crediting logic in this module. **Bump it whenever a change here can
+/// credit the same events differently.** The server stores the version (with its configured
+/// windows) and recomputes everyone's stored time when it changes, so no minute stays
+/// credited under rules that no longer apply.
+pub const RULES_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttentionConfig {
     /// Length of the attention window opened by each human signal.

@@ -31,6 +31,19 @@ async fn main() -> Result<()> {
         .context("running migrations")?;
     tracing::info!("migrations applied");
 
+    // Stored time computed under older rules is redone in the background; uploads keep
+    // working meanwhile (each recompute locks only its user, briefly).
+    {
+        let (pool, rules) = (pool.clone(), cfg.attention());
+        tokio::spawn(async move {
+            match hindsight_server::credit::recompute_if_rules_changed(&pool, &rules).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(users = n, "stored time recomputed under current rules"),
+                Err(e) => tracing::error!(error = ?e, "recomputing stored time failed"),
+            }
+        });
+    }
+
     let addr = cfg.bind_addr;
     let app = hindsight_server::router(AppState::new(pool, cfg)?);
     let listener = tokio::net::TcpListener::bind(addr)

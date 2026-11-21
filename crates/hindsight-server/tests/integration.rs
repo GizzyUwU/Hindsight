@@ -285,7 +285,10 @@ async fn migrations_device_flow_uploads_and_stats() {
     assert_eq!(st, StatusCode::OK, "{head}");
     assert_eq!(head["seq"], 0);
     assert!(head["hash"].is_null());
-    assert_eq!(head["rules"], json!({"window_s": 45, "confirm_s": 30}));
+    assert_eq!(
+        head["rules"],
+        json!({"window_s": 45, "confirm_s": 30, "contribution_s": 300})
+    );
 
     let (st, resp) = call(
         &app,
@@ -438,6 +441,33 @@ async fn migrations_device_flow_uploads_and_stats() {
     .await;
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(resp["head"]["seq"], 1, "each device has its own chain");
+    assert_eq!(totals(db.pool.clone()).await, (40, 45, 10));
+
+    // --- stored time follows rule changes ---------------------------------------------------
+    // Minutes credited under rules that no longer apply (here: a stale row) are redone when
+    // the server starts with rules it hasn't recomputed under yet, and only then.
+    let rules = Config::for_tests(db.url.clone()).attention();
+    sqlx::query("UPDATE credited_minutes SET hands_on_s = 0, watching_s = 0")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let n = hindsight_server::credit::recompute_if_rules_changed(&db.pool, &rules)
+        .await
+        .unwrap();
+    assert_eq!(n, 1, "no rules recorded yet: everyone is recomputed");
+    assert_eq!(totals(db.pool.clone()).await, (40, 45, 10));
+    let n = hindsight_server::credit::recompute_if_rules_changed(&db.pool, &rules)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "same rules: nothing to redo");
+    sqlx::query("UPDATE server_state SET value = 'v1 window=45 confirm=30 contribution=0'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let n = hindsight_server::credit::recompute_if_rules_changed(&db.pool, &rules)
+        .await
+        .unwrap();
+    assert_eq!(n, 1, "older rules recorded: recomputed again");
     assert_eq!(totals(db.pool.clone()).await, (40, 45, 10));
 
     // --- recap ------------------------------------------------------------------------------

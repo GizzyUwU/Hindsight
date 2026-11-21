@@ -251,6 +251,62 @@ async fn recompute_span(
     Ok(())
 }
 
+/// The rules stored minutes are credited with: the logic version and the configured windows.
+/// Any difference means stored minutes may be wrong.
+pub fn rules_fingerprint(cfg: &AttentionConfig) -> String {
+    let r = hindsight_core::api::CreditRules::from(*cfg);
+    format!(
+        "v{} window={} confirm={} contribution={}",
+        attention::RULES_VERSION,
+        r.window_s,
+        r.confirm_s,
+        r.contribution_s
+    )
+}
+
+const RULES_KEY: &str = "credit_rules";
+
+/// Recompute every user's whole history when the rules differ from the ones the stored
+/// minutes were computed with (a new release changed the logic, or the windows were
+/// reconfigured). Uploads only recompute the hours around new events, so without this,
+/// older minutes would keep the old rules forever. The new rules are recorded only once
+/// everything is recomputed, so an interrupted run starts over on the next start.
+/// Returns how many users were recomputed (0 when the rules were unchanged).
+pub async fn recompute_if_rules_changed(pool: &PgPool, cfg: &AttentionConfig) -> AppResult<usize> {
+    let current = rules_fingerprint(cfg);
+    let stored: Option<(String,)> = sqlx::query_as("SELECT value FROM server_state WHERE key = $1")
+        .bind(RULES_KEY)
+        .fetch_optional(pool)
+        .await?;
+    if stored.as_ref().map(|(v,)| v.as_str()) == Some(current.as_str()) {
+        return Ok(0);
+    }
+    let users: Vec<(Uuid, DateTime<Utc>)> =
+        sqlx::query_as("SELECT user_id, min(ts) FROM events GROUP BY user_id")
+            .fetch_all(pool)
+            .await?;
+    tracing::info!(
+        from = stored.as_ref().map_or("none", |(v,)| v.as_str()),
+        to = %current,
+        users = users.len(),
+        "credit rules changed; recomputing stored time"
+    );
+    let now = Utc::now();
+    for &(user_id, first) in &users {
+        let from = first.duration_trunc(Duration::minutes(1)).unwrap_or(first);
+        recompute(pool, user_id, &[(from, now)], cfg, now).await?;
+    }
+    sqlx::query(
+        "INSERT INTO server_state (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+    )
+    .bind(RULES_KEY)
+    .bind(&current)
+    .execute(pool)
+    .await?;
+    Ok(users.len())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RecapQuery {
     /// Start of the range, unix milliseconds (usually local midnight).
