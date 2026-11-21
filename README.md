@@ -91,7 +91,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
                            │  local API on 127.0.0.1 (token file)
         Byte popup, tray   │
   apps/desktop (Tauri) ◀───┤
-                           │  every ~5 min: new hash-chained event batches
+                           │  every minute: new hash-chained event batches
                            ▼
                     hindsight-server  (axum + Postgres)
                       ├─ Hack Club Auth login, device-code login for daemons

@@ -20,7 +20,8 @@ use serde::de::DeserializeOwned;
 use crate::config::{Config, Device};
 use crate::db::Db;
 
-pub const SYNC_INTERVAL: StdDuration = StdDuration::from_secs(5 * 60);
+/// Once a minute, so the server (and any page built on it) is never more than a minute behind.
+pub const SYNC_INTERVAL: StdDuration = StdDuration::from_secs(60);
 
 /// Where the last rules the server sent are kept.
 const RULES_KEY: &str = "credit_rules";
