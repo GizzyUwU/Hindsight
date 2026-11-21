@@ -1,0 +1,53 @@
+:root {
+  --bg: #fffaf3;
+  --surface: #ffffff;
+  --text: #2b2118;
+  --muted: #7a6a5b;
+  --border: #eadfce;
+  --accent: #ec3750; /* Hack Club red */
+  --accent-text: #ffffff;
+  --human: #338eda;
+  --ai: #a633d6;
+  --shadow: 0 10px 30px rgb(43 33 24 / 0.18);
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17171d;
+    --surface: #252429;
+    --text: #f3ede6;
+    --muted: #a79d93;
+    --border: #38363d;
+    --shadow: 0 10px 30px rgb(0 0 0 / 0.5);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  font: 15px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

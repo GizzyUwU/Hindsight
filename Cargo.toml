@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/hindsight-core",
+  "crates/hindsight-daemon",
+  "crates/hindsight-server",
+  "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/MIXIDtheSilly/Hindsight"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+# MSVC prints "Creating library ..." on stdout; it is not actionable.
+linker_messages = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

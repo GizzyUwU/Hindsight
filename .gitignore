@@ -1,0 +1,10 @@
+/target/
+**/node_modules/
+**/.svelte-kit/
+apps/desktop/build/
+apps/desktop/src-tauri/gen/
+.env
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

@@ -1,0 +1,476 @@
+//! Hindsight desktop app: tray icon, the Byte popup and the recap window.
+//!
+//! The app is a thin client of the local daemon (`hindsight-daemon run`). It reads the
+//! daemon's token file and talks to `127.0.0.1` itself, so the webview never sees the token.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use hindsight_core::api::{ByteNextResponse, CheckinRequest, NoteRequest, Recap, SnoozeRequest};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+use uuid::Uuid;
+
+const DEFAULT_PORT: u16 = 5292;
+const POLL_INTERVAL: Duration = Duration::from_secs(20);
+const WINDOW_MARGIN: i32 = 16;
+
+// ---- Byte prompt ------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// One of Byte's questions: Send records a check-in, Skip records nothing.
+    Question,
+    /// A note the user chose to write from the tray.
+    Note,
+    /// A short message with no input (confirmations and errors).
+    Info,
+}
+
+/// What the Byte window is currently showing. Mirrors `BytePrompt` in `src/lib/api.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BytePrompt {
+    pub mode: Mode,
+    pub id: Option<Uuid>,
+    pub text: String,
+    /// `wave`, `happy` or `nerd` (matches `static/byte/byte-<mood>.png`).
+    pub mood: String,
+    pub project: Option<String>,
+}
+
+impl BytePrompt {
+    fn info(text: impl Into<String>, mood: &str) -> Self {
+        Self {
+            mode: Mode::Info,
+            id: None,
+            text: text.into(),
+            mood: mood.into(),
+            project: None,
+        }
+    }
+
+    fn note() -> Self {
+        Self {
+            mode: Mode::Note,
+            id: None,
+            text: "What do you want to note?".into(),
+            mood: "wave".into(),
+            project: None,
+        }
+    }
+}
+
+struct AppState {
+    prompt: Mutex<Option<BytePrompt>>,
+    client: reqwest::Client,
+}
+
+impl AppState {
+    fn new() -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_default();
+        Self {
+            prompt: Mutex::new(None),
+            client,
+        }
+    }
+
+    fn prompt(&self) -> Option<BytePrompt> {
+        self.prompt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn set_prompt(&self, p: Option<BytePrompt>) {
+        *self.prompt.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    }
+}
+
+// ---- daemon client ------------------------------------------------------------------------
+
+/// Same directory logic as the daemon (`HINDSIGHT_DATA_DIR` overrides the default).
+fn data_dir() -> Option<PathBuf> {
+    match std::env::var_os("HINDSIGHT_DATA_DIR") {
+        Some(p) => Some(PathBuf::from(p)),
+        None => directories::ProjectDirs::from("org", "hackclub", "hindsight")
+            .map(|d| d.data_local_dir().to_path_buf()),
+    }
+}
+
+struct Daemon {
+    base: String,
+    token: String,
+}
+
+impl Daemon {
+    /// Read the token each time so a daemon restart or token rotation is picked up.
+    fn connect() -> Result<Self, String> {
+        let dir = data_dir().ok_or("no home directory")?;
+        let token = std::fs::read_to_string(dir.join("local-token"))
+            .map_err(|_| "the Hindsight daemon has not run yet (start `hindsight-daemon run`)")?;
+        let port = std::env::var("HINDSIGHT_PORT")
+            .ok()
+            .and_then(|p| p.trim().parse().ok())
+            .unwrap_or(DEFAULT_PORT);
+        Ok(Self {
+            base: format!("http://127.0.0.1:{port}"),
+            token: token.trim().to_string(),
+        })
+    }
+}
+
+async fn get_json<T: DeserializeOwned>(client: &reqwest::Client, path: &str) -> Result<T, String> {
+    let d = Daemon::connect()?;
+    client
+        .get(format!("{}{path}", d.base))
+        .bearer_auth(&d.token)
+        .send()
+        .await
+        .map_err(|_| "cannot reach the Hindsight daemon".to_string())?
+        .error_for_status()
+        .map_err(|e| format!("daemon error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("bad daemon response: {e}"))
+}
+
+async fn post_json<B: Serialize + Sync>(
+    client: &reqwest::Client,
+    path: &str,
+    body: Option<&B>,
+) -> Result<(), String> {
+    let d = Daemon::connect()?;
+    let mut req = client
+        .post(format!("{}{path}", d.base))
+        .bearer_auth(&d.token);
+    if let Some(b) = body {
+        req = req.json(b);
+    } else {
+        req = req.header("content-type", "application/json").body("{}");
+    }
+    req.send()
+        .await
+        .map_err(|_| "cannot reach the Hindsight daemon".to_string())?
+        .error_for_status()
+        .map_err(|e| format!("daemon error: {e}"))?;
+    Ok(())
+}
+
+// ---- windows ----------------------------------------------------------------------------------
+
+/// Park the Byte window in the bottom-right corner of the monitor's usable area.
+fn position_bottom_right(w: &WebviewWindow) {
+    let Ok(Some(monitor)) = w.current_monitor().or_else(|_| w.primary_monitor()) else {
+        return;
+    };
+    let Ok(size) = w.outer_size() else { return };
+    let area = monitor.work_area();
+    let x = area.position.x + i32::try_from(area.size.width).unwrap_or(0)
+        - i32::try_from(size.width).unwrap_or(0)
+        - WINDOW_MARGIN;
+    let y = area.position.y + i32::try_from(area.size.height).unwrap_or(0)
+        - i32::try_from(size.height).unwrap_or(0)
+        - WINDOW_MARGIN;
+    let _ = w.set_position(PhysicalPosition::new(x, y));
+}
+
+fn show_byte(app: &AppHandle, prompt: BytePrompt) {
+    app.state::<AppState>().set_prompt(Some(prompt.clone()));
+    let Some(w) = app.get_webview_window("byte") else {
+        return;
+    };
+    position_bottom_right(&w);
+    let _ = app.emit_to("byte", "byte:prompt", &prompt);
+    let _ = w.show();
+    // Questions and notes need keyboard focus; confirmations must not steal it.
+    if prompt.mode != Mode::Info {
+        let _ = w.set_focus();
+    }
+}
+
+fn hide_byte(app: &AppHandle) {
+    app.state::<AppState>().set_prompt(None);
+    if let Some(w) = app.get_webview_window("byte") {
+        let _ = w.hide();
+    }
+}
+
+fn show_recap(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("recap") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+// ---- commands (called from the webview) ----------------------------------------------------------
+
+#[tauri::command]
+fn get_byte_prompt(state: State<'_, AppState>) -> Option<BytePrompt> {
+    state.prompt()
+}
+
+/// Send the user's text: records a check-in (question) or a note, then hides Byte.
+#[tauri::command]
+async fn byte_submit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<(), String> {
+    let Some(prompt) = state.prompt() else {
+        return Ok(());
+    };
+    let result = match prompt.mode {
+        Mode::Question => {
+            let body = CheckinRequest {
+                question_id: prompt.id,
+                skipped: false,
+                answer: text,
+            };
+            post_json(&state.client, "/v1/checkins", Some(&body)).await
+        }
+        Mode::Note => post_json(&state.client, "/v1/notes", Some(&NoteRequest { text })).await,
+        Mode::Info => Ok(()),
+    };
+    match result {
+        Ok(()) => hide_byte(&app),
+        // Keep the user informed instead of silently dropping what they wrote.
+        Err(e) => show_byte(
+            &app,
+            BytePrompt::info(format!("Could not save that: {e}"), "nerd"),
+        ),
+    }
+    Ok(())
+}
+
+/// Skip a question. A skip earns no time but stops Byte from asking again this window.
+#[tauri::command]
+async fn byte_skip(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(prompt) = state.prompt() {
+        if prompt.mode == Mode::Question {
+            let body = CheckinRequest {
+                question_id: prompt.id,
+                skipped: true,
+                answer: String::new(),
+            };
+            // Best effort: a failed skip must never trap the user in the popup.
+            let _ = post_json(&state.client, "/v1/checkins", Some(&body)).await;
+        }
+    }
+    hide_byte(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn byte_dismiss(app: AppHandle) {
+    hide_byte(&app);
+}
+
+#[tauri::command]
+async fn get_recap(state: State<'_, AppState>) -> Result<Recap, String> {
+    get_json(&state.client, "/v1/recap/today").await
+}
+
+// ---- tray ---------------------------------------------------------------------------------------
+
+fn snooze_label(minutes: u32) -> String {
+    match minutes {
+        m if m < 60 => format!("{m} minutes"),
+        60 => "1 hour".to_string(),
+        m => format!("{} hours", m / 60),
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let snapshot = MenuItem::with_id(app, "snapshot", "Add snapshot", true, None::<&str>)?;
+    let note = MenuItem::with_id(app, "note", "Write a note", true, None::<&str>)?;
+    let recap = MenuItem::with_id(app, "recap", "Today's recap", true, None::<&str>)?;
+
+    let snooze_items = [30u32, 60, 120]
+        .iter()
+        .map(|m| {
+            MenuItem::with_id(
+                app,
+                format!("snooze:{m}"),
+                snooze_label(*m),
+                true,
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let snooze_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = snooze_items
+        .iter()
+        .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let snooze = Submenu::with_items(app, "Snooze Byte", true, &snooze_refs)?;
+
+    let quit = MenuItem::with_id(app, "quit", "Quit Hindsight", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&snapshot, &note, &recap, &snooze, &sep, &quit])?;
+
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Hindsight")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(handle_menu);
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn handle_menu(app: &AppHandle, event: MenuEvent) {
+    let id = event.id().as_ref().to_string();
+    match id.as_str() {
+        "snapshot" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let client = app.state::<AppState>().client.clone();
+                let prompt = match post_json::<()>(&client, "/v1/snapshot", None).await {
+                    Ok(()) => BytePrompt::info("Snapshot saved.", "happy"),
+                    Err(e) => BytePrompt::info(format!("Could not save snapshot: {e}"), "nerd"),
+                };
+                show_byte(&app, prompt);
+            });
+        }
+        "note" => show_byte(app, BytePrompt::note()),
+        "recap" => show_recap(app),
+        "quit" => app.exit(0),
+        other => {
+            let Some(minutes) = other
+                .strip_prefix("snooze:")
+                .and_then(|m| m.parse::<u32>().ok())
+            else {
+                return;
+            };
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let client = app.state::<AppState>().client.clone();
+                let body = SnoozeRequest { minutes };
+                let prompt = match post_json(&client, "/v1/snooze", Some(&body)).await {
+                    Ok(()) => BytePrompt::info(
+                        format!("Okay, quiet for {}.", snooze_label(minutes)),
+                        "wave",
+                    ),
+                    Err(e) => BytePrompt::info(format!("Could not snooze: {e}"), "nerd"),
+                };
+                show_byte(&app, prompt);
+            });
+        }
+    }
+}
+
+// ---- background poller --------------------------------------------------------------------------
+
+/// Ask the daemon every few seconds whether Byte has a question. The daemon decides
+/// (snooze, attention window, rate limit); the app just displays.
+fn spawn_poller(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut warned = false;
+        loop {
+            tokio::time::sleep(POLL_INTERVAL).await;
+            let state = app.state::<AppState>();
+            if state.prompt().is_some() {
+                continue; // already showing something
+            }
+            match get_json::<ByteNextResponse>(&state.client, "/v1/byte/next").await {
+                Ok(ByteNextResponse { question: Some(q) }) => {
+                    warned = false;
+                    show_byte(
+                        &app,
+                        BytePrompt {
+                            mode: Mode::Question,
+                            id: Some(q.id),
+                            text: q.text,
+                            mood: q.mood,
+                            project: q.project,
+                        },
+                    );
+                }
+                Ok(_) => warned = false,
+                Err(e) => {
+                    if !warned {
+                        eprintln!("hindsight-desktop: daemon not reachable yet: {e}");
+                        warned = true;
+                    }
+                }
+            }
+        }
+    });
+}
+
+// ---- entry point ----------------------------------------------------------------------------------
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![
+            get_byte_prompt,
+            byte_submit,
+            byte_skip,
+            byte_dismiss,
+            get_recap
+        ])
+        // Closing a window only hides it: the app lives in the tray until "Quit".
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+                if window.label() == "byte" {
+                    window.app_handle().state::<AppState>().set_prompt(None);
+                }
+            }
+        })
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            build_tray(app.handle())?;
+            spawn_poller(app.handle().clone());
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running the Hindsight desktop app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_json_matches_the_frontend_contract() {
+        let v = serde_json::to_value(BytePrompt::note()).unwrap();
+        assert_eq!(v["mode"], "note");
+        assert_eq!(v["mood"], "wave");
+        assert!(v["id"].is_null());
+        assert!(v["project"].is_null());
+        assert_eq!(serde_json::to_value(Mode::Question).unwrap(), "question");
+        assert_eq!(serde_json::to_value(Mode::Info).unwrap(), "info");
+    }
+
+    #[test]
+    fn snooze_labels() {
+        assert_eq!(snooze_label(30), "30 minutes");
+        assert_eq!(snooze_label(60), "1 hour");
+        assert_eq!(snooze_label(120), "2 hours");
+    }
+
+    #[test]
+    fn prompt_state_roundtrip() {
+        let s = AppState::new();
+        assert!(s.prompt().is_none());
+        s.set_prompt(Some(BytePrompt::info("hi", "happy")));
+        assert_eq!(s.prompt().unwrap().text, "hi");
+        s.set_prompt(None);
+        assert!(s.prompt().is_none());
+    }
+}

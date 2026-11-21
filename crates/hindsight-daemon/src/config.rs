@@ -1,0 +1,170 @@
+//! Daemon configuration, data directory layout and the per-device credentials file.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const DEFAULT_PORT: u16 = 5292;
+pub const DEFAULT_SERVER_URL: &str = "http://localhost:8080";
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    /// Local API port (always bound to 127.0.0.1).
+    pub port: u16,
+    pub server_url: String,
+    /// Attention window length in minutes.
+    pub attention_minutes: i64,
+}
+
+impl Config {
+    /// Load from environment variables:
+    /// `HINDSIGHT_DATA_DIR`, `HINDSIGHT_PORT`, `HINDSIGHT_SERVER_URL`,
+    /// `HINDSIGHT_ATTENTION_MINUTES`.
+    pub fn load() -> Result<Self> {
+        let data_dir = match std::env::var_os("HINDSIGHT_DATA_DIR") {
+            Some(p) => PathBuf::from(p),
+            None => ProjectDirs::from("org", "hackclub", "hindsight")
+                .context("could not determine a home directory")?
+                .data_local_dir()
+                .to_path_buf(),
+        };
+        std::fs::create_dir_all(&data_dir)
+            .with_context(|| format!("creating data dir {}", data_dir.display()))?;
+
+        let port = env_parse("HINDSIGHT_PORT").unwrap_or(DEFAULT_PORT);
+        let attention_minutes = env_parse::<i64>("HINDSIGHT_ATTENTION_MINUTES").unwrap_or(5);
+        let server_url = std::env::var("HINDSIGHT_SERVER_URL")
+            .unwrap_or_else(|_| DEFAULT_SERVER_URL.to_string())
+            .trim_end_matches('/')
+            .to_string();
+
+        Ok(Config {
+            data_dir,
+            port,
+            server_url,
+            attention_minutes,
+        })
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.data_dir.join("hindsight.db")
+    }
+    pub fn token_path(&self) -> PathBuf {
+        self.data_dir.join("local-token")
+    }
+    pub fn device_path(&self) -> PathBuf {
+        self.data_dir.join("device.json")
+    }
+
+    pub fn attention(&self) -> hindsight_core::attention::AttentionConfig {
+        hindsight_core::attention::AttentionConfig::with_minutes(self.attention_minutes)
+    }
+}
+
+fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
+    std::env::var(key).ok().and_then(|v| v.trim().parse().ok())
+}
+
+/// Credentials issued by the server after `hindsight-daemon login`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Device {
+    pub server_url: String,
+    pub api_key: String,
+    pub device_id: Uuid,
+    pub username: String,
+}
+
+impl Device {
+    pub fn load(cfg: &Config) -> Option<Device> {
+        let raw = std::fs::read_to_string(cfg.device_path()).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save(&self, cfg: &Config) -> Result<()> {
+        write_private(&cfg.device_path(), &serde_json::to_string_pretty(self)?)
+    }
+}
+
+/// Read the local API token, creating a random one on first use.
+pub fn load_or_create_token(cfg: &Config) -> Result<String> {
+    let path = cfg.token_path();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let t = existing.trim();
+        if t.len() >= 32 {
+            return Ok(t.to_string());
+        }
+    }
+    let mut bytes = [0u8; 32];
+    rand::fill(&mut bytes);
+    let token = hex::encode(bytes);
+    write_private(&path, &token)?;
+    Ok(token)
+}
+
+/// Write a file readable only by the current user (0600 on Unix).
+pub fn write_private(path: &Path, contents: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("writing {}", path.display()))?;
+        f.write_all(contents.as_bytes())?;
+    }
+    #[cfg(not(unix))]
+    {
+        // On Windows the data dir lives under the user's profile and inherits its ACLs.
+        std::fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_cfg(name: &str) -> Config {
+        let dir = std::env::temp_dir().join(format!("hindsight-test-{name}-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Config {
+            data_dir: dir,
+            port: DEFAULT_PORT,
+            server_url: DEFAULT_SERVER_URL.into(),
+            attention_minutes: 5,
+        }
+    }
+
+    #[test]
+    fn token_is_created_once_and_reused() {
+        let cfg = temp_cfg("token");
+        let a = load_or_create_token(&cfg).unwrap();
+        let b = load_or_create_token(&cfg).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 64);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn device_roundtrip() {
+        let cfg = temp_cfg("device");
+        assert!(Device::load(&cfg).is_none());
+        let d = Device {
+            server_url: "http://x".into(),
+            api_key: "k".into(),
+            device_id: Uuid::now_v7(),
+            username: "u".into(),
+        };
+        d.save(&cfg).unwrap();
+        assert_eq!(Device::load(&cfg).unwrap().api_key, "k");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+}

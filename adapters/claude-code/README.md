@@ -1,0 +1,69 @@
+# Claude Code adapter
+
+Hindsight learns about your Claude Code activity through
+[Claude Code hooks](https://code.claude.com/docs/en/hooks). Each hook runs
+`hindsight-daemon emit --source claude-code`, which reads the hook's JSON from stdin and
+records a privacy-safe event in the local database.
+
+## Install
+
+1. Install `hindsight-daemon` and make sure it is on your `PATH`
+   (`cargo install --path crates/hindsight-daemon` from the repo root).
+2. Merge [`hooks.json`](hooks.json) into your Claude Code settings:
+   - all projects: `~/.claude/settings.json`
+   - one project (shared with the team): `.claude/settings.json`
+   - one project (just you): `.claude/settings.local.json`
+
+   If the file already has a `"hooks"` key, add the four events to it instead of replacing it.
+3. Restart Claude Code (or run `/hooks` to confirm the hooks are loaded).
+4. Check that events arrive:
+
+   ```sh
+   hindsight-daemon status
+   ```
+
+   `events` should grow as you prompt Claude.
+
+## What gets recorded
+
+| Hook               | Hindsight event(s)                      | Recorded                                        |
+| ------------------ | --------------------------------------- | ----------------------------------------------- |
+| `UserPromptSubmit` | `PromptSubmitted` + `AgentRunStarted`   | prompt **length** and a keyed **hash**          |
+| `PostToolUse`      | `ToolUsed`                              | tool name, duration, language, lines +/-, path **hash** |
+| `Stop`             | `AgentRunFinished`                      | nothing else                                    |
+| `SessionStart`     | none yet                                | reserved for session tracking                   |
+
+**Never stored:** prompt text, file paths, file contents, command lines, tool output, or
+assistant messages. Session ids are hashed with a per-device random key. The project name is
+the directory name of your git root.
+
+## How it counts
+
+A prompt is a *human signal* that opens an attention window (5 minutes by default). Agent
+time (`AgentRunStarted` .. `AgentRunFinished`, extended by tool use) is credited only while a
+window is open. Answering one of Byte's questions reopens the window. See
+`crates/hindsight-core/src/attention.rs` for the exact rules.
+
+## Hook behaviour you can rely on
+
+- `emit` prints **nothing** to stdout and **always exits 0**. Claude Code injects hook stdout
+  into the model's context for `UserPromptSubmit` and `SessionStart`, and a non-zero exit would
+  show up as a hook error, so neither can ever happen. Problems are appended to `emit.log` in
+  the daemon's data directory instead.
+- `emit` writes straight to the local SQLite database, so it works whether or not
+  `hindsight-daemon run` is running.
+- Each hook has a 5 second timeout; a typical call takes a few milliseconds.
+- `Stop` does not fire when you interrupt Claude. Hindsight closes such dangling runs at the
+  next prompt, or at the last agent activity plus the attention window.
+
+## Troubleshooting
+
+- *No events:* run `hindsight-daemon status` and check `emit.log` in the data directory shown
+  there. Make sure `hindsight-daemon` resolves in the shell Claude Code uses
+  (on Windows that is usually Git Bash).
+- *Test it by hand:*
+
+  ```sh
+  echo '{"hook_event_name":"Stop","session_id":"test","cwd":"."}' | hindsight-daemon emit --source claude-code
+  hindsight-daemon status
+  ```

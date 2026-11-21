@@ -1,0 +1,409 @@
+//! Hack Club Auth (OAuth 2.0 / OIDC) login, browser sessions and device API-key auth.
+//!
+//! Endpoints and claims come from `https://auth.hackclub.com/.well-known/openid-configuration`:
+//! `/oauth/authorize`, `/oauth/token`, `/oauth/userinfo`. The stable user id is the `sub`
+//! claim (e.g. `ident!abc123`); there is no username claim, so we derive one from `nickname`.
+
+use std::convert::Infallible;
+
+use axum::extract::{FromRequestParts, Query, State};
+use axum::http::header::AUTHORIZATION;
+use axum::http::request::Parts;
+use axum::response::Redirect;
+use axum_extra::extract::cookie::{Cookie, Key, PrivateCookieJar, SameSite};
+use serde::Deserialize;
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+use crate::state::AppState;
+
+/// Scopes requested from Hack Club Auth. `openid` is required to receive `sub`.
+pub const SCOPES: &str = "openid profile slack_id verification_status";
+
+const SESSION_COOKIE: &str = "hs_session";
+const STATE_COOKIE: &str = "hs_oauth_state";
+const RETURN_COOKIE: &str = "hs_return_to";
+
+// ---- small helpers -------------------------------------------------------------------
+
+pub fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    rand::fill(&mut buf[..]);
+    hex::encode(buf)
+}
+
+/// blake3 of a secret token, as stored in the database.
+pub fn hash_token(token: &str) -> Vec<u8> {
+    blake3::hash(token.as_bytes()).as_bytes().to_vec()
+}
+
+fn cookie(
+    name: &'static str,
+    value: String,
+    secure: bool,
+    max_age: time::Duration,
+) -> Cookie<'static> {
+    Cookie::build((name, value))
+        .path("/")
+        .http_only(true)
+        .secure(secure)
+        .same_site(SameSite::Lax)
+        .max_age(max_age)
+        .build()
+}
+
+/// Only allow same-site relative redirects.
+pub fn safe_return_to(s: &str) -> String {
+    if s.starts_with('/') && !s.starts_with("//") && !s.contains('\\') && s.len() < 512 {
+        s.to_string()
+    } else {
+        "/".to_string()
+    }
+}
+
+const RESERVED_USERNAMES: &[&str] = &["current", "me", "admin", "api", "root", "hindsight", "byte"];
+
+/// Lowercase `[a-z0-9-]`, no repeated or edge dashes, max 32 chars.
+pub fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if matches!(c, ' ' | '-' | '_' | '.') && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    trimmed
+        .chars()
+        .take(32)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
+pub fn base_username(info: &UserInfo) -> String {
+    let base = [&info.nickname, &info.name, &info.given_name]
+        .into_iter()
+        .flatten()
+        .map(|s| slugify(s))
+        .find(|s| s.len() >= 2)
+        .unwrap_or_else(|| "hacker".to_string());
+    if RESERVED_USERNAMES.contains(&base.as_str()) {
+        format!("{base}-user")
+    } else {
+        base
+    }
+}
+
+// ---- extractors ------------------------------------------------------------------------
+
+/// The logged-in browser user, if any.
+pub struct OptionalSession(pub Option<Uuid>);
+
+impl FromRequestParts<AppState> for OptionalSession {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Infallible> {
+        let jar = match PrivateCookieJar::<Key>::from_request_parts(parts, state).await {
+            Ok(jar) => jar,
+            Err(e) => match e {},
+        };
+        Ok(OptionalSession(
+            jar.get(SESSION_COOKIE)
+                .and_then(|c| Uuid::parse_str(c.value()).ok()),
+        ))
+    }
+}
+
+/// A device authenticated by `Authorization: Bearer <api key>`.
+pub struct DeviceAuth {
+    pub device_id: Uuid,
+    pub user_id: Uuid,
+    pub username: String,
+}
+
+impl FromRequestParts<AppState> for DeviceAuth {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let token = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| AppError::unauthorized("missing API key"))?;
+
+        let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+            "UPDATE devices d SET last_seen_at = now()
+             FROM users u
+             WHERE d.api_key_hash = $1 AND d.revoked_at IS NULL AND u.id = d.user_id
+             RETURNING d.id, d.user_id, u.username",
+        )
+        .bind(hash_token(token))
+        .fetch_optional(&state.pool)
+        .await?;
+
+        let (device_id, user_id, username) =
+            row.ok_or_else(|| AppError::unauthorized("invalid or revoked API key"))?;
+        Ok(DeviceAuth {
+            device_id,
+            user_id,
+            username,
+        })
+    }
+}
+
+// ---- OAuth flow --------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct LoginQuery {
+    return_to: Option<String>,
+}
+
+/// `GET /auth/login`: redirect to Hack Club Auth.
+pub async fn login(
+    State(s): State<AppState>,
+    Query(q): Query<LoginQuery>,
+    jar: PrivateCookieJar,
+) -> AppResult<(PrivateCookieJar, Redirect)> {
+    if !s.cfg.hca_configured() {
+        return Err(AppError::unavailable(
+            "Hack Club Auth is not configured (set HCA_CLIENT_ID and HCA_CLIENT_SECRET)",
+        ));
+    }
+    let state = random_hex(16);
+    let redirect_uri = s.cfg.redirect_uri();
+    let url = reqwest::Url::parse_with_params(
+        &format!("{}/oauth/authorize", s.cfg.hca_base_url),
+        &[
+            ("client_id", s.cfg.hca_client_id.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("response_type", "code"),
+            ("scope", SCOPES),
+            ("state", state.as_str()),
+        ],
+    )
+    .map_err(AppError::internal)?;
+
+    let secure = s.cfg.secure_cookies();
+    let ttl = time::Duration::minutes(10);
+    let jar = jar
+        .add(cookie(STATE_COOKIE, state, secure, ttl))
+        .add(cookie(
+            RETURN_COOKIE,
+            safe_return_to(q.return_to.as_deref().unwrap_or("/")),
+            secure,
+            ttl,
+        ));
+    Ok((jar, Redirect::to(url.as_str())))
+}
+
+#[derive(Deserialize)]
+pub struct CallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: String,
+}
+
+/// Claims from `/oauth/userinfo` (scopes: openid profile slack_id verification_status).
+#[derive(Debug, Deserialize)]
+pub struct UserInfo {
+    pub sub: String,
+    pub name: Option<String>,
+    pub nickname: Option<String>,
+    pub given_name: Option<String>,
+    pub slack_id: Option<String>,
+    pub verification_status: Option<String>,
+}
+
+/// `GET /auth/callback`: exchange the code, upsert the user, start a session.
+pub async fn callback(
+    State(s): State<AppState>,
+    Query(q): Query<CallbackQuery>,
+    jar: PrivateCookieJar,
+) -> AppResult<(PrivateCookieJar, Redirect)> {
+    if let Some(err) = q.error {
+        return Err(AppError::bad_request(format!("login failed: {err}")));
+    }
+    let (Some(code), Some(state)) = (q.code, q.state) else {
+        return Err(AppError::bad_request("missing code or state"));
+    };
+    let expected = jar.get(STATE_COOKIE).map(|c| c.value().to_string());
+    if expected.as_deref() != Some(state.as_str()) {
+        return Err(AppError::bad_request(
+            "invalid state (login expired? try again)",
+        ));
+    }
+    let return_to = jar
+        .get(RETURN_COOKIE)
+        .map(|c| safe_return_to(c.value()))
+        .unwrap_or_else(|| "/".to_string());
+
+    let token: TokenResponse = s
+        .http
+        .post(format!("{}/oauth/token", s.cfg.hca_base_url))
+        .json(&json!({
+            "client_id": s.cfg.hca_client_id,
+            "client_secret": s.cfg.hca_client_secret,
+            "redirect_uri": s.cfg.redirect_uri(),
+            "code": code,
+            "grant_type": "authorization_code",
+        }))
+        .send()
+        .await?
+        .error_for_status()
+        .map_err(|e| {
+            tracing::warn!("token exchange rejected: {e}");
+            AppError::bad_request("Hack Club Auth rejected the login code")
+        })?
+        .json()
+        .await?;
+
+    let info: UserInfo = s
+        .http
+        .get(format!("{}/oauth/userinfo", s.cfg.hca_base_url))
+        .bearer_auth(&token.access_token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let (user_id, username) = upsert_user(&s.pool, &info).await?;
+    tracing::info!(%username, "user logged in");
+
+    let secure = s.cfg.secure_cookies();
+    let jar = jar
+        .remove(Cookie::build(STATE_COOKIE).path("/").build())
+        .remove(Cookie::build(RETURN_COOKIE).path("/").build())
+        .add(cookie(
+            SESSION_COOKIE,
+            user_id.to_string(),
+            secure,
+            time::Duration::days(30),
+        ));
+    Ok((jar, Redirect::to(&return_to)))
+}
+
+/// Create or update the user for a Hack Club Auth identity. Returns `(id, username)`.
+pub async fn upsert_user(pool: &PgPool, info: &UserInfo) -> Result<(Uuid, String), AppError> {
+    let display = info.name.clone().or_else(|| info.nickname.clone());
+
+    let existing: Option<(Uuid, String)> = sqlx::query_as(
+        "UPDATE users SET slack_id = $2, display_name = $3, verification_status = $4,
+                updated_at = now()
+         WHERE hca_id = $1 RETURNING id, username",
+    )
+    .bind(&info.sub)
+    .bind(&info.slack_id)
+    .bind(&display)
+    .bind(&info.verification_status)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(row) = existing {
+        return Ok(row);
+    }
+
+    let base = base_username(info);
+    for attempt in 0..10 {
+        let candidate = if attempt == 0 {
+            base.clone()
+        } else {
+            let suffix = random_hex(2);
+            format!("{}-{suffix}", base.chars().take(27).collect::<String>())
+        };
+        let inserted: Option<(Uuid,)> = sqlx::query_as(
+            "INSERT INTO users (hca_id, slack_id, username, display_name, verification_status)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT DO NOTHING RETURNING id",
+        )
+        .bind(&info.sub)
+        .bind(&info.slack_id)
+        .bind(&candidate)
+        .bind(&display)
+        .bind(&info.verification_status)
+        .fetch_optional(pool)
+        .await?;
+        if let Some((id,)) = inserted {
+            return Ok((id, candidate));
+        }
+        // Either the username is taken or a concurrent login created this user.
+        let raced: Option<(Uuid, String)> =
+            sqlx::query_as("SELECT id, username FROM users WHERE hca_id = $1")
+                .bind(&info.sub)
+                .fetch_optional(pool)
+                .await?;
+        if let Some(row) = raced {
+            return Ok(row);
+        }
+    }
+    Err(AppError::internal("could not allocate a unique username"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(nick: Option<&str>, name: Option<&str>) -> UserInfo {
+        UserInfo {
+            sub: "ident!x".into(),
+            name: name.map(Into::into),
+            nickname: nick.map(Into::into),
+            given_name: None,
+            slack_id: None,
+            verification_status: None,
+        }
+    }
+
+    #[test]
+    fn slugify_cases() {
+        assert_eq!(slugify("Orpheus the Dino"), "orpheus-the-dino");
+        assert_eq!(slugify("  --Hi__There!! "), "hi-there");
+        assert_eq!(slugify("ÅÄÖ"), "");
+        assert_eq!(slugify(&"a".repeat(100)).len(), 32);
+    }
+
+    #[test]
+    fn username_prefers_nickname_then_name() {
+        assert_eq!(base_username(&info(Some("Zed"), Some("Zachary"))), "zed");
+        assert_eq!(base_username(&info(None, Some("Zachary Q"))), "zachary-q");
+        assert_eq!(base_username(&info(Some("x"), None)), "hacker");
+        assert_eq!(base_username(&info(None, None)), "hacker");
+    }
+
+    #[test]
+    fn reserved_usernames_are_avoided() {
+        assert_eq!(base_username(&info(Some("current"), None)), "current-user");
+        assert_eq!(base_username(&info(Some("Admin"), None)), "admin-user");
+    }
+
+    #[test]
+    fn return_to_is_same_site_only() {
+        assert_eq!(
+            safe_return_to("/device?user_code=ABCD-EFGH"),
+            "/device?user_code=ABCD-EFGH"
+        );
+        assert_eq!(safe_return_to("//evil.com"), "/");
+        assert_eq!(safe_return_to("https://evil.com"), "/");
+        assert_eq!(safe_return_to("/\\evil"), "/");
+    }
+
+    #[test]
+    fn tokens_are_random_and_hashed() {
+        assert_ne!(random_hex(16), random_hex(16));
+        assert_eq!(random_hex(16).len(), 32);
+        assert_eq!(hash_token("a"), hash_token("a"));
+        assert_ne!(hash_token("a"), hash_token("b"));
+        assert_eq!(hash_token("a").len(), 32);
+    }
+}
