@@ -70,6 +70,8 @@ impl BytePrompt {
 struct AppState {
     prompt: Mutex<Option<BytePrompt>>,
     client: reqwest::Client,
+    /// For requests that can take a while: the first history request rolls up every day.
+    slow_client: reqwest::Client,
     /// The last Slack profile looked up, so Cachet is asked once per session.
     slack: Mutex<Option<SlackProfile>>,
 }
@@ -80,10 +82,15 @@ impl AppState {
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap_or_default();
+        let slow_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .unwrap_or_default();
         Self {
             prompt: Mutex::new(None),
             slack: Mutex::new(None),
             client,
+            slow_client,
         }
     }
 
@@ -284,6 +291,34 @@ async fn get_recap(state: State<'_, AppState>) -> Result<Recap, String> {
     get_json(&state.client, "/v1/recap/today").await
 }
 
+/// Every day since tracking started, rolled up by the daemon. Passed through untouched;
+/// its shape is `History` in `src/lib/api.ts`.
+#[tauri::command]
+async fn get_history(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    get_json(&state.slow_client, "/v1/history").await
+}
+
+/// What feeds Hindsight and whether it's working (`Connection[]` in `src/lib/api.ts`).
+#[tauri::command]
+async fn get_connections(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    get_json(&state.slow_client, "/v1/connections").await
+}
+
+/// Mirrors `Settings` in the daemon and `src/lib/api.ts`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardSettings {
+    pub plan_monthly_usd: Option<f64>,
+    pub summaries: bool,
+}
+
+#[tauri::command]
+async fn set_settings(
+    state: State<'_, AppState>,
+    settings: DashboardSettings,
+) -> Result<(), String> {
+    post_json(&state.client, "/v1/settings", Some(&settings)).await
+}
+
 // ---- Slack profile ---------------------------------------------------------------------------
 
 /// Hack Club's Slack profile cache (https://cachet.dunkirk.sh): picture and name by Slack ID.
@@ -307,7 +342,10 @@ struct CachetUser {
 
 /// Slack IDs look like `U062UG485EE`; anything else never leaves the app.
 fn valid_slack_id(id: &str) -> bool {
-    (9..=12).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    (9..=12).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
 #[tauri::command]
@@ -384,7 +422,10 @@ async fn snooze(app: &AppHandle, minutes: u32) {
     let client = app.state::<AppState>().client.clone();
     let body = SnoozeRequest { minutes };
     let prompt = match post_json(&client, "/v1/snooze", Some(&body)).await {
-        Ok(()) => BytePrompt::info(format!("Okay, quiet for {}.", snooze_label(minutes)), "wave"),
+        Ok(()) => BytePrompt::info(
+            format!("Okay, quiet for {}.", snooze_label(minutes)),
+            "wave",
+        ),
         Err(e) => BytePrompt::info(format!("Could not snooze: {e}"), "dumb"),
     };
     show_byte(app, prompt);
@@ -514,6 +555,9 @@ pub fn run() {
             byte_skip,
             byte_dismiss,
             get_recap,
+            get_history,
+            get_connections,
+            set_settings,
             get_status,
             get_slack_profile,
             open_note,

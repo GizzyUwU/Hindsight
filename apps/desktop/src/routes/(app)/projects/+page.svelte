@@ -1,9 +1,10 @@
 <script lang="ts">
   import { formatDuration } from '$lib/api';
-  import { live } from '$lib/live.svelte';
+  import { dashboard, historyMessage, live } from '$lib/live.svelte';
   import * as mock from '$lib/mock';
   import ProjectsTable from '$lib/components/ProjectsTable.svelte';
 
+  const d = $derived(dashboard());
   const recap = $derived(live.inApp ? live.recap : mock.recapToday);
   const todayRows = $derived(
     (recap?.projects ?? [])
@@ -17,7 +18,7 @@
 
 <header class="page-head">
   <div>
-    <span class="eyebrow">{mock.week.period}</span>
+    <span class="eyebrow">Today and the last 7 days</span>
     <h1 class="page-title">Projects</h1>
   </div>
 </header>
@@ -26,7 +27,7 @@
   <div class="card-head">
     <div>
       <h2 id="today-title" class="card-title">Today</h2>
-      <span class="card-sub">Counted time per project. Hatched time ran with nobody there and isn’t counted.</span>
+      <span class="card-sub">Effort per project. Hatched time is Unattended: the agent ran with nobody there, so it isn’t counted.</span>
     </div>
   </div>
 
@@ -44,15 +45,15 @@
           </span>
           <span class="time mono">{formatDuration(p.counted)}</span>
           <span class="detail">
-            {formatDuration(p.human_seconds)} effort, {formatDuration(p.ai_assisted_seconds)} AI-assisted{#if p.unattended_seconds}, {formatDuration(p.unattended_seconds)} not counted{/if}
+            {formatDuration(p.human_seconds)} hands-on, {formatDuration(p.ai_assisted_seconds)} watching{#if p.unattended_seconds}, {formatDuration(p.unattended_seconds)} unattended{/if}
           </span>
         </li>
       {/each}
     </ul>
     <div class="legend" aria-hidden="true">
-      <span><i class="k hand"></i>Effort</span>
-      <span><i class="k ai"></i>AI-assisted</span>
-      <span><i class="k hatched"></i>Agent alone, not counted</span>
+      <span><i class="k hand"></i>Hands-on</span>
+      <span><i class="k ai"></i>Watching</span>
+      <span><i class="k hatched"></i>Unattended, not counted</span>
     </div>
   {/if}
 </section>
@@ -60,11 +61,16 @@
 <section class="card" aria-labelledby="all-title">
   <div class="card-head">
     <div class="title-group">
-      <h2 id="all-title" class="card-title">This week</h2>
-      {#if live.inApp}<span class="sample">Sample</span>{/if}
+      <h2 id="all-title" class="card-title">Last 7 days</h2>
     </div>
   </div>
-  <ProjectsTable projects={mock.projects} />
+  {#if !d}
+    <p class="empty">{historyMessage()}</p>
+  {:else if d.projects.length === 0}
+    <p class="empty">No project has counted time in the last 7 days.</p>
+  {:else}
+    <ProjectsTable projects={d.projects} end={d.end} />
+  {/if}
 </section>
 
 <style>

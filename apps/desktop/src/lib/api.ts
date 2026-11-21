@@ -30,6 +30,8 @@ export interface Recap {
   unattended_seconds: number;
   checkins: number;
   projects: RecapProject[];
+  /** True when the server couldn't be reached and the daemon counted this computer locally. */
+  estimated?: boolean;
 }
 
 export interface DaemonStatus {
@@ -44,7 +46,111 @@ export interface DaemonStatus {
   /** Slack ID shared by Hack Club Auth at sign-in. */
   slack_id?: string | null;
   snoozed_until: string | null;
+  /** Attention window in seconds, set by the server. */
   attention_window_s: number;
+  /** Seconds you have to react for Watching to count, set by the server. */
+  confirm_window_s?: number;
+}
+
+// ---- history: one rollup per local day (crates/hindsight-daemon/src/rollup.rs) ----
+
+export interface Tokens {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+}
+
+export interface ProjectDay {
+  project: string | null;
+  hand: number;
+  ai: number;
+  away: number;
+  prompts: number;
+  tasks: number;
+  reprompts: number;
+  commits: number;
+  languages: Record<string, number>;
+  tools: Record<string, number>;
+  /** Unix ms. */
+  last_ts: number | null;
+  ai_lines_checked: number;
+  ai_lines_kept: number;
+}
+
+export interface Block {
+  /** Unix ms. */
+  start: number;
+  end: number;
+  counted: boolean;
+  project: string | null;
+  prompts: number;
+  /** Seconds that count inside the block (it may span short gaps). */
+  seconds: number;
+}
+
+export interface DayMarker {
+  ts: number;
+  kind: 'checkin' | 'note' | 'snapshot' | 'commit';
+  project: string | null;
+  text?: string;
+  branch?: string;
+  commit?: string;
+  files_changed?: number;
+  lines_added?: number;
+  lines_removed?: number;
+  by_agent?: boolean;
+}
+
+export interface DayRollup {
+  date: string;
+  hand: number;
+  ai: number;
+  away: number;
+  checkins: number;
+  projects: ProjectDay[];
+  languages: Record<string, number>;
+  tools: Record<string, number>;
+  prompts: number;
+  tasks: number;
+  reprompts: number;
+  diffs_reviewed: number;
+  commits: number;
+  agent_seconds: number;
+  ai_lines_added: number;
+  tokens: Tokens;
+  cost_usd: number;
+  blocks: Block[];
+  markers: DayMarker[];
+  first_ts: number | null;
+  last_ts: number | null;
+  ai_lines_checked: number;
+  ai_lines_kept: number;
+  /** Effort numbers are the server's (all devices). */
+  official: boolean;
+  summary: string | null;
+}
+
+export interface Settings {
+  plan_monthly_usd: number | null;
+  summaries: boolean;
+}
+
+export interface History {
+  source: 'server' | 'local';
+  since: string | null;
+  today: string;
+  /** Every day from `since` to `today`, oldest first. */
+  days: DayRollup[];
+  settings: Settings;
+}
+
+export interface Connection {
+  id: string;
+  name: string;
+  detail: string;
+  connected: boolean;
+  last_seen: string | null;
 }
 
 export interface SlackProfile {
@@ -62,6 +168,9 @@ export const byteSkip = () => invoke<void>('byte_skip');
 export const byteDismiss = () => invoke<void>('byte_dismiss');
 export const getRecap = () => invoke<Recap>('get_recap');
 export const getStatus = () => invoke<DaemonStatus>('get_status');
+export const getHistory = () => invoke<History>('get_history');
+export const getConnections = () => invoke<Connection[]>('get_connections');
+export const setSettings = (settings: Settings) => invoke<void>('set_settings', { settings });
 /** Slack picture and display name, looked up by Slack ID (cached per session in Rust). */
 export const getSlackProfile = (slackId: string) =>
   invoke<SlackProfile>('get_slack_profile', { slackId });

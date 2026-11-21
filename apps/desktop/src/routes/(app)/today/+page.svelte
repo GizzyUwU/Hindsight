@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { formatDay, formatDuration, isoDay, openNote } from '$lib/api';
-  import { live, refresh } from '$lib/live.svelte';
+  import { formatDay, formatDuration, isoDay, openNote, type Recap } from '$lib/api';
+  import { dashboard, historyMessage, live, refresh } from '$lib/live.svelte';
   import * as mock from '$lib/mock';
   import DaemonDown from '$lib/components/DaemonDown.svelte';
   import ProjectBars from '$lib/components/ProjectBars.svelte';
   import Timeline from '$lib/components/Timeline.svelte';
   import TimeDonut from '$lib/components/TimeDonut.svelte';
 
-  // Only today. Time split and projects are live; the timeline and notes are still sample data.
-  const sample = $derived(live.inApp);
-  const recap = $derived(live.inApp ? live.recap : mock.recapToday);
+  // Only today. The time split is the official recap; the timeline, stats and notes are this
+  // computer's rollup of today.
+  const d = $derived(dashboard());
+  const t = $derived(d?.today ?? null);
+  const recap: Recap | null = $derived(live.inApp ? live.recap : mock.recapToday);
 
   const day = $derived(recap?.date ?? isoDay(new Date()));
   const hand = $derived(recap?.human_seconds ?? 0);
@@ -20,13 +22,15 @@
     (recap?.projects ?? []).map((p) => ({ name: p.project, hand: p.human_seconds, ai: p.ai_assisted_seconds }))
   );
 
-  const timelineCounted = mock.today.sessions
-    .filter((s) => s.counted)
-    .reduce((t, s) => {
-      const [ah, am] = s.start.split(':').map(Number);
-      const [bh, bm] = s.end.split(':').map(Number);
-      return t + (bh * 60 + bm - ah * 60 - am) * 60;
-    }, 0);
+  const timelineCounted = $derived(
+    (t?.sessions ?? [])
+      .filter((s) => s.counted)
+      .reduce((sum, s) => {
+        const [ah, am] = s.start.split(':').map(Number);
+        const [bh, bm] = s.end.split(':').map(Number);
+        return sum + (s.seconds ?? (bh * 60 + bm - ah * 60 - am) * 60);
+      }, 0)
+  );
 
   function note() {
     if (live.inApp) void openNote();
@@ -52,10 +56,12 @@
       <div>
         <h2 id="time-title" class="card-title">Time today</h2>
         <span class="card-sub">
-          {counted === 0
+          {recap?.estimated
+            ? 'Estimate from this computer: the server isn’t reachable right now'
+            : counted === 0
             ? 'Counting starts with your first prompt or keystroke'
             : away
-              ? 'Agent time while you were away is shown, never counted'
+              ? 'Unattended agent time is shown, never counted'
               : 'All of it with you at the computer'}
         </span>
       </div>
@@ -67,9 +73,9 @@
     <div class="card-head">
       <div>
         <h2 id="proj-title" class="card-title">Projects today</h2>
-        <span class="card-sub">{formatDuration(counted)} counted across {projectRows.filter((r) => r.hand + r.ai > 0).length || 'no'} project{projectRows.filter((r) => r.hand + r.ai > 0).length === 1 ? '' : 's'}</span>
+        <span class="card-sub">{formatDuration(counted)} effort across {projectRows.filter((r) => r.hand + r.ai > 0).length || 'no'} project{projectRows.filter((r) => r.hand + r.ai > 0).length === 1 ? '' : 's'}</span>
       </div>
-      <span class="key" aria-hidden="true"><i class="k-hand"></i>Effort<i class="k-ai"></i>AI-assisted</span>
+      <span class="key" aria-hidden="true"><i class="k-hand"></i>Hands-on<i class="k-ai"></i>Watching</span>
     </div>
     <ProjectBars rows={projectRows} />
   </section>
@@ -82,35 +88,43 @@
         <h2 id="timeline-title" class="card-title">Timeline</h2>
         <span class="mono counted">{formatDuration(timelineCounted)} counted</span>
       </div>
-      {#if sample}<span class="sample">Sample</span>{/if}
     </div>
 
-    <Timeline sessions={mock.today.sessions} markers={mock.today.markers} now={mock.today.now} />
+    {#if !t}
+      <p class="empty">{historyMessage()}</p>
+    {:else if t.sessions.length === 0}
+      <p class="empty">Nothing on the timeline yet. It fills in as you prompt, type and review.</p>
+    {:else}
+      <Timeline sessions={t.sessions} markers={t.markers} now={t.now} />
+    {/if}
 
     <dl class="stats">
-      <div><dt>prompts</dt><dd>{mock.today.stats.prompts}</dd></div>
-      <div><dt>diffs reviewed</dt><dd>{mock.today.stats.diffsReviewed}</dd></div>
-      <div><dt>check-ins</dt><dd>{recap?.checkins ?? mock.today.stats.checkins}</dd></div>
-      <div><dt>commits</dt><dd>{mock.today.stats.commits}</dd></div>
-      <div><dt>agent running</dt><dd>{formatDuration(mock.today.stats.agentSeconds)}</dd></div>
+      <div><dt>prompts</dt><dd>{t?.stats.prompts ?? 0}</dd></div>
+      <div><dt>diffs reviewed</dt><dd>{t?.stats.diffsReviewed ?? 0}</dd></div>
+      <div><dt>check-ins</dt><dd>{recap?.checkins ?? t?.stats.checkins ?? 0}</dd></div>
+      <div><dt>commits</dt><dd>{t?.stats.commits ?? 0}</dd></div>
+      <div><dt>agent running</dt><dd>{formatDuration(t?.stats.agentSeconds ?? 0)}</dd></div>
     </dl>
   </section>
 
   <section class="card byte-card" aria-labelledby="notes-title">
     <div class="byte-line">
       <img src="/byte/byte-happy.png" alt="" width="88" height="84" draggable="false" />
-      <p>{mock.byte.line}</p>
+      <p>{d?.byteLine ?? 'Jot down what you’re steering the agent toward. Notes go into your recap.'}</p>
     </div>
     <div>
       <div class="card-head notes-head">
         <h2 id="notes-title" class="notes-title">Your notes today</h2>
-        {#if sample}<span class="sample">Sample</span>{/if}
       </div>
-      <ul class="notes">
-        {#each mock.byte.notes as n (n.at)}
-          <li><span class="mono">{n.at}</span><span>{n.text}</span></li>
-        {/each}
-      </ul>
+      {#if t && t.notes.length}
+        <ul class="notes">
+          {#each t.notes as n, i (n.at + i)}
+            <li><span class="mono">{n.at}</span><span>{n.text}</span></li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="empty">Notes and answers to Byte show up here and in your recap.</p>
+      {/if}
     </div>
     <button class="btn btn--block note-btn" type="button" onclick={note}>Write a note</button>
   </section>
@@ -157,6 +171,11 @@
     grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
     gap: var(--s-4);
     align-items: stretch;
+  }
+
+  .empty {
+    font-size: 14px;
+    color: var(--muted);
   }
 
   .title-group {

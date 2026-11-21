@@ -1,13 +1,22 @@
 <script lang="ts">
   import { formatDay, takeSnapshot } from '$lib/api';
-  import { live } from '$lib/live.svelte';
-  import * as mock from '$lib/mock';
+  import { dashboard, historyMessage, live, loadHistory } from '$lib/live.svelte';
+  import type { Snapshot } from '$lib/mock';
 
   let saving = $state(false);
 
+  const d = $derived(dashboard());
+  const snapshots = $derived(d?.snapshots ?? []);
+  const weekAgo = $derived.by(() => {
+    const t = new Date();
+    t.setDate(t.getDate() - 6);
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  });
+  const thisWeek = $derived(snapshots.filter((s) => s.date >= weekAgo).length);
+
   const byDay = $derived(
     Object.entries(
-      mock.snapshots.reduce<Record<string, mock.Snapshot[]>>((acc, s) => {
+      snapshots.reduce<Record<string, Snapshot[]>>((acc, s) => {
         (acc[s.date] ??= []).push(s);
         return acc;
       }, {})
@@ -19,6 +28,7 @@
     saving = true;
     try {
       await takeSnapshot(); // Byte confirms in its popup
+      await loadHistory();
     } finally {
       saving = false;
     }
@@ -29,7 +39,7 @@
 
 <header class="page-head">
   <div>
-    <span class="eyebrow">{mock.snapshots.length} this week</span>
+    <span class="eyebrow">{thisWeek} this week</span>
     <h1 class="page-title">Snapshots</h1>
   </div>
   <div class="page-actions">
@@ -47,21 +57,25 @@
   </p>
 </section>
 
+{#if !d}
+  <p class="not-yet">{historyMessage()}</p>
+{:else if snapshots.length === 0}
+  <p class="not-yet">No snapshots yet. Take one when something works.</p>
+{:else}
 <section class="card" aria-labelledby="list-title">
   <div class="card-head">
     <h2 id="list-title" class="visually-hidden">All snapshots</h2>
-    {#if live.inApp}<span class="sample">Sample</span>{/if}
   </div>
   {#each byDay as [date, items] (date)}
     <div class="day">
       <h3>{formatDay(date)}</h3>
       <ul>
-        {#each items as s (s.date + s.at)}
+        {#each items as s, i (i)}
           <li>
             <span class="at mono">{s.at}</span>
             <span class="what">
               <b>{s.project}</b>
-              <span class="mono ref">{s.branch} @ {s.commit}</span>
+              <span class="mono ref">{s.commit ? `${s.branch || 'detached'} @ ${s.commit}` : 'repo not known yet'}</span>
             </span>
             <span class="files">{s.filesChanged} file{s.filesChanged === 1 ? '' : 's'} changed</span>
             <span class="window mono">{s.window}</span>
@@ -71,6 +85,7 @@
     </div>
   {/each}
 </section>
+{/if}
 
 <style>
   .intro {
@@ -92,12 +107,7 @@
     text-wrap: pretty;
   }
 
-  .card-head:has(.sample) {
-    justify-content: flex-end;
-    margin-bottom: -8px;
-  }
-
-  .card-head:not(:has(.sample)) {
+  .card-head {
     display: none;
   }
 

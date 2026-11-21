@@ -161,7 +161,7 @@ a {
   color: var(--muted);
 }
 
-/* "Sample" marks a card still fed by mock data inside the real app. */
+/* A small pill tag next to a card title (e.g. "This computer" when counted locally). */
 .sample {
   display: inline-flex;
   align-items: center;
@@ -173,6 +173,12 @@ a {
   font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
+}
+
+/* A muted line standing in for content that is loading or empty. */
+.not-yet {
+  font-size: 14px;
+  color: var(--muted);
 }
 
 /* A key/value list with hairlines (tokens, evidence, settings). */

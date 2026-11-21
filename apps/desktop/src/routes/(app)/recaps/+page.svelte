@@ -1,12 +1,12 @@
 <script lang="ts">
   import { formatDuration, formatShortDay, isoDay, localDate } from '$lib/api';
-  import { live } from '$lib/live.svelte';
-  import * as mock from '$lib/mock';
+  import { dashboard, historyMessage } from '$lib/live.svelte';
 
   let range = $state<'week' | 'month'>('week');
 
-  const end = $derived(live.inApp ? isoDay(new Date()) : mock.today.date);
-  const days = $derived(mock.recaps(end, range === 'week' ? 7 : 30));
+  const dash = $derived(dashboard());
+  const end = $derived(dash?.end ?? isoDay(new Date()));
+  const days = $derived(dash ? dash.recaps(range === 'week' ? 7 : 30) : []);
   const oldestFirst = $derived([...days].reverse());
 
   const total = $derived(days.reduce((t, d) => t + d.handSeconds + d.aiSeconds, 0));
@@ -26,7 +26,7 @@
 
 <header class="page-head">
   <div>
-    <span class="eyebrow">{formatShortDay(oldestFirst[0].date)} – {formatShortDay(end)}</span>
+    <span class="eyebrow">{oldestFirst[0] ? `${formatShortDay(oldestFirst[0].date)} – ${formatShortDay(end)}` : formatShortDay(end)}</span>
     <h1 class="page-title">Recaps</h1>
   </div>
   <div class="page-actions">
@@ -37,11 +37,15 @@
   </div>
 </header>
 
+{#if !dash}
+  <p class="not-yet">{historyMessage()}</p>
+{:else}
+
 <section class="card" aria-labelledby="chart-title">
   <div class="card-head">
     <div class="figures">
       <div>
-        <h2 id="chart-title" class="card-sub">Counted</h2>
+        <h2 id="chart-title" class="card-sub">Effort</h2>
         <span class="figure">{formatDuration(total)}</span>
       </div>
       <div>
@@ -49,19 +53,18 @@
         <span class="figure figure--sm">{formatDuration(active ? total / active : 0)}</span>
       </div>
       <div>
-        <span class="card-sub">Effort</span>
+        <span class="card-sub">Hands-on</span>
         <span class="figure figure--sm">{total ? Math.round((hand / total) * 100) : 0}%</span>
       </div>
     </div>
-    {#if live.inApp}<span class="sample">Sample</span>{/if}
   </div>
 
   <div class="chart" class:chart--month={range === 'month'}>
     <span class="ceiling mono" aria-hidden="true">{formatDuration(ceiling)}</span>
-    <div class="cols" role="img" aria-label="Counted time per day. Details in the list below.">
+    <div class="cols" role="img" aria-label="Effort per day. Details in the list below.">
       {#each oldestFirst as d (d.date)}
         {@const sum = d.handSeconds + d.aiSeconds}
-        <div class="col" title="{formatShortDay(d.date)}: {formatDuration(sum)} ({formatDuration(d.handSeconds)} effort, {formatDuration(d.aiSeconds)} AI-assisted)">
+        <div class="col" title="{formatShortDay(d.date)}: {formatDuration(sum)} ({formatDuration(d.handSeconds)} hands-on, {formatDuration(d.aiSeconds)} watching)">
           <div class="stack" style:height="{(sum / ceiling) * 100}%">
             {#if d.aiSeconds}<span class="ai" style:flex-grow={d.aiSeconds}></span>{/if}
             {#if d.handSeconds}<span class="hand" style:flex-grow={d.handSeconds}></span>{/if}
@@ -73,15 +76,15 @@
   </div>
 
   <div class="legend" aria-hidden="true">
-    <span><i class="k hand"></i>Effort</span>
-    <span><i class="k ai"></i>AI-assisted</span>
+    <span><i class="k hand"></i>Hands-on</span>
+    <span><i class="k ai"></i>Watching</span>
   </div>
 </section>
 
 <section class="card" aria-labelledby="days-title">
   <div class="card-head">
     <h2 id="days-title" class="card-title">Day by day</h2>
-    <span class="card-sub">Written by your own AI from your notes and check-ins</span>
+    <span class="card-sub">Summaries by your own Claude, from your notes and check-ins; newer days show the numbers until then</span>
   </div>
   <ol class="days">
     {#each days as d (d.date)}
@@ -92,13 +95,14 @@
         <p class="summary">{d.summary}</p>
         <span class="meta">
           {#if sum}
-            {d.topProject ?? 'No project'} · {d.checkins} check-in{d.checkins === 1 ? '' : 's'}{#if d.awaySeconds}{' · '}{formatDuration(d.awaySeconds)} not counted{/if}
+            {d.topProject ?? 'No project'} · {d.checkins} check-in{d.checkins === 1 ? '' : 's'}{#if d.awaySeconds}{' · '}{formatDuration(d.awaySeconds)} unattended{/if}
           {/if}
         </span>
       </li>
     {/each}
   </ol>
 </section>
+{/if}
 
 <style>
   .figures {

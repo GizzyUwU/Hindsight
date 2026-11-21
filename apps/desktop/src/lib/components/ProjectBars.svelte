@@ -9,7 +9,7 @@
 <script lang="ts">
   import { formatDuration } from '$lib/api';
 
-  // Counted time per project, longest first: your effort (ink) then AI-assisted (accent).
+  // Effort per project, longest first: Hands-on (ink) then Watching (accent).
   // Bars share one scale, so lengths compare across rows.
   let { rows, limit = 6 }: { rows: BarRow[]; limit?: number } = $props();
 
@@ -34,7 +34,7 @@
 </script>
 
 {#if shown.length === 0}
-  <p class="empty">Nothing counted yet. Projects show up here as you work.</p>
+  <p class="empty">No effort yet. Projects show up here as you work.</p>
 {:else}
   <ul class="bars">
     {#each shown as r, i (r.name ?? i)}
@@ -47,17 +47,17 @@
       >
         <span class="name">
           <span class="title" class:none={!r.name}>{r.name ?? 'No project'}</span>
-          <span class="share">{share}% effort</span>
+          <span class="share">{share}% hands-on</span>
         </span>
         <span class="track">
           <span
             class="bar"
             style:width="{(total / max) * 100}%"
             role="img"
-            aria-label="{formatDuration(r.hand)} your effort, {formatDuration(r.ai)} AI-assisted"
+            aria-label="{formatDuration(r.hand)} hands-on, {formatDuration(r.ai)} watching"
           >
-            {#if r.hand > 0}<span class="hand" style:flex-grow={r.hand} title="Your effort: {formatDuration(r.hand)}"></span>{/if}
-            {#if r.ai > 0}<span class="ai" style:flex-grow={r.ai} title="AI-assisted: {formatDuration(r.ai)}"></span>{/if}
+            {#if r.hand > 0}<span class="hand" style:flex-grow={r.hand} title="Hands-on: {formatDuration(r.hand)}"></span>{/if}
+            {#if r.ai > 0}<span class="ai" style:flex-grow={r.ai} title="Watching: {formatDuration(r.ai)}"></span>{/if}
           </span>
         </span>
         <span class="mono dur">{formatDuration(total)}</span>

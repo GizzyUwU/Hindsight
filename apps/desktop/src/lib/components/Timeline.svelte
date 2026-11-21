@@ -29,7 +29,7 @@
     sessions.map((s) => {
       const a = clockMinutes(s.start);
       const b = clockMinutes(s.end);
-      return { ...s, left: x(a), width: x(b) - x(a), seconds: (b - a) * 60 };
+      return { ...s, left: x(a), width: x(b) - x(a), seconds: s.seconds ?? (b - a) * 60 };
     })
   );
 
@@ -39,8 +39,8 @@
 
 <div class="timeline">
   <div class="legend" aria-hidden="true">
-    <span><i class="key key--counted"></i>Counted</span>
-    <span><i class="key key--away hatched"></i>Agent alone, not counted</span>
+    <span><i class="key key--counted"></i>Effort</span>
+    <span><i class="key key--away hatched"></i>Unattended, not counted</span>
     <span><i class="key key--checkin"></i>Check-in</span>
     <span><i class="key key--commit"></i>Commit</span>
   </div>
@@ -66,7 +66,7 @@
       {#each hours as h, i (h)}
         <span class="grid" style:left="{(i / (hours.length - 1)) * 100}%" aria-hidden="true"></span>
       {/each}
-      {#each blocks as b, i (b.start)}
+      {#each blocks as b, i (i)}
         <span
           class="block"
           class:block--counted={b.counted}
@@ -89,14 +89,14 @@
     </div>
 
     <div class="rail" aria-hidden="true">
-      {#each markers as m (m.at + m.kind)}
+      {#each markers as m, i (i)}
         <span class="mark mark--{m.kind}" style:left="{x(clockMinutes(m.at))}%" title="{m.at} · {m.label}"></span>
       {/each}
     </div>
   </div>
 
   <ol class="sessions" aria-label="Sessions today">
-    {#each blocks as b, i (b.start)}
+    {#each blocks as b, i (i)}
       <li
         class:is-active={active === i}
         class:away={!b.counted}
@@ -105,7 +105,7 @@
       >
         <i class="chip" class:chip--counted={b.counted} class:hatched={!b.counted} aria-hidden="true"></i>
         <span class="when mono">{b.start}–{b.end}</span>
-        <span class="what">{b.counted ? b.task : 'Agent alone, you were away'}</span>
+        <span class="what">{b.counted ? b.task : 'Unattended, you were away'}</span>
         <span class="project">{b.project ?? 'No project'}</span>
         <span class="dur mono">
           {formatDuration(b.seconds)}{#if !b.counted}<span class="visually-hidden">, not counted</span>{/if}

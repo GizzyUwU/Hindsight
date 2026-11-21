@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatDuration } from '$lib/api';
 
-  // Where the time went: your effort (ink), AI-assisted (accent), agent alone (hatched, never counted).
+  // Where the time went: Hands-on (ink) and Watching (accent) make up Effort; Unattended (hatched) is never counted.
   // Hovering a ring segment or a legend row shows that slice in the centre.
   let {
     hand,
@@ -21,9 +21,9 @@
 
   const slices = $derived(
     [
-      { key: 'hand' as Key, label: 'Your effort', value: hand, note: `${pct(hand)}% of counted` },
-      { key: 'ai' as Key, label: 'AI-assisted', value: ai, note: `${pct(ai)}% of counted` },
-      { key: 'away' as Key, label: 'Agent alone', value: away, note: 'Not counted' }
+      { key: 'hand' as Key, label: 'Hands-on', value: hand, note: `${pct(hand)}% of effort` },
+      { key: 'ai' as Key, label: 'Watching', value: ai, note: `${pct(ai)}% of effort` },
+      { key: 'away' as Key, label: 'Unattended', value: away, note: 'Not counted' }
     ]
   );
 
@@ -48,7 +48,7 @@
 
 <div class="donut" style:--size="{size}px">
   <div class="ring">
-    <svg viewBox="0 0 120 120" role="img" aria-label="{formatDuration(hand)} your effort, {formatDuration(ai)} AI-assisted, {formatDuration(away)} agent alone">
+    <svg viewBox="0 0 120 120" role="img" aria-label="{formatDuration(hand)} hands-on, {formatDuration(ai)} watching, {formatDuration(away)} unattended">
       <defs>
         <pattern id="hatch-{uid}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
           <rect width="5" height="5" class="hatch-bg" />
@@ -75,7 +75,7 @@
     </svg>
     <div class="centre" aria-hidden="true">
       <span class="value">{formatDuration(focus ? focus.value : counted)}</span>
-      <span class="what">{focus ? focus.label : 'counted'}</span>
+      <span class="what">{focus ? focus.label : 'effort'}</span>
     </div>
   </div>
 

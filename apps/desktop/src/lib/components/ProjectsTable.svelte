@@ -1,12 +1,20 @@
 <script lang="ts">
-  import { formatDuration } from '$lib/api';
+  import { formatDuration, localDate } from '$lib/api';
   import type { Project } from '$lib/mock';
 
-  let { projects }: { projects: Project[] } = $props();
+  /** `end` is the last sparkline day (today); labels count back from it. */
+  let { projects, end = null }: { projects: Project[]; end?: string | null } = $props();
 
   // Every sparkline shares one scale so projects compare at a glance.
   const peak = $derived(Math.max(1, ...projects.flatMap((p) => p.last7)));
-  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const days = $derived.by(() => {
+    const last = end ? localDate(end) : new Date(2026, 10, 21);
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(last);
+      d.setDate(d.getDate() - 6 + i);
+      return d.toLocaleDateString('en-GB', { weekday: 'short' });
+    });
+  });
 </script>
 
 <div class="scroll">
@@ -14,11 +22,11 @@
     <thead>
       <tr>
         <th scope="col">Project</th>
-        <th scope="col">Counted</th>
+        <th scope="col">Effort</th>
         <th scope="col">Last 7 days</th>
-        <th scope="col">Effort / AI</th>
+        <th scope="col">Hands-on / Watching</th>
         <th scope="col">Kept AI code</th>
-        <th scope="col">Reprompts per task</th>
+        <th scope="col">Reprompts per session</th>
         <th scope="col" class="end">Last active</th>
       </tr>
     </thead>

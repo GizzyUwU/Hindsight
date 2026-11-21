@@ -15,6 +15,8 @@ export interface Session {
   task: string;
   project: string | null;
   prompts: number;
+  /** Seconds that count inside the block, when it spans short gaps. Defaults to its length. */
+  seconds?: number;
 }
 
 export interface Marker {
@@ -75,7 +77,7 @@ export interface Project {
   countedSeconds: number;
   /** Counted minutes per day, oldest first, ending today. */
   last7: number[];
-  /** Share of counted time that was your own effort (prompting, reviewing, typing), 0..100. The rest is AI-assisted. */
+  /** Share of effort that was Hands-on (prompting, reviewing, typing), 0..100. The rest is Watching. */
   handShare: number;
   /** AI-written lines still in the repo a week later, 0..100. */
   keptAi: number;
@@ -158,7 +160,7 @@ const summaries = [
   'Planning and research. Most time was reading docs on allowlisted sites.'
 ];
 const topProjects = ['hindsight', 'byte-sprites', 'hindsight', 'portfolio-site', 'hindsight', 'arcade-bot', null];
-// minutes of hand / AI-assisted / away per day, repeating
+// minutes of hands-on / watching / unattended per day, repeating
 const pattern: [number, number, number][] = [
   [133, 192, 65], [150, 40, 10], [60, 170, 45], [35, 20, 0],
   [70, 210, 80], [90, 140, 30], [0, 0, 0], [120, 95, 20],
@@ -195,7 +197,7 @@ export const trackingSince = '2026-06-01';
 
 export interface DayActivity {
   date: string;
-  /** Seconds of your own effort, AI-assisted time and agent-alone time (never counted). */
+  /** Seconds of Hands-on, Watching and Unattended time (never counted). */
   hand: number;
   ai: number;
   away: number;
@@ -243,7 +245,7 @@ export const ranges: { id: Range; label: string; days: number | null }[] = [
   { id: 'all', label: 'All time', days: null }
 ];
 
-/** [name, share of counted time in %, share of that which was your own effort in %]. */
+/** [name, share of effort in %, share of that which was Hands-on in %]. */
 type Mix = [string, number, number][];
 
 const projectMix: Record<Exclude<Range, '7d'>, Mix> = {
