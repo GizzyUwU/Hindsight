@@ -202,8 +202,20 @@ fn emit(source: &str) -> Result<()> {
             "transcript_offset:{}",
             fin.meta.session_hash.as_deref().unwrap_or("none")
         );
-        let offset = db.kv_get(&key)?.and_then(|v| v.parse().ok()).unwrap_or(0);
-        if let Ok(u) = hook::transcript_usage(std::path::Path::new(path), offset) {
+        let stored = db.kv_get(&key)?.and_then(|v| v.parse::<u64>().ok());
+        // First read of this session: count only usage since we started seeing it (its
+        // first event; this Stop itself if there is none). Earlier usage, or history a
+        // resumed session carries over, belongs to no run recorded here.
+        let since = match (stored, fin.meta.session_hash.as_deref()) {
+            (None, Some(s)) => Some(
+                db.first_session_event(s, now - chrono::Duration::days(7))?
+                    .unwrap_or(now),
+            ),
+            (None, None) => Some(now),
+            (Some(_), _) => None,
+        };
+        let offset = stored.unwrap_or(0);
+        if let Ok(u) = hook::transcript_usage(std::path::Path::new(path), offset, since) {
             db.kv_set(&key, &u.next_offset.to_string())?;
             if u.tokens.total() > 0 {
                 fin.meta.model = u.model;

@@ -208,7 +208,15 @@ pub struct TranscriptUsage {
 /// Sum `message.usage` of assistant entries in the complete lines after `offset`. Claude
 /// Code writes one entry per content block, each repeating the message's usage, so entries
 /// are counted once per message id. Only numbers and the model id are kept.
-pub fn transcript_usage(path: &Path, offset: u64) -> std::io::Result<TranscriptUsage> {
+///
+/// With `since`, entries timestamped before it are skipped: on the first read of a session
+/// (no offset yet) the transcript can hold usage from before Hindsight tracked the session,
+/// or history carried over from a resumed one, which belongs to no run recorded here.
+pub fn transcript_usage(
+    path: &Path,
+    offset: u64,
+    since: Option<DateTime<Utc>>,
+) -> std::io::Result<TranscriptUsage> {
     let mut f = std::fs::File::open(path)?;
     let len = f.metadata()?.len();
     if len < offset {
@@ -231,6 +239,15 @@ pub fn transcript_usage(path: &Path, offset: u64) -> std::io::Result<TranscriptU
         };
         if v.get("type").and_then(Value::as_str) != Some("assistant") {
             continue;
+        }
+        if let Some(since) = since {
+            let at = v
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+            if at.is_some_and(|at| at < since) {
+                continue;
+            }
         }
         let Some(msg) = v.get("message") else {
             continue;
@@ -405,7 +422,7 @@ mod tests {
             entry("m2", 1)
         );
         std::fs::write(&path, &text).unwrap();
-        let u = transcript_usage(&path, 0).unwrap();
+        let u = transcript_usage(&path, 0, None).unwrap();
         assert_eq!(
             u.tokens,
             Tokens {
@@ -419,8 +436,35 @@ mod tests {
         assert!(u.next_offset < text.len() as u64);
 
         // Nothing new after the offset: nothing counted twice.
-        let again = transcript_usage(&path, u.next_offset).unwrap();
+        let again = transcript_usage(&path, u.next_offset, None).unwrap();
         assert_eq!(again.tokens, Tokens::default());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn transcript_usage_skips_entries_from_before_tracking() {
+        let path =
+            std::env::temp_dir().join(format!("hindsight-tx-{}.jsonl", uuid::Uuid::now_v7()));
+        let entry = |id: &str, at: &str, out: u64| {
+            json!({"type": "assistant", "timestamp": at, "message": {"id": id,
+                "model": "claude-opus-5-5",
+                "usage": {"input_tokens": 1, "output_tokens": out}}})
+            .to_string()
+        };
+        let text = format!(
+            "{}\n{}\n{}\n",
+            entry("old", "2026-11-21T12:00:00.000Z", 1000),
+            entry("new", "2026-11-21T17:43:50.500Z", 7),
+            // No timestamp: kept, as before.
+            json!({"type": "assistant", "message": {"id": "bare",
+                "usage": {"output_tokens": 2}}})
+        );
+        std::fs::write(&path, &text).unwrap();
+        let since = "2026-11-21T17:43:48Z".parse().unwrap();
+        let u = transcript_usage(&path, 0, Some(since)).unwrap();
+        assert_eq!(u.tokens.output, 9);
+        // Everything read is consumed, skipped or not: the next run starts after it.
+        assert_eq!(u.next_offset, text.len() as u64);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -454,7 +498,7 @@ mod tests {
             "<cross-session-message from=\"other\">hi</cross-session-message>",
         ] {
             let events = map(json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}));
-            let kinds: Vec<_> = events.iter().map(|e| e.kind.clone()).collect();
+            let kinds: Vec<_> = events.iter().map(|e| e.kind).collect();
             assert_eq!(kinds, vec![EventKind::AgentRunStarted], "{prompt}");
         }
         // The user's own prompt with IDE context attached still counts.

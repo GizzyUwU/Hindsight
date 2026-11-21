@@ -303,6 +303,22 @@ impl Db {
         Ok(())
     }
 
+    /// When the first event of Claude Code session `session_hash` was recorded, looking back
+    /// no further than `after`.
+    pub fn first_session_event(
+        &self,
+        session_hash: &str,
+        after: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>> {
+        let ms: Option<i64> = self.conn().query_row(
+            "SELECT min(ts) FROM events
+             WHERE ts >= ?1 AND json_extract(json, '$.meta.session_hash') = ?2",
+            params![after.timestamp_millis(), session_hash],
+            |r| r.get(0),
+        )?;
+        Ok(ms.and_then(DateTime::from_timestamp_millis))
+    }
+
     /// Which of `hashes` are lines the agent added to `project`.
     pub fn agent_written(
         &self,
