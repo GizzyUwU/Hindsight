@@ -4,11 +4,15 @@ use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
 use hindsight_core::api::CreditRules;
-use hindsight_core::attention::{AttentionConfig, DEFAULT_WINDOW_SECS};
+use hindsight_core::attention::{AttentionConfig, DEFAULT_CONTRIBUTION_SECS, DEFAULT_WINDOW_SECS};
 
 /// Allowed range for `ATTENTION_WINDOW_SECONDS`. The upper bound keeps how far one event can
 /// change credit within what [`crate::credit`] recomputes.
 pub const WINDOW_RANGE_SECS: std::ops::RangeInclusive<i64> = 30..=900;
+
+/// Allowed range for `CONTRIBUTION_WINDOW_SECONDS`. A new contribution changes credit this
+/// far forward, which [`crate::credit`] must still recompute (0 turns the rule off).
+pub const CONTRIBUTION_RANGE_SECS: std::ops::RangeInclusive<i64> = 0..=1800;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -26,6 +30,26 @@ pub struct Config {
     pub object_store_endpoint: Option<String>,
     /// Attention window used to credit everyone's time, in seconds.
     pub attention_window_s: i64,
+    /// Credited time must lie within this many seconds of a contribution (0: no limit).
+    pub contribution_window_s: i64,
+}
+
+/// A whole number of seconds from `key`, `default` when unset, checked against `range`.
+fn seconds(key: &str, default: i64, range: &std::ops::RangeInclusive<i64>) -> Result<i64> {
+    let Some(v) = opt(key) else {
+        return Ok(default);
+    };
+    let secs: i64 = v
+        .parse()
+        .with_context(|| format!("{key} must be a whole number of seconds"))?;
+    if !range.contains(&secs) {
+        anyhow::bail!(
+            "{key} must be between {} and {}",
+            range.start(),
+            range.end()
+        );
+    }
+    Ok(secs)
 }
 
 fn opt(key: &str) -> Option<String> {
@@ -59,22 +83,16 @@ impl Config {
             }
         };
 
-        let attention_window_s = match opt("ATTENTION_WINDOW_SECONDS") {
-            None => DEFAULT_WINDOW_SECS,
-            Some(v) => {
-                let secs: i64 = v
-                    .parse()
-                    .context("ATTENTION_WINDOW_SECONDS must be a whole number of seconds")?;
-                if !WINDOW_RANGE_SECS.contains(&secs) {
-                    anyhow::bail!(
-                        "ATTENTION_WINDOW_SECONDS must be between {} and {}",
-                        WINDOW_RANGE_SECS.start(),
-                        WINDOW_RANGE_SECS.end()
-                    );
-                }
-                secs
-            }
-        };
+        let attention_window_s = seconds(
+            "ATTENTION_WINDOW_SECONDS",
+            DEFAULT_WINDOW_SECS,
+            &WINDOW_RANGE_SECS,
+        )?;
+        let contribution_window_s = seconds(
+            "CONTRIBUTION_WINDOW_SECONDS",
+            DEFAULT_CONTRIBUTION_SECS,
+            &CONTRIBUTION_RANGE_SECS,
+        )?;
 
         Ok(Config {
             database_url,
@@ -90,12 +108,14 @@ impl Config {
             object_store_bucket: opt("OBJECT_STORE_BUCKET"),
             object_store_endpoint: opt("OBJECT_STORE_ENDPOINT"),
             attention_window_s,
+            contribution_window_s,
         })
     }
 
     /// The rules everyone's time is credited with.
     pub fn attention(&self) -> AttentionConfig {
         AttentionConfig::with_seconds(self.attention_window_s)
+            .with_contribution_secs(self.contribution_window_s)
     }
 
     pub fn rules(&self) -> CreditRules {
@@ -127,6 +147,7 @@ impl Config {
             object_store_bucket: None,
             object_store_endpoint: None,
             attention_window_s: DEFAULT_WINDOW_SECS,
+            contribution_window_s: DEFAULT_CONTRIBUTION_SECS,
         }
     }
 }

@@ -4,8 +4,9 @@ An open-source time tracker for [Hack Club](https://hackclub.com) that counts **
 coding and AI-assisted work**, and only while *you* are paying attention.
 
 A small desktop mascot, **Byte** (a cat), pops up now and then while your AI agent is running
-and asks one short question. Answering proves you are still there, and keeps the clock running.
-Walk away and the clock stops, however long the agent keeps going.
+and you've gone quiet, and asks one short question about what it's doing. Answering proves you
+are following along, and keeps the clock running. Walk away, or just sit and scroll while the
+agent builds everything, and the clock stops, however long the agent keeps going.
 
 Licensed under the [GNU AGPLv3](LICENSE).
 
@@ -25,6 +26,12 @@ minimizing the agent closes the window immediately.
 - **Unattended**: the agent was working and nobody was there. It is shown, never counted.
 - **One agent at a time**: nobody reviews two agents at once. When runs overlap, only the
   session you prompted most recently is credited; the other one's overlap is Unattended.
+- **Contribution**: being there isn't the same as working. Keyboard and mouse input proves
+  you're at the computer, but time only counts **within 5 minutes of a contribution**, before
+  or after it: a prompt, an edit in your editor, a diff review, an answer to Byte, browser
+  research or your own commit. Scrolling while the agent one-shots a project earns 5 minutes,
+  not the hour it took. Byte asks a question shortly before those 5 minutes run out while an
+  agent is working, so if you are following along, answering keeps your time counting.
 - **Effort** is Hands-on plus Watching. **Total** is Effort plus Unattended.
 - A run that never reports "finished" (for example you interrupted Claude Code) is closed at
   your next prompt or shortly after the agent's last activity.
@@ -34,6 +41,16 @@ all of the above with one set of rules for everyone, across all your devices tog
 computers can't count the same minutes twice, and switching apps on one doesn't stop the
 clock on the other). A modified client can't report hours it didn't
 earn. When the server can't be reached, the app shows a local estimate and says so.
+
+Next to the time, the dashboard shows how the work went, so a project you fought through looks
+different from one the agent wrote in one go:
+
+- **Code by you**: of the lines your commits add to code files, the share the agent didn't
+  write with its editing tools (you wrote them, or reworked what it wrote).
+- **Rework rounds**: prompts that sent the agent back to change a file it had already changed
+  that day. The agent revising its own work in one go doesn't count; you looking at the result
+  and asking for another pass does.
+- **AI code kept** and **reprompts per session**, as before.
 
 The exact rules, with tests for overlapping windows, idle gaps and agents that outlive the
 window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core/src/attention.rs).
@@ -60,7 +77,10 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 - **Commits.** The daemon adds a `post-commit` hook to each repo the agent works in (never
   over a hook the repo already has; set `HINDSIGHT_GIT_HOOK=off` to stop it, or run
   `hindsight-daemon install-git-hook` yourself). It records the time, project, branch,
-  abbreviated hash and line counts. Diffs, file names and commit messages are never read.
+  abbreviated hash and line counts, including how many of the added lines the agent wrote.
+  To tell, the hook reads the commit's added lines on your computer and compares their keyed
+  hashes with the agent's (file names only to skip lockfiles); the lines, hashes and names are
+  never stored or uploaded, only the two counts. Commit messages are never read.
   Commits made from inside Claude Code are marked as the agent's and don't count as you being
   there.
 - **Tokens.** When a Claude Code run finishes, the daemon reads the session transcript for

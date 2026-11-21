@@ -5,7 +5,7 @@
 //! Effort here is counted locally with the server's last rules. When the server is
 //! reachable, `history` replaces the effort numbers with its official ones.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use hindsight_core::attention::{self, AttentionConfig, CreditKind, CreditedInterval};
@@ -15,7 +15,7 @@ use hindsight_core::{recap, Event, EventKind, Source};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// Timeline spans closer than this merge into one block, so a day reads as a few sessions
 /// rather than a hundred slivers.
@@ -48,6 +48,14 @@ pub struct ProjectDay {
     pub ai_lines_checked: u64,
     #[serde(default)]
     pub ai_lines_kept: u64,
+    /// Prompts that sent the agent back to change a file it had already changed that day.
+    #[serde(default)]
+    pub rework_rounds: u64,
+    /// Lines this day's commits added to code files: written by the agent, and not.
+    #[serde(default)]
+    pub agent_lines: u64,
+    #[serde(default)]
+    pub own_lines: u64,
 }
 
 /// A stretch of the timeline. Counted blocks are effort; the rest is an agent running
@@ -130,6 +138,16 @@ pub struct DayRollup {
     pub ai_lines_checked: u64,
     #[serde(default)]
     pub ai_lines_kept: u64,
+    /// Prompts that sent the agent back to change a file it had already changed that day:
+    /// iteration you drove, as opposed to a one-shot.
+    #[serde(default)]
+    pub rework_rounds: u64,
+    /// Lines this day's commits added to code files: written by the agent, and not (yours,
+    /// or the agent's reworked by you).
+    #[serde(default)]
+    pub agent_lines: u64,
+    #[serde(default)]
+    pub own_lines: u64,
     /// Effort numbers are the server's official ones (all devices).
     #[serde(default)]
     pub official: bool,
@@ -273,6 +291,57 @@ fn steering<'a>(prompts: impl Iterator<Item = &'a Event>) -> (u64, u64, u64) {
     (prompts, tasks, prompts - tasks)
 }
 
+/// Rework rounds per project. A round is one prompt and the edits the agent makes in that
+/// session until the next one. It is rework when it changes a file that an earlier round
+/// that day (any session, same project) already changed: you looked at the result and sent
+/// it back. Edits the agent makes on its own within a round, however many, don't add rounds.
+fn rework_rounds<'a>(events: impl Iterator<Item = &'a Event>) -> HashMap<Option<String>, u64> {
+    struct Round<'a> {
+        project: Option<&'a str>,
+        files: HashSet<&'a str>,
+        rework: bool,
+    }
+    // Files changed by finished rounds (or before the day's first prompt), per project.
+    let mut done: HashMap<Option<&str>, HashSet<&str>> = HashMap::new();
+    let mut open: HashMap<Option<&str>, Round> = HashMap::new();
+    let mut out: HashMap<Option<String>, u64> = HashMap::new();
+    for e in events {
+        let session = e.meta.session_hash.as_deref();
+        match e.kind {
+            EventKind::PromptSubmitted => {
+                if let Some(r) = open.remove(&session) {
+                    done.entry(r.project).or_default().extend(r.files);
+                }
+                let round = Round {
+                    project: e.project.as_deref(),
+                    files: HashSet::new(),
+                    rework: false,
+                };
+                open.insert(session, round);
+            }
+            EventKind::ToolUsed => {
+                let changed = e.meta.lines_added.unwrap_or(0) + e.meta.lines_removed.unwrap_or(0);
+                let Some(file) = e.meta.entity_hash.as_deref().filter(|_| changed > 0) else {
+                    continue;
+                };
+                let project = e.project.as_deref();
+                let Some(round) = open.get_mut(&session) else {
+                    done.entry(project).or_default().insert(file);
+                    continue;
+                };
+                let earlier = done.get(&project).is_some_and(|f| f.contains(file));
+                if earlier && !round.rework {
+                    round.rework = true;
+                    *out.entry(round.project.map(String::from)).or_default() += 1;
+                }
+                round.files.insert(file);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn marker(e: &Event) -> Option<Marker> {
     let kind = match (e.kind, e.meta.checkin_kind) {
         (EventKind::CheckinAnswered, Some(CheckinKind::Note)) => MarkerKind::Note,
@@ -372,14 +441,29 @@ pub fn compute(
         (pd.prompts, pd.tasks, pd.reprompts) = (p, t, rp);
     }
 
+    // Rework: iteration you drove.
+    for (project, n) in rework_rounds(today.iter().copied()) {
+        day.rework_rounds += n;
+        day.project_mut(&project).rework_rounds = n;
+    }
+
     // Counts, tokens, markers.
     let mut models: BTreeMap<String, Tokens> = BTreeMap::new();
     for e in &today {
         match e.kind {
             EventKind::DiffReviewed => day.diffs_reviewed += 1,
             EventKind::Commit => {
+                let (agent, own) = (
+                    u64::from(e.meta.agent_lines.unwrap_or(0)),
+                    u64::from(e.meta.own_lines.unwrap_or(0)),
+                );
                 day.commits += 1;
-                day.project_mut(&e.project).commits += 1;
+                day.agent_lines += agent;
+                day.own_lines += own;
+                let pd = day.project_mut(&e.project);
+                pd.commits += 1;
+                pd.agent_lines += agent;
+                pd.own_lines += own;
             }
             EventKind::ToolUsed => day.ai_lines_added += u64::from(e.meta.lines_added.unwrap_or(0)),
             EventKind::AgentRunFinished => {
@@ -529,7 +613,9 @@ mod tests {
     use hindsight_core::EventMeta;
 
     fn cfg() -> AttentionConfig {
-        AttentionConfig::with_seconds(300).without_confirmation()
+        AttentionConfig::with_seconds(300)
+            .without_confirmation()
+            .without_contribution()
     }
     fn ts(secs: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(secs, 0).unwrap()
@@ -577,6 +663,61 @@ mod tests {
             .unwrap();
         assert_eq!((a.prompts, a.tasks, a.reprompts), (2, 1, 1));
         assert!(d.blocks.iter().any(|b| b.counted && b.prompts >= 1));
+    }
+
+    fn edit(secs: i64, session: &str, file: &str) -> Event {
+        let mut e = ev(EventKind::ToolUsed, secs, "a", session);
+        e.meta.entity_hash = Some(file.into());
+        e.meta.lines_added = Some(3);
+        e
+    }
+
+    #[test]
+    fn rework_rounds_count_prompts_that_send_files_back() {
+        let events = [
+            // Round 1 writes f1 and f2, and the agent revises f1 on its own: no rework.
+            ev(EventKind::PromptSubmitted, 100, "a", "s1"),
+            edit(110, "s1", "f1"),
+            edit(120, "s1", "f2"),
+            edit(130, "s1", "f1"),
+            // Round 2 changes f1 again (twice): one rework round.
+            ev(EventKind::PromptSubmitted, 200, "a", "s1"),
+            edit(210, "s1", "f1"),
+            edit(220, "s1", "f1"),
+            // Round 3 only touches a new file: not rework.
+            ev(EventKind::PromptSubmitted, 300, "a", "s1"),
+            edit(310, "s1", "f3"),
+            // Another session sends f2 back: rework too.
+            ev(EventKind::PromptSubmitted, 400, "a", "s2"),
+            edit(410, "s2", "f2"),
+            // Reading a file is no change.
+            ev(EventKind::PromptSubmitted, 500, "a", "s1"),
+            {
+                let mut read = edit(510, "s1", "f3");
+                read.meta.lines_added = None;
+                read
+            },
+        ];
+        let d = day(&events);
+        assert_eq!(d.rework_rounds, 2);
+        assert_eq!(d.projects[0].rework_rounds, 2);
+    }
+
+    #[test]
+    fn commits_add_up_who_wrote_the_lines() {
+        let commit = |secs, agent, own| {
+            let mut c =
+                Event::new(ts(secs), Source::Git, EventKind::Commit).with_project(Some("a".into()));
+            c.meta.agent_lines = Some(agent);
+            c.meta.own_lines = Some(own);
+            c
+        };
+        let d = day(&[commit(100, 40, 10), commit(200, 5, 25)]);
+        assert_eq!((d.agent_lines, d.own_lines), (45, 35));
+        assert_eq!(
+            (d.projects[0].agent_lines, d.projects[0].own_lines),
+            (45, 35)
+        );
     }
 
     #[test]

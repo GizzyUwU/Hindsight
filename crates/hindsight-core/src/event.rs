@@ -163,6 +163,14 @@ pub struct EventMeta {
     /// Files changed by a commit, or uncommitted files at a snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_changed: Option<u32>,
+    /// Commits only: of the lines the commit adds to code files (lines long enough to tell
+    /// apart), how many the agent wrote with its editing tools, and how many it didn't (you
+    /// wrote or reworked them). Worked out on your computer from keyed line hashes; only the
+    /// two counts travel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_lines: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_lines: Option<u32>,
 }
 
 /// Longest Byte answer or note, in characters.
@@ -217,6 +225,15 @@ impl Event {
             && !(self.kind == EventKind::Commit && self.source == Source::ClaudeCode)
     }
 
+    /// Something you *did* to the work, not just a sign you were there: a prompt, an edit,
+    /// a review, an answer to Byte, research, your own commit. Keyboard and mouse input
+    /// ([`EventKind::UserActive`]) only shows presence: scrolling the agent's output or
+    /// wiggling the mouse keeps the attention window open, but can't earn time on its own
+    /// for long (see [`crate::attention::AttentionConfig::contribution_within`]).
+    pub fn is_contribution(&self) -> bool {
+        self.is_human_signal() && self.kind != EventKind::UserActive
+    }
+
     /// Text may only travel as a Byte answer or note, and only up to
     /// [`MAX_CHECKIN_TEXT_CHARS`]; a branch name and commit hash only on commits and
     /// snapshots; a model name only on a finished run. Checked by the daemon before storing
@@ -250,6 +267,9 @@ impl Event {
 
     fn check_git_fields(&self) -> Result<(), &'static str> {
         let m = &self.meta;
+        if (m.agent_lines.is_some() || m.own_lines.is_some()) && self.kind != EventKind::Commit {
+            return Err("only commits may say who wrote their lines");
+        }
         if m.git_branch.is_none() && m.commit_hash.is_none() {
             return Ok(());
         }
@@ -354,6 +374,12 @@ mod tests {
         let mut prompt = Event::new(Utc::now(), Source::ClaudeCode, EventKind::PromptSubmitted);
         prompt.meta.git_branch = Some("sneaky text".into());
         assert!(prompt.check_text().is_err());
+
+        commit.meta.agent_lines = Some(12);
+        commit.meta.own_lines = Some(30);
+        assert_eq!(commit.check_text(), Ok(()));
+        snap.meta.own_lines = Some(1);
+        assert!(snap.check_text().is_err());
 
         commit.meta.commit_hash = Some("not hex!".into());
         assert!(commit.check_text().is_err());

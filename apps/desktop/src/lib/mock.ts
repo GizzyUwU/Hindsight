@@ -281,10 +281,13 @@ const toolMix: Record<Range, [string, number][]> = {
   all: [['Claude Code', 49], ['VS Code', 38], ['Terminal', 8], ['Neovim', 5]]
 };
 
-const steering: Record<Range, { reprompts: number; repromptsBefore: number; keptAi: number; checkins: number }> = {
-  '7d': { reprompts: 2.1, repromptsBefore: 2.9, keptAi: 78, checkins: 21 },
-  '30d': { reprompts: 2.5, repromptsBefore: 3.3, keptAi: 74, checkins: 84 },
-  all: { reprompts: 2.8, repromptsBefore: 4.6, keptAi: 71, checkins: 402 }
+const steering: Record<
+  Range,
+  { reprompts: number; repromptsBefore: number; keptAi: number; checkins: number; ownCode: number; rework: number }
+> = {
+  '7d': { reprompts: 2.1, repromptsBefore: 2.9, keptAi: 78, checkins: 21, ownCode: 34, rework: 17 },
+  '30d': { reprompts: 2.5, repromptsBefore: 3.3, keptAi: 74, checkins: 84, ownCode: 29, rework: 61 },
+  all: { reprompts: 2.8, repromptsBefore: 4.6, keptAi: 71, checkins: 402, ownCode: 31, rework: 288 }
 };
 
 const tokenUse: Record<Range, { total: string; apiPrice: string; paid: string }> = {

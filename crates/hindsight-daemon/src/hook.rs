@@ -275,6 +275,18 @@ pub fn transcript_usage(path: &Path, offset: u64) -> std::io::Result<TranscriptU
     Ok(out)
 }
 
+/// Prompts Claude Code submits by itself rather than the user typing them. Only the opening
+/// tag is looked at; a prompt with IDE context (`<ide_selection>` ...) is still the user's.
+fn is_automated_prompt(prompt: &str) -> bool {
+    const TAGS: [&str; 3] = [
+        "<task-notification>",
+        "<agent-message",
+        "<cross-session-message",
+    ];
+    let p = prompt.trim_start();
+    TAGS.iter().any(|t| p.starts_with(t))
+}
+
 /// Convert one hook payload into zero or more events.
 pub fn map_hook(
     input: &HookInput,
@@ -293,8 +305,15 @@ pub fn map_hook(
 
     match input.hook_event_name.as_deref() {
         Some("UserPromptSubmit") => {
+            let prompt = input.prompt.as_deref().unwrap_or("");
+            // Claude Code feeds some messages to the agent as prompts on its own (a background
+            // task finished, a subagent or another session wrote in). The agent runs, but
+            // nobody prompted it, so it's no human signal.
+            if is_automated_prompt(prompt) {
+                return vec![new_event(EventKind::AgentRunStarted, EventMeta::default())];
+            }
             // Claude Code cannot tell us typed-vs-pasted, so that ratio stays unset.
-            let prompt_meta = hasher.prompt_meta(input.prompt.as_deref().unwrap_or(""), None);
+            let prompt_meta = hasher.prompt_meta(prompt, None);
             vec![
                 new_event(EventKind::PromptSubmitted, prompt_meta),
                 new_event(EventKind::AgentRunStarted, EventMeta::default()),
@@ -425,6 +444,23 @@ mod tests {
         assert!(!json.contains("secret_function"));
         assert!(!json.contains("private.rs"));
         assert!(!json.contains("abc123"), "session id must be hashed");
+    }
+
+    #[test]
+    fn automated_prompts_start_a_run_but_are_not_human_signals() {
+        for prompt in [
+            "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>",
+            "  <agent-message from=\"fork\">done</agent-message>",
+            "<cross-session-message from=\"other\">hi</cross-session-message>",
+        ] {
+            let events = map(json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}));
+            let kinds: Vec<_> = events.iter().map(|e| e.kind.clone()).collect();
+            assert_eq!(kinds, vec![EventKind::AgentRunStarted], "{prompt}");
+        }
+        // The user's own prompt with IDE context attached still counts.
+        let events = map(json!({"hook_event_name": "UserPromptSubmit",
+            "prompt": "<ide_selection>x</ide_selection> fix this"}));
+        assert_eq!(events[0].kind, EventKind::PromptSubmitted);
     }
 
     #[test]

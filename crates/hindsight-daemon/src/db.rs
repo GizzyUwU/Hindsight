@@ -303,6 +303,24 @@ impl Db {
         Ok(())
     }
 
+    /// Which of `hashes` are lines the agent added to `project`.
+    pub fn agent_written(
+        &self,
+        project: &str,
+        hashes: &[String],
+    ) -> Result<std::collections::HashSet<String>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT 1 FROM ai_lines WHERE project = ?1 AND line_hash = ?2")?;
+        let mut out = std::collections::HashSet::new();
+        for h in hashes {
+            if !out.contains(h) && stmt.exists(params![project, h])? {
+                out.insert(h.clone());
+            }
+        }
+        Ok(out)
+    }
+
     /// Projects that have AI lines added before `before` and not yet checked.
     pub fn projects_with_unchecked_lines(&self, before: DateTime<Utc>) -> Result<Vec<String>> {
         let conn = self.conn();

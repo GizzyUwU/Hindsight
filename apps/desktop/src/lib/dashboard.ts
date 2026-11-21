@@ -25,6 +25,10 @@ export interface Overview {
     /** % of agent-written lines still in the repo a week later. */
     keptAi: number | null;
     checkins: number;
+    /** % of the code lines you committed that the agent didn't write. */
+    ownCode: number | null;
+    /** Prompts that sent the agent back to change files it had already changed. */
+    rework: number;
   };
   tokens: { total: string; apiPrice: string; paid: string | null };
 }
@@ -189,7 +193,12 @@ export function fromHistory(h: History): Dashboard {
         reprompts: reprompts(slice),
         repromptsBefore: before.length ? reprompts(before) : null,
         keptAi: kept,
-        checkins: slice.reduce((t, d) => t + d.checkins, 0)
+        checkins: slice.reduce((t, d) => t + d.checkins, 0),
+        ownCode: pct(
+          slice.reduce((t, d) => t + (d.own_lines ?? 0), 0),
+          slice.reduce((t, d) => t + (d.own_lines ?? 0) + (d.agent_lines ?? 0), 0)
+        ),
+        rework: slice.reduce((t, d) => t + (d.rework_rounds ?? 0), 0)
       },
       tokens: { total: compactNumber(tokens), apiPrice: dollars(cost), paid }
     };

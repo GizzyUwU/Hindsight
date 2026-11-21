@@ -28,6 +28,14 @@
 //!   Unattended. Stretches still waiting for confirmation count as Unattended until the
 //!   confirming signal arrives.
 //! * **Unattended** = `A − confirmed Watching − H`: agent time nobody was watching.
+//! * **Contribution**: presence alone doesn't earn time for long. Keyboard and mouse input
+//!   proves you're at the computer, not that you're working: someone scrolling while the
+//!   agent builds the whole project is there, but isn't contributing. So every credited
+//!   second (Hands-on and Watching) must lie within [`AttentionConfig::contribution_within`]
+//!   (default [`DEFAULT_CONTRIBUTION_SECS`]) of a *contribution*, before or after it: a
+//!   prompt, an edit, a diff review, an answer to Byte, research, your own commit (see
+//!   [`Event::is_contribution`]). Agent time outside that is Unattended; presence outside it
+//!   simply isn't counted.
 //! * **Effort** = Hands-on (`H`) + Watching. **Total** = Effort + Unattended.
 //!
 //! Output intervals are sorted, never overlap, and are merged when they touch.
@@ -50,6 +58,11 @@ pub const RUN_IDLE_TIMEOUT_SECS: i64 = 5 * 60;
 /// How long after a stretch of Watching you have to do something for it to count.
 pub const CONFIRM_SECS: i64 = 30;
 
+/// Time only counts this close to a contribution (before or after it). Long enough to read
+/// the agent's result, think and write the next prompt; Byte asks a question before it runs
+/// out while an agent is working, so someone actually following along keeps earning.
+pub const DEFAULT_CONTRIBUTION_SECS: i64 = 5 * 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttentionConfig {
     /// Length of the attention window opened by each human signal.
@@ -57,6 +70,10 @@ pub struct AttentionConfig {
     /// Watching only counts if a human signal follows within this long. `None` skips the
     /// check, which only makes sense for testing the window rules on their own.
     pub confirm_within: Option<Duration>,
+    /// Credited time must lie within this long of a contribution ([`Event::is_contribution`]),
+    /// before or after it. `None` lets presence alone earn time, which only makes sense for
+    /// testing the other rules on their own.
+    pub contribution_within: Option<Duration>,
 }
 
 impl Default for AttentionConfig {
@@ -71,6 +88,7 @@ impl AttentionConfig {
         Self {
             window: Duration::seconds(seconds.max(1)),
             confirm_within: Some(Duration::seconds(CONFIRM_SECS)),
+            contribution_within: Some(Duration::seconds(DEFAULT_CONTRIBUTION_SECS)),
         }
     }
 
@@ -78,6 +96,23 @@ impl AttentionConfig {
     pub fn without_confirmation(self) -> Self {
         Self {
             confirm_within: None,
+            ..self
+        }
+    }
+
+    /// The same rules, with time counting only within `seconds` of a contribution
+    /// (`0` turns the rule off).
+    pub fn with_contribution_secs(self, seconds: i64) -> Self {
+        Self {
+            contribution_within: (seconds > 0).then(|| Duration::seconds(seconds)),
+            ..self
+        }
+    }
+
+    /// The same rules, but presence alone earns time (no contribution needed).
+    pub fn without_contribution(self) -> Self {
+        Self {
+            contribution_within: None,
             ..self
         }
     }
@@ -253,6 +288,17 @@ fn disjoint(mut spans: Segs) -> Segs {
     out
 }
 
+/// The parts of `segs` that lie inside `keep` (sorted and merged), each keeping its project.
+fn clip(segs: Segs, keep: &[Span]) -> Segs {
+    segs.into_iter()
+        .flat_map(|(span, project)| {
+            intersect(&[span], keep)
+                .into_iter()
+                .map(move |s| (s, project.clone()))
+        })
+        .collect()
+}
+
 fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc>) -> Analysis {
     let n = cfg.window.num_milliseconds().max(1);
     let now_ms = now.timestamp_millis();
@@ -289,12 +335,33 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
         .map(|&(d, e)| (e.ts.timestamp_millis(), d, &e.project))
         .collect();
 
+    // --- contributions: credit only counts near one (before or after) ------------------
+    // Across devices: a prompt on your laptop shows you're working at your desktop too.
+    let near_contribution: Option<Vec<Span>> = cfg.contribution_within.map(|c| {
+        let c = c.num_milliseconds().max(1);
+        merge(
+            tagged
+                .iter()
+                .filter(|(_, e)| e.is_contribution())
+                .map(|(_, e)| {
+                    let t = e.ts.timestamp_millis();
+                    (t.saturating_sub(c), t.saturating_add(c))
+                })
+                .collect(),
+        )
+    });
+
     let window: Vec<Span> = merge(
         signals
             .iter()
             .map(|&(t, d, _)| (t, t.saturating_add(n).min(next_focus_loss(d, t))))
             .collect(),
     );
+    // Agent time outside it can't be Watching: it falls to Unattended below.
+    let window = match &near_contribution {
+        Some(near) => intersect(&window, near),
+        None => window,
+    };
 
     // A gap of at most `n` counts as Hands-on unless you left the agent app in between, on
     // the device the gap started on. Gaps are taken between consecutive inputs on any
@@ -316,6 +383,10 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
         }
     }
     let human = disjoint(spans);
+    let human = match &near_contribution {
+        Some(near) => clip(human, near),
+        None => human,
+    };
     let human_set = merge(human.iter().map(|(s, _)| *s).collect());
 
     // --- agent runs, and which one you were watching -----------------------------------
@@ -714,9 +785,11 @@ mod tests {
     const FAR: i64 = 1_000_000;
 
     /// Most tests use a round 300s window so the arithmetic stays readable, and test the
-    /// window rules on their own. Confirmation has its own section below.
+    /// window rules on their own. Confirmation and contribution have their own sections.
     fn cfg() -> AttentionConfig {
-        AttentionConfig::with_seconds(300).without_confirmation()
+        AttentionConfig::with_seconds(300)
+            .without_confirmation()
+            .without_contribution()
     }
 
     fn unattended(events: &[Event]) -> Vec<(i64, i64)> {
@@ -1072,7 +1145,9 @@ mod tests {
         ];
         let out = run_with(
             &events,
-            &AttentionConfig::with_seconds(600).without_confirmation(),
+            &AttentionConfig::with_seconds(600)
+                .without_confirmation()
+                .without_contribution(),
             FAR,
         );
         assert_eq!(out, vec![(Ai, 0, 600)]);
@@ -1420,6 +1495,109 @@ mod tests {
     fn focus_loss_is_not_a_human_signal() {
         assert!(!FocusLost.is_human_signal());
         assert!(run(&[ev(FocusLost, 0), ev(FocusLost, 10)]).is_empty());
+    }
+
+    // --- contribution ------------------------------------------------------------------
+
+    /// The real 45s window with a 600s contribution rule, without confirmation.
+    fn contrib() -> AttentionConfig {
+        AttentionConfig::with_seconds(45)
+            .without_confirmation()
+            .with_contribution_secs(600)
+    }
+
+    /// Mouse or keyboard input in the agent app every 30s over `[from, to]`.
+    fn presence(from: i64, to: i64) -> Vec<Event> {
+        (from..=to).step_by(30).map(|t| ev(UserActive, t)).collect()
+    }
+
+    #[test]
+    fn presence_alone_stops_earning_after_the_contribution_window() {
+        // One prompt, then the agent builds for 50 minutes while you scroll its output.
+        let mut events = vec![
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 3_000),
+        ];
+        events.extend(presence(30, 3_000));
+        let out = run_with(&events, &contrib(), FAR);
+        assert_eq!(out, vec![(H, 0, 600)]);
+        let away: Vec<_> = unattended_runs(&events, &contrib(), ts(FAR))
+            .into_iter()
+            .map(|r| (r.start.timestamp(), r.end.timestamp()))
+            .collect();
+        assert_eq!(away, [(600, 3_000)]);
+    }
+
+    #[test]
+    fn a_contribution_counts_the_reading_just_before_it() {
+        // 25 minutes of scrolling, then an edit: the 10 minutes before the edit count.
+        let mut events = presence(0, 1_500);
+        events.push(ev(EditorActivity, 1_500));
+        assert_eq!(run_with(&events, &contrib(), FAR), vec![(H, 900, 1_500)]);
+    }
+
+    #[test]
+    fn answering_byte_mid_run_keeps_the_time_counting() {
+        let mut events = vec![
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(CheckinAnswered, 500),
+            ev(AgentRunFinished, 1_500),
+        ];
+        events.extend(presence(30, 1_500));
+        // 0..600 from the prompt, extended to 1100 by the answer at 500.
+        assert_eq!(run_with(&events, &contrib(), FAR), vec![(H, 0, 1_100)]);
+    }
+
+    #[test]
+    fn watching_also_needs_a_contribution_nearby() {
+        // Prompt, then hands off: Watching runs while the window is open, and the window
+        // stays open (by presence every 40s) far longer than the contribution reaches.
+        let mut events = vec![
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 2_000),
+        ];
+        events.extend((40..=2_000).step_by(40).map(|t| ev(UserActive, t)));
+        let out = run_with(&events, &contrib(), FAR);
+        assert_eq!(total(&out, H) + total(&out, Ai), 600);
+        assert!(out.iter().all(|&(_, _, e)| e <= 600), "{out:?}");
+    }
+
+    #[test]
+    fn a_commit_the_agent_made_is_not_a_contribution() {
+        let mut events = presence(0, 1_500);
+        events.push(Event::new(ts(1_500), Source::ClaudeCode, Commit));
+        assert!(run_with(&events, &contrib(), FAR).is_empty());
+        let mine = Event::new(ts(1_500), Source::Git, Commit);
+        assert!(mine.is_contribution());
+        assert!(!ev(UserActive, 0).is_contribution());
+    }
+
+    #[test]
+    fn a_contribution_on_another_device_counts() {
+        // Reading on the PC from 0 to 600, then a prompt from the laptop at 1000: the PC
+        // time within 600s of it (400..600) counts.
+        let mut events: Vec<(Device, Event)> =
+            presence(0, 600).into_iter().map(|e| (PC, e)).collect();
+        events.push((LAPTOP, ev(PromptSubmitted, 1_000)));
+        let tagged: Vec<(Device, &Event)> = events.iter().map(|(d, e)| (*d, e)).collect();
+        let out: Vec<_> = breakdown_devices(&tagged, &contrib(), ts(FAR))
+            .0
+            .iter()
+            .map(|i| (i.kind, i.start.timestamp(), i.end.timestamp()))
+            .collect();
+        assert_eq!(out, vec![(H, 400, 600)]);
+    }
+
+    #[test]
+    fn the_contribution_rule_can_be_turned_off() {
+        let events = presence(0, 3_000);
+        let off = contrib().with_contribution_secs(0);
+        assert_eq!(off.contribution_within, None);
+        assert_eq!(run_with(&events, &off, FAR), vec![(H, 0, 3_000)]);
+        assert!(run_with(&events, &contrib(), FAR).is_empty());
     }
 
     // --- one agent at a time -----------------------------------------------------------

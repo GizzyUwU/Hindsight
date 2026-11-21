@@ -259,12 +259,23 @@ fn git_hook() -> Result<()> {
     let root = git::repo_root(&cwd).unwrap_or(cwd);
     // Claude Code's shell sets CLAUDECODE: then the agent made this commit, not you.
     let by_agent = std::env::var_os("CLAUDECODE").is_some();
-    let event = git::commit_event(&root, Utc::now(), by_agent);
-    event.check_text().map_err(|e| anyhow::anyhow!(e))?;
+    let mut event = git::commit_event(&root, Utc::now(), by_agent);
     let db = Db::open(&cfg.db_path())?;
     if let Some(p) = &event.project {
         db.upsert_repo(p, &root.to_string_lossy())?;
+        // Who wrote the lines this commit adds: the agent (its editing tools left a keyed
+        // hash of each line) or not. Lines and hashes stay here; only the counts are kept.
+        if let Some(lines) = git::added_lines(&root) {
+            let hasher = db.hasher()?;
+            let hashes: Vec<String> = lines.iter().map(|l| hook::line_hash(&hasher, l)).collect();
+            let agent = db.agent_written(p, &hashes)?;
+            let by_agent = hashes.iter().filter(|h| agent.contains(*h)).count();
+            let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+            event.meta.agent_lines = Some(count(by_agent));
+            event.meta.own_lines = Some(count(hashes.len() - by_agent));
+        }
     }
+    event.check_text().map_err(|e| anyhow::anyhow!(e))?;
     db.insert_event(&event)
 }
 

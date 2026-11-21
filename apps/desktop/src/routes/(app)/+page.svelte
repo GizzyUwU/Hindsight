@@ -226,6 +226,16 @@
         <span class="steer-label">check-ins</span>
         <span class="steer-note">answered for Byte</span>
       </div>
+      <div>
+        <span class="steer-value">{o.steering.ownCode === null ? '–' : `${o.steering.ownCode}%`}</span>
+        <span class="steer-label">code by you</span>
+        <span class="steer-note">{o.steering.ownCode === null ? 'counted when you commit' : 'of committed lines, not the agent’s'}</span>
+      </div>
+      <div>
+        <span class="steer-value">{o.steering.rework}</span>
+        <span class="steer-label">rework rounds</span>
+        <span class="steer-note">times you sent a file back</span>
+      </div>
     </div>
   </section>
 

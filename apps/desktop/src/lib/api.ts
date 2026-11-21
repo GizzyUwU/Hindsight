@@ -76,6 +76,11 @@ export interface ProjectDay {
   last_ts: number | null;
   ai_lines_checked: number;
   ai_lines_kept: number;
+  /** Prompts that sent the agent back to change a file it had already changed that day. */
+  rework_rounds: number;
+  /** Lines this day's commits added to code files: written by the agent, and not. */
+  agent_lines: number;
+  own_lines: number;
 }
 
 export interface Block {
@@ -126,6 +131,9 @@ export interface DayRollup {
   last_ts: number | null;
   ai_lines_checked: number;
   ai_lines_kept: number;
+  rework_rounds: number;
+  agent_lines: number;
+  own_lines: number;
   /** Effort numbers are the server's (all devices). */
   official: boolean;
   summary: string | null;

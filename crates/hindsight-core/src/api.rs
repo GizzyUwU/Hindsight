@@ -75,11 +75,20 @@ pub struct CreditRules {
     pub window_s: i64,
     /// Seconds you have to react for Watching to count.
     pub confirm_s: i64,
+    /// Credited time must lie within this many seconds of a contribution; 0 means no limit.
+    /// Missing (an older server) means the default.
+    #[serde(default = "default_contribution_s")]
+    pub contribution_s: i64,
+}
+
+fn default_contribution_s() -> i64 {
+    crate::attention::DEFAULT_CONTRIBUTION_SECS
 }
 
 impl CreditRules {
     pub fn attention(&self) -> AttentionConfig {
-        let mut cfg = AttentionConfig::with_seconds(self.window_s);
+        let mut cfg = AttentionConfig::with_seconds(self.window_s)
+            .with_contribution_secs(self.contribution_s);
         cfg.confirm_within = Some(chrono::Duration::seconds(self.confirm_s.max(0)));
         cfg
     }
@@ -96,6 +105,7 @@ impl From<AttentionConfig> for CreditRules {
         CreditRules {
             window_s: cfg.window.num_seconds(),
             confirm_s: cfg.confirm_within.map_or(0, |d| d.num_seconds()),
+            contribution_s: cfg.contribution_within.map_or(0, |d| d.num_seconds()),
         }
     }
 }
@@ -444,6 +454,21 @@ mod tests {
         assert_eq!(rules.window_s, crate::attention::DEFAULT_WINDOW_SECS);
         assert_eq!(rules.confirm_s, crate::attention::CONFIRM_SECS);
         assert_eq!(rules.attention(), AttentionConfig::default());
+        assert_eq!(
+            rules.contribution_s,
+            crate::attention::DEFAULT_CONTRIBUTION_SECS
+        );
+
+        // Rules saved before the contribution rule existed get the default.
+        let old: CreditRules = serde_json::from_str(r#"{"window_s":45,"confirm_s":30}"#).unwrap();
+        assert_eq!(old, rules);
+        // 0 turns it off.
+        let off = CreditRules {
+            contribution_s: 0,
+            ..rules
+        };
+        assert_eq!(off.attention().contribution_within, None);
+        assert_eq!(CreditRules::from(off.attention()), off);
     }
 
     #[test]

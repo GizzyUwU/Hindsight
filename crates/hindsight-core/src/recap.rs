@@ -134,10 +134,12 @@ mod tests {
     use chrono::TimeZone;
 
     /// A round 300s window keeps the arithmetic readable. These tests are about adding up
-    /// the recap, so they skip confirmation (tested in `attention`), except where a test
-    /// says otherwise.
+    /// the recap, so they skip confirmation and the contribution rule (tested in
+    /// `attention`), except where a test says otherwise.
     fn cfg() -> AttentionConfig {
-        AttentionConfig::with_seconds(300).without_confirmation()
+        AttentionConfig::with_seconds(300)
+            .without_confirmation()
+            .without_contribution()
     }
 
     fn ts(secs: i64) -> DateTime<Utc> {

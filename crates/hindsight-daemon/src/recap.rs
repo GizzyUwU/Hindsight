@@ -141,15 +141,13 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         // Noon today, so the test never straddles local midnight.
         let now = local_day_start(Utc::now()) + chrono::Duration::hours(12);
-        // Two inputs 40s apart: Hands-on under the default 45s window.
-        for secs in [50, 10] {
-            let e = Event::new(
-                now - chrono::Duration::seconds(secs),
-                Source::Daemon,
-                EventKind::UserActive,
-            );
-            db.insert_event(&e).unwrap();
-        }
+        // Input in the agent app, then an edit 40s later: Hands-on under the default 45s
+        // window, and near a contribution (the edit).
+        let at = |secs| now - chrono::Duration::seconds(secs);
+        let input = Event::new(at(50), Source::Daemon, EventKind::UserActive);
+        let edit = Event::new(at(10), Source::Editor, EventKind::EditorActivity);
+        db.insert_event(&input).unwrap();
+        db.insert_event(&edit).unwrap();
         let r = estimate(&db, now).unwrap();
         assert!(r.estimated);
         assert_eq!(r.human_seconds, 40);
@@ -158,6 +156,20 @@ mod tests {
         db.kv_set("credit_rules", r#"{"window_s":30,"confirm_s":30}"#)
             .unwrap();
         assert_eq!(estimate(&db, now).unwrap().human_seconds, 0);
+
+        // Presence alone, far from any contribution, only counts if the server says so.
+        let db = Db::open_in_memory().unwrap();
+        for secs in [2_000, 1_960] {
+            let e = Event::new(at(secs), Source::Daemon, EventKind::UserActive);
+            db.insert_event(&e).unwrap();
+        }
+        assert_eq!(estimate(&db, now).unwrap().human_seconds, 0);
+        db.kv_set(
+            "credit_rules",
+            r#"{"window_s":45,"confirm_s":30,"contribution_s":0}"#,
+        )
+        .unwrap();
+        assert_eq!(estimate(&db, now).unwrap().human_seconds, 40);
     }
 
     #[tokio::test]

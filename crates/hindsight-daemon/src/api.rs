@@ -418,13 +418,16 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
 
 async fn byte_next(State(s): State<AppState>) -> ApiResult<ByteNextResponse> {
     let now = Utc::now();
-    let window = byte::ask_window();
+    // Ask before time stops counting for lack of a contribution.
+    let window = crate::sync::rules(&s.db)
+        .contribution_within
+        .unwrap_or_else(byte::ask_window);
     let recent = s.db.events_since(now - Duration::hours(1))?;
     let ctx = byte::Context {
         now,
         window,
-        last_human: byte::last_human_signal(&recent),
-        run_active: byte::run_active(&recent, now, window),
+        last_contribution: byte::last_contribution(&recent),
+        run_active: byte::run_active(&recent, now, byte::ask_window()),
         snoozed_until: s.db.kv_get_ms("snoozed_until")?,
         last_asked: s.db.kv_get_ms("last_asked_at")?,
     };

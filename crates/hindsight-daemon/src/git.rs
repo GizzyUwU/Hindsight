@@ -2,7 +2,9 @@
 //! repo when you took a snapshot.
 //!
 //! **Privacy:** only counts, the branch name and the abbreviated commit hash are recorded.
-//! Diffs, file names and commit messages are never read.
+//! Commit messages are never read. A commit's added lines are read on this computer only to
+//! hash them and count how many the agent wrote (file names only to skip lockfiles); the
+//! lines, hashes and names are never stored or uploaded.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -101,6 +103,74 @@ pub fn commit_event(root: &Path, now: DateTime<Utc>, by_agent: bool) -> Event {
     Event::new(now, source, EventKind::Commit)
         .with_project(crate::hook::project_from_cwd(&root.to_string_lossy()))
         .with_meta(meta)
+}
+
+/// Most added lines looked at in one commit; past that it's a vendored or generated drop.
+const MAX_ATTRIBUTED_LINES: usize = 50_000;
+
+/// Whether lines added to `path` say anything about who wrote the code: a source file, not
+/// a lockfile or minified bundle.
+fn is_authored_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let generated = name.ends_with(".lock")
+        || name.ends_with("-lock.json")
+        || name.ends_with("-lock.yaml")
+        || name.ends_with(".min.js")
+        || name.ends_with(".min.css");
+    !generated && crate::hook::language_from_path(&name).is_some()
+}
+
+/// The lines a `git show --unified=0` diff adds to authored files, normalized like
+/// kept-code tracking ([`crate::hook::tracked_line`]); short lines are left out.
+pub fn parse_added_lines(diff: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut counting = false;
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ ") {
+            let path = path.trim().trim_matches('"');
+            counting = path != "/dev/null" && is_authored_file(path);
+        } else if line.starts_with("diff ") || line.starts_with("--- ") {
+            continue;
+        } else if let Some(added) = line.strip_prefix('+') {
+            if counting {
+                out.extend(crate::hook::tracked_line(added));
+                if out.len() >= MAX_ATTRIBUTED_LINES {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The tracked lines `HEAD` adds to authored files, read here and never stored. `None` for
+/// a merge (its lines were written on another branch) or when git fails.
+pub fn added_lines(root: &Path) -> Option<Vec<String>> {
+    if run(root, &["rev-parse", "-q", "--verify", "HEAD^2"]).is_some() {
+        return None;
+    }
+    let out = git(root)
+        .args([
+            "show",
+            "--format=",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "HEAD",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let diff = String::from_utf8_lossy(&out.stdout);
+    Some(
+        parse_added_lines(&diff)
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    )
 }
 
 /// Every tracked file of the repo, as absolute paths.
@@ -214,6 +284,38 @@ mod tests {
             (1, 0, 4)
         );
         assert_eq!(parse_shortstat(""), (0, 0, 0));
+    }
+
+    #[test]
+    fn added_lines_come_from_source_files_only() {
+        let diff = "\
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,0 +2,3 @@
++fn handwritten_helper() -> u32 {
++    }
++let value = handwritten_helper();
+-let removed_line_here = 1;
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1,0 +1,1 @@
++name = \"some-generated-crate\"
+diff --git a/old.rs b/old.rs
+--- a/old.rs
++++ /dev/null
+diff --git a/web/package-lock.json b/web/package-lock.json
++++ b/web/package-lock.json
++  \"resolved\": \"https://registry.example/x\",
+";
+        assert_eq!(
+            parse_added_lines(diff),
+            vec![
+                "fn handwritten_helper() -> u32 {",
+                "let value = handwritten_helper();"
+            ]
+        );
     }
 
     #[test]

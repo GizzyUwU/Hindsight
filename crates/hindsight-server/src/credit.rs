@@ -27,8 +27,10 @@ use crate::state::AppState;
 const LOOKBEHIND: Duration = Duration::hours(6);
 /// Events loaded from after a span: run endings and Watching confirmations.
 const LOOKAHEAD: Duration = Duration::hours(1);
-/// How far forward a new event can change credit: its attention window or the agent run it
-/// opens (closed after [`attention::RUN_IDLE_TIMEOUT_SECS`] without activity).
+/// How far forward a new event can change credit: its attention window, the agent run it
+/// opens (closed after [`attention::RUN_IDLE_TIMEOUT_SECS`] without activity), or how far a
+/// contribution lets time count (at most [`crate::config::CONTRIBUTION_RANGE_SECS`]). A
+/// contribution also reaches as far back, well inside [`LOOKBEHIND`].
 const REACH_FORWARD: Duration = Duration::minutes(30);
 /// Recomputed on every upload, even an empty one, so open runs close and pending Watching
 /// settles as time passes.

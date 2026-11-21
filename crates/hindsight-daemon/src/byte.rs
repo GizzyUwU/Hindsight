@@ -1,8 +1,11 @@
 //! When should Byte (the desktop mascot) ask a question, and what?
 //!
-//! Byte only speaks while an agent is running and you have gone quiet for a while (see
-//! [`ask_window`]): answering is a human signal, which is the whole point. It never speaks
-//! while snoozed and asks at most once per quiet stretch.
+//! Byte only speaks while an agent is running and you haven't *contributed* for a while: no
+//! prompt, edit, review or answer, only scrolling or nothing at all. Time only counts near a
+//! contribution (see `hindsight_core::attention`), so Byte asks shortly before that runs
+//! out: answering is a contribution, which is the whole point. Someone following the agent
+//! can say what it's doing; someone who isn't, can't. It never speaks while snoozed and asks
+//! at most once per quiet stretch.
 //!
 //! Byte's cadence is deliberately separate from the (much shorter) attention window, so it
 //! doesn't pop up every time you glance away from the agent.
@@ -10,7 +13,8 @@
 use chrono::{DateTime, Duration, Utc};
 use hindsight_core::{Event, EventKind};
 
-/// How long Byte's "are you still there?" window is. Byte asks shortly before it ends.
+/// How long Byte waits after your last contribution when the server's rules don't limit
+/// time to contributions. Byte asks shortly before it ends.
 pub fn ask_window() -> Duration {
     Duration::minutes(5)
 }
@@ -20,7 +24,7 @@ pub fn ask_window() -> Duration {
 pub struct Context {
     pub now: DateTime<Utc>,
     pub window: Duration,
-    pub last_human: Option<DateTime<Utc>>,
+    pub last_contribution: Option<DateTime<Utc>>,
     pub run_active: bool,
     pub snoozed_until: Option<DateTime<Utc>>,
     pub last_asked: Option<DateTime<Utc>>,
@@ -39,10 +43,11 @@ pub fn run_active(events: &[Event], now: DateTime<Utc>, window: Duration) -> boo
     }
 }
 
-pub fn last_human_signal(events: &[Event]) -> Option<DateTime<Utc>> {
+/// When you last did something to the work. Scrolling or moving the mouse doesn't count.
+pub fn last_contribution(events: &[Event]) -> Option<DateTime<Utc>> {
     events
         .iter()
-        .filter(|e| e.is_human_signal())
+        .filter(|e| e.is_contribution())
         .map(|e| e.ts)
         .max()
 }
@@ -52,16 +57,16 @@ pub fn should_ask(ctx: &Context) -> bool {
     if ctx.snoozed_until.is_some_and(|s| s > ctx.now) || !ctx.run_active {
         return false;
     }
-    let Some(last_human) = ctx.last_human else {
+    let Some(last) = ctx.last_contribution else {
         return false;
     };
-    let since = ctx.now - last_human;
+    let since = ctx.now - last;
     let lead = Duration::minutes(2).min(ctx.window / 2);
     if since < ctx.window - lead || since >= ctx.window {
         return false;
     }
     // At most one question per window.
-    ctx.last_asked.is_none_or(|asked| asked < last_human)
+    ctx.last_asked.is_none_or(|asked| asked < last)
 }
 
 const QUESTIONS: &[(&str, &str)] = &[
@@ -90,11 +95,11 @@ mod tests {
     fn ev(kind: EventKind, secs: i64) -> Event {
         Event::new(ts(secs), Source::ClaudeCode, kind)
     }
-    fn ctx(now: i64, last_human: Option<i64>) -> Context {
+    fn ctx(now: i64, last_contribution: Option<i64>) -> Context {
         Context {
             now: ts(now),
             window: Duration::minutes(5),
-            last_human: last_human.map(ts),
+            last_contribution: last_contribution.map(ts),
             run_active: true,
             snoozed_until: None,
             last_asked: None,
@@ -131,8 +136,8 @@ mod tests {
         let mut c = ctx(250, Some(0));
         c.last_asked = Some(ts(200));
         assert!(!should_ask(&c));
-        // A new human signal at t=240 starts a new window; asking at 450 is allowed again.
-        c.last_human = Some(ts(240));
+        // A new contribution at t=240 starts a new window; asking at 450 is allowed again.
+        c.last_contribution = Some(ts(240));
         c.now = ts(450);
         assert!(should_ask(&c));
     }
@@ -159,12 +164,13 @@ mod tests {
     }
 
     #[test]
-    fn last_human_signal_ignores_agent_events() {
+    fn last_contribution_ignores_agent_events_and_mere_presence() {
         let events = [
             ev(EventKind::PromptSubmitted, 5),
             ev(EventKind::ToolUsed, 99),
+            ev(EventKind::UserActive, 120),
         ];
-        assert_eq!(last_human_signal(&events), Some(ts(5)));
+        assert_eq!(last_contribution(&events), Some(ts(5)));
     }
 
     #[test]
