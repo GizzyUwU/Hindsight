@@ -1,0 +1,655 @@
+//! History for the dashboard: one rollup per local day since tracking started.
+//!
+//! Everything is rolled up from this computer's events. When the server is reachable its
+//! official per-day effort (all your devices, its rules) replaces the local numbers, the
+//! same way today's recap works. Finished days are cached; the last week is recomputed so
+//! late events (editor heartbeats can arrive days later) still land.
+//!
+//! Two background jobs add to it: checking whether the agent's lines are still in the repo
+//! a week later, and asking your own Claude for a one-line summary of finished days.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration as StdDuration, Instant};
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use hindsight_core::api::{HistoryResponse, MAX_HISTORY_DAYS};
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Config, Device};
+use crate::db::Db;
+use crate::rollup::{self, DayRollup, ProjectDay};
+use crate::{git, hook, sync};
+
+const CACHE_TTL: StdDuration = StdDuration::from_secs(60);
+const SERVER_TIMEOUT: StdDuration = StdDuration::from_secs(10);
+/// Days this recent are recomputed on every request instead of read from the cache.
+const RECOMPUTE_DAYS: i64 = 8;
+/// Events loaded around a day so runs crossing midnight are complete.
+const LOOKBEHIND: Duration = Duration::hours(6);
+const LOOKAHEAD: Duration = Duration::hours(1);
+/// How old an agent-written line must be before we check whether you kept it.
+pub const KEPT_AFTER: Duration = Duration::days(7);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryPayload {
+    /// `server` when effort numbers are the official ones, `local` when counted here.
+    pub source: &'static str,
+    /// First tracked day, `YYYY-MM-DD`.
+    pub since: Option<String>,
+    pub today: String,
+    /// Every day from `since` to `today`, oldest first.
+    pub days: Vec<DayRollup>,
+    pub settings: Settings,
+}
+
+/// Dashboard settings, kept in the daemon's key/value table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// What your Claude plan costs per month, to show what you actually paid.
+    pub plan_monthly_usd: Option<f64>,
+    /// Let your own Claude write a one-line summary of each finished day.
+    pub summaries: bool,
+}
+
+impl Settings {
+    pub fn load(db: &Db) -> Result<Self> {
+        Ok(Settings {
+            plan_monthly_usd: db
+                .kv_get("plan_monthly_usd")?
+                .and_then(|v| v.parse().ok())
+                .filter(|v: &f64| v.is_finite() && *v >= 0.0),
+            summaries: db.kv_get("summaries")?.as_deref() != Some("off"),
+        })
+    }
+
+    pub fn save(&self, db: &Db) -> Result<()> {
+        match self.plan_monthly_usd {
+            Some(v) if v.is_finite() && v >= 0.0 => {
+                db.kv_set("plan_monthly_usd", &v.to_string())?
+            }
+            _ => db.kv_set("plan_monthly_usd", "")?,
+        }
+        db.kv_set("summaries", if self.summaries { "on" } else { "off" })
+    }
+}
+
+/// Local midnight at the start of `d`, in UTC (DST-safe).
+pub fn midnight(d: NaiveDate) -> DateTime<Utc> {
+    let naive = d.and_time(NaiveTime::MIN);
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map_or_else(|| naive.and_utc(), |t| t.with_timezone(&Utc))
+}
+
+fn local_date(t: DateTime<Utc>) -> NaiveDate {
+    t.with_timezone(&Local).date_naive()
+}
+
+/// This computer's rollups, every day from the first event to today.
+pub fn local_days(db: &Db, now: DateTime<Utc>) -> Result<Vec<DayRollup>> {
+    let today = local_date(now);
+    let Some(first) = db.first_event_ts()? else {
+        return Ok(Vec::new());
+    };
+    let first = local_date(first).max(today - Duration::days(MAX_HISTORY_DAYS - 1));
+    let rules = sync::rules(db);
+    let mut out = Vec::new();
+    let mut d = first;
+    while d <= today {
+        let date = d.format("%Y-%m-%d").to_string();
+        let finished = d < today - Duration::days(RECOMPUTE_DAYS);
+        let cached = if finished {
+            db.day_cache_get(&date, rollup::VERSION)?
+                .and_then(|j| serde_json::from_str::<DayRollup>(&j).ok())
+        } else {
+            None
+        };
+        let day = match cached {
+            Some(day) => day,
+            None => {
+                let (start, end) = (midnight(d), midnight(d + Duration::days(1)));
+                let events = db.events_between(
+                    start - LOOKBEHIND,
+                    (end + LOOKAHEAD).min(now + Duration::seconds(1)),
+                )?;
+                let day = rollup::compute(&events, &rules, start, end, now, &date);
+                if finished {
+                    db.day_cache_set(&date, rollup::VERSION, &serde_json::to_string(&day)?)?;
+                }
+                day
+            }
+        };
+        out.push(day);
+        d += Duration::days(1);
+    }
+    Ok(out)
+}
+
+/// Kept-code results, filed under the day each line was written.
+fn add_kept(db: &Db, days: &mut [DayRollup]) -> Result<()> {
+    let index: HashMap<String, usize> = days
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.date.clone(), i))
+        .collect();
+    for (project, hour, lines, kept) in db.kept_by_hour()? {
+        let date = local_date(hour).format("%Y-%m-%d").to_string();
+        let Some(&i) = index.get(&date) else { continue };
+        let day = &mut days[i];
+        day.ai_lines_checked += lines;
+        day.ai_lines_kept += kept;
+        if let Some(p) = day
+            .projects
+            .iter_mut()
+            .find(|p| p.project.as_deref() == Some(project.as_str()))
+        {
+            p.ai_lines_checked += lines;
+            p.ai_lines_kept += kept;
+        }
+    }
+    Ok(())
+}
+
+fn add_summaries(db: &Db, days: &mut [DayRollup]) -> Result<()> {
+    let summaries: HashMap<String, String> = db.summaries()?.into_iter().collect();
+    for d in days {
+        d.summary = summaries.get(&d.date).cloned();
+    }
+    Ok(())
+}
+
+/// Replace local effort with the server's official numbers. A day the server has nothing
+/// for had no credited time, except today, which may not be uploaded yet.
+pub fn apply_official(days: &mut [DayRollup], resp: &HistoryResponse, today: &str) {
+    let official: HashMap<&str, _> = resp.days.iter().map(|d| (d.date.as_str(), d)).collect();
+    for day in days.iter_mut() {
+        let Some(server) = official.get(day.date.as_str()) else {
+            if day.date != today {
+                day.hand = 0;
+                day.ai = 0;
+                day.away = 0;
+                for p in &mut day.projects {
+                    (p.hand, p.ai, p.away) = (0, 0, 0);
+                }
+                day.official = true;
+            }
+            continue;
+        };
+        for p in &mut day.projects {
+            (p.hand, p.ai, p.away) = (0, 0, 0);
+        }
+        for sp in &server.projects {
+            let p: &mut ProjectDay = day.project_mut(&sp.project);
+            p.hand = sp.human_seconds;
+            p.ai = sp.ai_assisted_seconds;
+            p.away = sp.unattended_seconds;
+        }
+        day.hand = server.projects.iter().map(|p| p.human_seconds).sum();
+        day.ai = server.projects.iter().map(|p| p.ai_assisted_seconds).sum();
+        day.away = server.projects.iter().map(|p| p.unattended_seconds).sum();
+        day.checkins = day
+            .checkins
+            .max(server.projects.iter().map(|p| p.checkins).sum());
+        day.projects
+            .sort_by_key(|p| std::cmp::Reverse((p.hand + p.ai, p.last_ts)));
+        day.official = true;
+    }
+}
+
+pub struct History {
+    client: reqwest::Client,
+    cache: Mutex<Option<(Instant, Arc<HistoryPayload>)>>,
+}
+
+impl History {
+    pub fn new() -> Result<Self> {
+        Ok(History {
+            client: sync::client_with_timeout(SERVER_TIMEOUT)?,
+            cache: Mutex::new(None),
+        })
+    }
+
+    pub fn invalidate(&self) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    async fn official(
+        &self,
+        device: &Device,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<HistoryResponse> {
+        let tz = iana_time_zone::get_timezone().context("reading the time zone")?;
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}/api/v1/history", device.server_url),
+            &[
+                ("start", start.timestamp_millis().to_string()),
+                ("end", end.timestamp_millis().to_string()),
+                ("tz", tz),
+            ],
+        )?;
+        let resp = self
+            .client
+            .get(url)
+            .bearer_auth(&device.api_key)
+            .send()
+            .await
+            .context("contacting server")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("server rejected history request: HTTP {}", resp.status());
+        }
+        resp.json().await.context("decoding history")
+    }
+
+    pub async fn get(&self, db: &Db, cfg: &Config) -> Result<Arc<HistoryPayload>> {
+        if let Some((at, p)) = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if at.elapsed() < CACHE_TTL {
+                return Ok(p.clone());
+            }
+        }
+        let now = Utc::now();
+        let today = local_date(now).format("%Y-%m-%d").to_string();
+        let mut days = local_days(db, now)?;
+        add_kept(db, &mut days)?;
+        add_summaries(db, &mut days)?;
+
+        let mut source = "local";
+        if let (Some(device), Some(first)) = (Device::load(cfg), days.first()) {
+            let first = NaiveDate::parse_from_str(&first.date, "%Y-%m-%d")?;
+            let end = midnight(local_date(now) + Duration::days(1));
+            match self.official(&device, midnight(first), end).await {
+                Ok(resp) => {
+                    apply_official(&mut days, &resp, &today);
+                    source = "server";
+                }
+                Err(e) => tracing::debug!("official history unavailable, using local: {e:#}"),
+            }
+        }
+
+        let payload = Arc::new(HistoryPayload {
+            source,
+            since: days.first().map(|d| d.date.clone()),
+            today,
+            days,
+            settings: Settings::load(db)?,
+        });
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), payload.clone()));
+        Ok(payload)
+    }
+}
+
+// ---- kept AI code ---------------------------------------------------------------------
+
+/// Largest file read when looking for the agent's lines.
+const MAX_SCAN_FILE: u64 = 1024 * 1024;
+const MAX_SCAN_FILES: usize = 50_000;
+
+/// For every agent-written line at least a week old and not yet checked, record whether it
+/// is still anywhere in its repo. Returns how many lines were checked.
+pub fn check_kept(db: &Db, now: DateTime<Utc>) -> Result<u64> {
+    let cutoff = now - KEPT_AFTER;
+    let hasher = db.hasher()?;
+    let mut checked = 0;
+    for project in db.projects_with_unchecked_lines(cutoff)? {
+        let Some(root) = db.repo_root(&project)?.map(PathBuf::from) else {
+            continue;
+        };
+        if !root.is_dir() {
+            continue;
+        }
+        let mut present = HashSet::new();
+        for file in git::tracked_files(&root).into_iter().take(MAX_SCAN_FILES) {
+            if std::fs::metadata(&file).map_or(true, |m| m.len() > MAX_SCAN_FILE) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue; // binary or not UTF-8
+            };
+            present.extend(
+                text.lines()
+                    .filter_map(hook::tracked_line)
+                    .map(|l| hook::line_hash(&hasher, l)),
+            );
+        }
+        let results: Vec<(String, bool)> = db
+            .unchecked_lines(&project, cutoff)?
+            .into_iter()
+            .map(|h| {
+                let kept = present.contains(&h);
+                (h, kept)
+            })
+            .collect();
+        checked += results.len() as u64;
+        db.set_kept(&project, &results)?;
+    }
+    Ok(checked)
+}
+
+// ---- day summaries -------------------------------------------------------------------------
+
+/// Only days with at least this much effort get a summary.
+const SUMMARY_MIN_EFFORT: u64 = 10 * 60;
+/// How far back summaries are written.
+const SUMMARY_DAYS: i64 = 14;
+/// Summaries written per run, so a first run doesn't call Claude a dozen times at once.
+const SUMMARIES_PER_RUN: usize = 3;
+const SUMMARY_TIMEOUT: StdDuration = StdDuration::from_secs(180);
+const MAX_SUMMARY_CHARS: usize = 400;
+
+fn hm(secs: u64) -> String {
+    let m = secs / 60;
+    if m >= 60 {
+        format!("{}h {:02}m", m / 60, m % 60)
+    } else {
+        format!("{m}m")
+    }
+}
+
+/// The prompt for one day's summary: numbers, project names and what you wrote to Byte.
+pub fn summary_prompt(day: &DayRollup) -> String {
+    let mut s = String::from(
+        "Write a summary of this person's coding day for their own dashboard. One or two \
+         sentences, second person, past tense, under 220 characters, plain text, no greeting, \
+         no markdown, no numbers that aren't given. Use only these facts.\n\n",
+    );
+    s += &format!("Date: {}\n", day.date);
+    s += &format!(
+        "Effort: {} ({} hands-on, {} watching the agent); the agent also ran {} with nobody there\n",
+        hm(day.effort()),
+        hm(day.hand),
+        hm(day.ai),
+        hm(day.away)
+    );
+    let projects: Vec<String> = day
+        .projects
+        .iter()
+        .filter(|p| p.hand + p.ai > 0)
+        .take(5)
+        .map(|p| {
+            format!(
+                "{} {}",
+                p.project.as_deref().unwrap_or("no project"),
+                hm(p.hand + p.ai)
+            )
+        })
+        .collect();
+    if !projects.is_empty() {
+        s += &format!("Projects: {}\n", projects.join(", "));
+    }
+    let mut langs: Vec<_> = day.languages.iter().collect();
+    langs.sort_by_key(|(_, v)| std::cmp::Reverse(**v));
+    if !langs.is_empty() {
+        let names: Vec<&str> = langs.iter().take(3).map(|(k, _)| k.as_str()).collect();
+        s += &format!("Languages: {}\n", names.join(", "));
+    }
+    s += &format!(
+        "Prompts: {} across {} agent sessions; commits: {}; check-ins answered: {}\n",
+        day.prompts, day.tasks, day.commits, day.checkins
+    );
+    let notes: Vec<String> = day
+        .markers
+        .iter()
+        .filter_map(|m| {
+            let t = Utc
+                .timestamp_millis_opt(m.ts)
+                .single()?
+                .with_timezone(&Local);
+            m.text
+                .as_ref()
+                .map(|text| format!("- {} {}", t.format("%H:%M"), text.trim()))
+        })
+        .take(20)
+        .collect();
+    if !notes.is_empty() {
+        s += "Their own notes and check-in answers:\n";
+        s += &notes.join("\n");
+        s.push('\n');
+    }
+    s
+}
+
+/// Run your own Claude Code (`claude -p`) on `prompt`. Its hooks are told to record nothing,
+/// so writing a summary never counts as you working.
+async fn ask_claude(prompt: &str) -> Result<String> {
+    use tokio::io::AsyncWriteExt;
+    let mut last_err = None;
+    for exe in ["claude", "claude.cmd", "claude.exe"] {
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.args(["-p", "--model", "haiku", "--output-format", "text"])
+            .env("HINDSIGHT_SKIP_EMIT", "1")
+            .current_dir(std::env::temp_dir())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                last_err = Some(anyhow::anyhow!("claude CLI not found"));
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(prompt.as_bytes()).await?;
+        }
+        let out = tokio::time::timeout(SUMMARY_TIMEOUT, child.wait_with_output())
+            .await
+            .context("claude took too long")??;
+        if !out.status.success() {
+            anyhow::bail!("claude exited with {}", out.status);
+        }
+        let text: String = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .chars()
+            .take(MAX_SUMMARY_CHARS)
+            .collect();
+        if text.is_empty() {
+            anyhow::bail!("claude returned nothing");
+        }
+        return Ok(text);
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("claude CLI not found")))
+}
+
+/// Whether the `claude` CLI can be started at all.
+pub async fn claude_available() -> bool {
+    for exe in ["claude", "claude.cmd", "claude.exe"] {
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        if let Ok(Ok(status)) = tokio::time::timeout(StdDuration::from_secs(10), cmd.status()).await
+        {
+            if status.success() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Write summaries for recent finished days that don't have one.
+pub async fn write_summaries(db: &Db, cfg: &Config, history: &History) -> Result<usize> {
+    if !Settings::load(db)?.summaries {
+        return Ok(0);
+    }
+    let payload = history.get(db, cfg).await?;
+    let oldest = (local_date(Utc::now()) - Duration::days(SUMMARY_DAYS))
+        .format("%Y-%m-%d")
+        .to_string();
+    let todo: Vec<&DayRollup> = payload
+        .days
+        .iter()
+        .rev()
+        .filter(|d| {
+            d.date < payload.today
+                && d.date >= oldest
+                && d.summary.is_none()
+                && d.effort() >= SUMMARY_MIN_EFFORT
+        })
+        .take(SUMMARIES_PER_RUN)
+        .collect();
+    let mut written = 0;
+    for day in todo {
+        let text = ask_claude(&summary_prompt(day)).await?;
+        db.set_summary(&day.date, &text)?;
+        written += 1;
+    }
+    if written > 0 {
+        history.invalidate();
+    }
+    Ok(written)
+}
+
+/// Hourly: check kept code and write missing summaries. Quiet between runs.
+pub async fn run_loop(db: Db, cfg: Arc<Config>, history: Arc<History>) {
+    tokio::time::sleep(StdDuration::from_secs(120)).await;
+    loop {
+        let db2 = db.clone();
+        match tokio::task::spawn_blocking(move || check_kept(&db2, Utc::now())).await {
+            Ok(Ok(n)) if n > 0 => {
+                tracing::info!(lines = n, "checked which agent-written lines you kept");
+                history.invalidate();
+            }
+            Ok(Err(e)) => tracing::warn!("checking kept code failed: {e:#}"),
+            _ => {}
+        }
+        match write_summaries(&db, &cfg, &history).await {
+            Ok(n) if n > 0 => tracing::info!(days = n, "wrote day summaries"),
+            Err(e) => tracing::debug!("day summaries skipped: {e:#}"),
+            _ => {}
+        }
+        tokio::time::sleep(StdDuration::from_secs(3600)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use hindsight_core::api::{HistoryDay, HistoryProject};
+    use hindsight_core::{Event, EventKind, Source};
+
+    fn day(date: &str, hand: u64) -> DayRollup {
+        let mut d = DayRollup {
+            date: date.into(),
+            hand,
+            ..DayRollup::default()
+        };
+        d.project_mut(&Some("local-only".into())).hand = hand;
+        d
+    }
+
+    #[test]
+    fn official_numbers_replace_local_ones() {
+        let mut days = vec![
+            day("2026-11-19", 100),
+            day("2026-11-20", 100),
+            day("2026-11-21", 50),
+        ];
+        let resp = HistoryResponse {
+            days: vec![HistoryDay {
+                date: "2026-11-20".into(),
+                projects: vec![HistoryProject {
+                    project: Some("hindsight".into()),
+                    human_seconds: 600,
+                    ai_assisted_seconds: 300,
+                    unattended_seconds: 60,
+                    checkins: 2,
+                }],
+            }],
+        };
+        apply_official(&mut days, &resp, "2026-11-21");
+        // Nothing on the server for a past day: no credited time.
+        assert_eq!(days[0].hand, 0);
+        assert!(days[0].official);
+        // The server's day wins, project by project.
+        assert_eq!((days[1].hand, days[1].ai, days[1].away), (600, 300, 60));
+        assert_eq!(days[1].projects[0].project.as_deref(), Some("hindsight"));
+        assert_eq!(days[1].checkins, 2);
+        // Today isn't uploaded yet: the local number stays.
+        assert_eq!(days[2].hand, 50);
+        assert!(!days[2].official);
+    }
+
+    #[test]
+    fn local_days_cover_every_day_and_cache_finished_ones() {
+        let db = Db::open_in_memory().unwrap();
+        let now = Utc::now();
+        let old = midnight(local_date(now) - Duration::days(20)) + Duration::hours(12);
+        for secs in [0, 30] {
+            db.insert_event(&Event::new(
+                old + Duration::seconds(secs),
+                Source::Editor,
+                EventKind::EditorActivity,
+            ))
+            .unwrap();
+        }
+        let days = local_days(&db, now).unwrap();
+        assert_eq!(days.len(), 21);
+        assert_eq!(days[0].hand, 30);
+        assert!(db
+            .day_cache_get(&days[0].date, rollup::VERSION)
+            .unwrap()
+            .is_some());
+        assert!(db
+            .day_cache_get(&days[20].date, rollup::VERSION)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn summary_prompt_has_facts_and_notes() {
+        let mut d = day("2026-11-20", 3600);
+        d.markers.push(rollup::Marker {
+            ts: 0,
+            kind: rollup::MarkerKind::Note,
+            project: None,
+            text: Some("switched the crate to sqlx".into()),
+            branch: None,
+            commit: None,
+            files_changed: None,
+            lines_added: None,
+            lines_removed: None,
+            by_agent: false,
+        });
+        let p = summary_prompt(&d);
+        assert!(p.contains("Effort: 1h 00m"));
+        assert!(p.contains("local-only 1h 00m"));
+        assert!(p.contains("switched the crate to sqlx"));
+    }
+
+    #[test]
+    fn settings_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(
+            Settings::load(&db).unwrap(),
+            Settings {
+                plan_monthly_usd: None,
+                summaries: true
+            }
+        );
+        let s = Settings {
+            plan_monthly_usd: Some(20.0),
+            summaries: false,
+        };
+        s.save(&db).unwrap();
+        assert_eq!(Settings::load(&db).unwrap(), s);
+    }
+}

@@ -13,20 +13,27 @@ Licensed under the [GNU AGPLv3](LICENSE).
 
 Every *human signal* (a prompt, editor activity, a diff review, answering Byte, browser
 research, a commit, or keyboard/mouse input while your agent's app is the focused window)
-opens or extends an **attention window** of 90 seconds. Switching to another app or
+opens or extends an **attention window** of 45 seconds. Switching to another app or
 minimizing the agent closes the window immediately.
 
-- **Human time**: the time between consecutive human signals, as long as the gap is within
-  the window and you didn't switch away in between.
-- **AI-assisted time**: agent run time that falls *inside* an open window.
+- **Hands-on**: you were typing, clicking or prompting. It is the time between consecutive
+  human signals, as long as the gap is within the window and you didn't switch away.
+- **Watching**: the agent was working and you were there, hands off. It is agent run time
+  inside an open window that isn't already Hands-on, and it only counts if you **react
+  within 30 seconds** afterwards (answer the agent, scroll its output, review the diff).
+  Someone watching reacts quickly; someone on their phone comes back minutes later.
+- **Unattended**: the agent was working and nobody was there. It is shown, never counted.
 - **One agent at a time**: nobody reviews two agents at once. When runs overlap, only the
-  session you prompted most recently is credited; the other one's overlap counts as
-  agent time with no attention.
-- **Effort** is human time plus AI-assisted time. **Agent running with no attention** is the rest
-  of the agent's run time, and **total time** is the two added together.
-- Agent time outside any window earns nothing. A run that never reports "finished" (for
-  example you interrupted Claude Code) is closed at your next prompt or shortly after the
-  agent's last activity.
+  session you prompted most recently is credited; the other one's overlap is Unattended.
+- **Effort** is Hands-on plus Watching. **Total** is Effort plus Unattended.
+- A run that never reports "finished" (for example you interrupted Claude Code) is closed at
+  your next prompt or shortly after the agent's last activity.
+
+**The server does the counting.** Your computer uploads its events and the server computes
+all of the above with one set of rules for everyone, across all your devices together (so two
+computers can't count the same minutes twice, and switching apps on one doesn't stop the
+clock on the other). A modified client can't report hours it didn't
+earn. When the server can't be reached, the app shows a local estimate and says so.
 
 The exact rules, with tests for overlapping windows, idle gaps and agents that outlive the
 window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core/src/attention.rs).
@@ -36,9 +43,34 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 - **Prompt text and code are never stored.** Events carry only lengths, a typed-vs-pasted
   ratio and keyed hashes. The event metadata type has no field that can hold content, and
   unknown fields are rejected.
-- **Raw events never leave your computer.** The daemon syncs only per-minute totals and the
-  latest hash-chain head to the server.
-- **No screen capture.** "Add snapshot" is a manual marker, nothing more.
+- **Events are uploaded.** So the server can do the counting, the daemon uploads your
+  events: what happened (prompt sent, agent started, input in the agent app, focus lost...)
+  and when, the project name, tool names, language, line counts, lengths and keyed hashes.
+  This is a moment-by-moment timeline of your activity, which the server can see. It never
+  includes prompt text, code, file paths or command lines. The server rejects any event with
+  a field it doesn't know, so nothing else can be smuggled in.
+- **What you write to Byte is uploaded as text.** Your answers to Byte's questions and the
+  notes you write are the one thing sent word for word, so they're part of your history.
+  Only you (your own signed-in devices) can read them back; they never appear in public
+  stats or your public profile. Text is refused on any other kind of event.
+- **No screen capture.** "Add snapshot" is a manual marker. When the project's repo is
+  known it also records the branch name, the abbreviated commit hash and how many files have
+  uncommitted changes, so you can find your way back. Branch names are the only other text
+  that travels, and only on snapshots and commits.
+- **Commits.** The daemon adds a `post-commit` hook to each repo the agent works in (never
+  over a hook the repo already has; set `HINDSIGHT_GIT_HOOK=off` to stop it, or run
+  `hindsight-daemon install-git-hook` yourself). It records the time, project, branch,
+  abbreviated hash and line counts. Diffs, file names and commit messages are never read.
+  Commits made from inside Claude Code are marked as the agent's and don't count as you being
+  there.
+- **Tokens.** When a Claude Code run finishes, the daemon reads the session transcript for
+  its token counts and model id only, to show what the agent would cost at API prices.
+- **Kept AI code stays on this computer.** Keyed hashes of the lines the agent adds are kept
+  in a local-only table, with each project's repo location. A week later the daemon checks
+  whether those lines are still in the repo. None of this is uploaded.
+- **Day summaries use your own Claude.** Once a day the daemon can run `claude -p` (your
+  Claude Code, your account) with a finished day's numbers, project names and your notes to
+  get a one-line summary, stored locally. Turn it off in Settings. Those runs record nothing.
 - **Presence is a timer, not a keylogger.** Every 5 seconds the daemon asks the OS how long
   it has been since the last keyboard or mouse input, and whether the focused app is one of
   your agent apps (terminals, editors, Claude; Windows and macOS). The app name is compared
@@ -46,8 +78,9 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   never which keys or what is on screen. It is what lets reading the agent's output count as
   effort. Set `HINDSIGHT_AGENT_APPS=code,windowsterminal,...` to replace the app list, or
   `HINDSIGHT_PRESENCE=off` to turn presence off.
-- Events are sealed into a blake3 hash chain (`blake3(prev_hash || canonical_json(events))`),
-  so the server can tell whether history was rewritten after the fact.
+- Events are sealed into a blake3 hash chain (`blake3(prev_hash || canonical_json(events))`).
+  The server only accepts a batch that links onto the one before it and matches its hash,
+  and stamps each with its own clock, so uploaded history can't be rewritten.
 
 ## Architecture
 
@@ -58,11 +91,12 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
                            │  local API on 127.0.0.1 (token file)
         Byte popup, tray   │
   apps/desktop (Tauri) ◀───┤
-                           │  every ~5 min: per-minute totals + chain head
+                           │  every ~5 min: new hash-chained event batches
                            ▼
                     hindsight-server  (axum + Postgres)
                       ├─ Hack Club Auth login, device-code login for daemons
-                      ├─ /api/v1/sync, /api/v1/users/{name}/stats (WakaTime-shaped)
+                      ├─ /api/v1/batches (verify chain, store events, compute time)
+                      ├─ /api/v1/recap, /api/v1/users/{name}/stats (WakaTime-shaped)
                       └─ /ws live dashboard updates
 ```
 
@@ -142,6 +176,8 @@ cargo test --workspace      # set DATABASE_URL to also run the Postgres integrat
 
 This is the initial scaffold. Working: the event schema, hash chain, attention crediting, the
 daemon (collector, local API, WakaTime heartbeats, sync, login), the server (migrations, device
-login, sync, stats, WebSocket), the Claude Code hooks, and the tray/Byte/recap app. Still to do:
-evidence uploads and submissions, per-language and per-editor breakdowns in stats, focus
+login, sync, stats, WebSocket), the Claude Code hooks, and the tray/Byte/dashboard app with
+history, languages, tools, steering, kept AI code, token cost, commits and day summaries.
+Still to do:
+evidence uploads and submissions, per-language and per-editor breakdowns in public stats, focus
 tracking on Linux, a real question bank for Byte, packaging and auto-start, and more adapters.

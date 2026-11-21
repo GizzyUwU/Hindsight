@@ -7,11 +7,18 @@
 //! `stop_hook_active` and `last_assistant_message`; `SessionStart` adds `source`, `model`.
 //!
 //! **Privacy:** the prompt, file paths, file contents and tool output are read only to
-//! compute a length, a line count or a keyed hash. None of them is stored.
+//! compute a length, a line count or a keyed hash. None of them is stored. On `Stop` the
+//! session transcript is read for its token counts and model id only.
+//!
+//! Keyed hashes of the lines the agent adds are kept in a local-only table (never
+//! uploaded), so the daemon can later tell how much of the agent's code you kept.
 
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
+use hindsight_core::pricing::Tokens;
 use hindsight_core::privacy::Hasher;
 use hindsight_core::{Event, EventKind, EventMeta, Source};
 use serde::Deserialize;
@@ -29,6 +36,8 @@ pub struct HookInput {
     pub tool_name: Option<String>,
     pub tool_input: Option<Value>,
     pub duration_ms: Option<u64>,
+    // Every hook: where Claude Code keeps the session transcript (read on Stop for tokens).
+    pub transcript_path: Option<String>,
 }
 
 /// Decode raw stdin bytes. Hooks normally send UTF-8, but Windows PowerShell 5.1 can pipe
@@ -123,6 +132,149 @@ fn edit_lines(tool: &str, input: &Value) -> (Option<u32>, Option<u32>) {
     }
 }
 
+/// Shortest trimmed line worth tracking: `}`, `fi` or a blank line says nothing about
+/// whether the agent's code survived.
+const MIN_TRACKED_LINE: usize = 12;
+
+/// The normalized form of a line that kept-code tracking compares, if it is worth tracking.
+pub fn tracked_line(line: &str) -> Option<&str> {
+    let t = line.trim();
+    (t.chars().count() >= MIN_TRACKED_LINE).then_some(t)
+}
+
+/// Keyed hash of a tracked line. Same hasher, same line, same hash, on this computer only.
+pub fn line_hash(hasher: &Hasher, line: &str) -> String {
+    hasher.hash(&format!("line\0{line}"))
+}
+
+/// Keyed hashes of the lines an editing tool call added, minus lines it only moved (they
+/// were in the text it replaced).
+pub fn ai_line_hashes(input: &HookInput, hasher: &Hasher) -> Vec<String> {
+    if input.hook_event_name.as_deref() != Some("PostToolUse") {
+        return Vec::new();
+    }
+    let (Some(tool), Some(ti)) = (input.tool_name.as_deref(), input.tool_input.as_ref()) else {
+        return Vec::new();
+    };
+    let mut new_text: Vec<&str> = Vec::new();
+    let mut old_text: Vec<&str> = Vec::new();
+    match tool {
+        "Write" => new_text.extend(str_field(ti, "content")),
+        "Edit" => {
+            new_text.extend(str_field(ti, "new_string"));
+            old_text.extend(str_field(ti, "old_string"));
+        }
+        "MultiEdit" => {
+            for e in ti
+                .get("edits")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                new_text.extend(str_field(e, "new_string"));
+                old_text.extend(str_field(e, "old_string"));
+            }
+        }
+        _ => return Vec::new(),
+    }
+    let old: HashSet<&str> = old_text
+        .iter()
+        .flat_map(|t| t.lines())
+        .filter_map(tracked_line)
+        .collect();
+    let mut seen = HashSet::new();
+    new_text
+        .iter()
+        .flat_map(|t| t.lines())
+        .filter_map(tracked_line)
+        .filter(|l| !old.contains(l) && seen.insert(*l))
+        .map(|l| line_hash(hasher, l))
+        .collect()
+}
+
+/// Most transcript bytes read in one go; a longer backlog is skipped, not parsed.
+const MAX_TRANSCRIPT_READ: u64 = 64 * 1024 * 1024;
+
+/// Token use recorded in a Claude Code transcript after byte `offset`.
+#[derive(Debug, Default, PartialEq)]
+pub struct TranscriptUsage {
+    pub tokens: Tokens,
+    /// The model of the last assistant message read.
+    pub model: Option<String>,
+    /// Where the next read should start: just after the last complete line.
+    pub next_offset: u64,
+}
+
+/// Sum `message.usage` of assistant entries in the complete lines after `offset`. Claude
+/// Code writes one entry per content block, each repeating the message's usage, so entries
+/// are counted once per message id. Only numbers and the model id are kept.
+pub fn transcript_usage(path: &Path, offset: u64) -> std::io::Result<TranscriptUsage> {
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    if len < offset {
+        // Rewritten (compacted) since last time: start over from the end, never re-count.
+        return Ok(TranscriptUsage {
+            next_offset: len,
+            ..TranscriptUsage::default()
+        });
+    }
+    let start = offset.max(len.saturating_sub(MAX_TRANSCRIPT_READ));
+    f.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    f.take(len - start).read_to_end(&mut buf)?;
+    let complete = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let mut per_message: HashMap<String, (Tokens, Option<String>)> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for (n, line) in buf[..complete].split(|&b| b == b'\n').enumerate() {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(msg) = v.get("message") else {
+            continue;
+        };
+        let Some(usage) = msg.get("usage") else {
+            continue;
+        };
+        let model = msg
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| !m.starts_with('<'))
+            .map(str::to_string);
+        let id = msg
+            .get("id")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("line{n}"), str::to_string);
+        let num = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let tokens = Tokens {
+            input: num("input_tokens"),
+            output: num("output_tokens"),
+            cache_read: num("cache_read_input_tokens"),
+            cache_write: num("cache_creation_input_tokens"),
+        };
+        if !per_message.contains_key(&id) {
+            order.push(id.clone());
+        }
+        // Later entries of a message carry the final output count.
+        per_message.insert(id, (tokens, model));
+    }
+    let mut out = TranscriptUsage {
+        next_offset: start + complete as u64,
+        ..TranscriptUsage::default()
+    };
+    for id in order {
+        if let Some((t, model)) = per_message.remove(&id) {
+            out.tokens.add(&t);
+            if model.is_some() {
+                out.model = model;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Convert one hook payload into zero or more events.
 pub fn map_hook(
     input: &HookInput,
@@ -188,6 +340,69 @@ mod tests {
 
     fn map(v: Value) -> Vec<Event> {
         map_hook(&parse(v), Source::ClaudeCode, Utc::now(), &hasher())
+    }
+
+    #[test]
+    fn ai_lines_skip_short_and_moved_lines() {
+        let input = parse(json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": "/p/a.rs",
+                "old_string": "fn keep_me_around() {}\n}",
+                "new_string": "fn keep_me_around() {}\nlet brand_new_line = 42;\n}\nlet brand_new_line = 42;"
+            }
+        }));
+        let hashes = ai_line_hashes(&input, &hasher());
+        // Only the one new, long-enough line, once.
+        assert_eq!(
+            hashes,
+            vec![line_hash(&hasher(), "let brand_new_line = 42;")]
+        );
+        let read = parse(
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": "/p/a.rs"}}),
+        );
+        assert!(ai_line_hashes(&read, &hasher()).is_empty());
+    }
+
+    #[test]
+    fn transcript_usage_counts_each_message_once_and_resumes() {
+        let path =
+            std::env::temp_dir().join(format!("hindsight-tx-{}.jsonl", uuid::Uuid::now_v7()));
+        let entry = |id: &str, out: u64| {
+            json!({"type": "assistant", "message": {"id": id, "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": "secret words"}],
+                "usage": {"input_tokens": 10, "output_tokens": out,
+                          "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5}}})
+            .to_string()
+        };
+        let user = json!({"type": "user", "message": {"content": "prompt"}}).to_string();
+        // m1 is split into two entries; the last line is still being written.
+        let text = format!(
+            "{user}\n{}\n{}\n{}\n{{\"type\":\"assi",
+            entry("m1", 3),
+            entry("m1", 7),
+            entry("m2", 1)
+        );
+        std::fs::write(&path, &text).unwrap();
+        let u = transcript_usage(&path, 0).unwrap();
+        assert_eq!(
+            u.tokens,
+            Tokens {
+                input: 20,
+                output: 8,
+                cache_read: 200,
+                cache_write: 10
+            }
+        );
+        assert_eq!(u.model.as_deref(), Some("claude-opus-5-5"));
+        assert!(u.next_offset < text.len() as u64);
+
+        // Nothing new after the offset: nothing counted twice.
+        let again = transcript_usage(&path, u.next_offset).unwrap();
+        assert_eq!(again.tokens, Tokens::default());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

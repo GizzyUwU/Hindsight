@@ -3,13 +3,17 @@
 //! - [`event`]: the versioned event schema (privacy-safe by construction)
 //! - [`privacy`]: the only sanctioned way to turn user text into event metadata
 //! - [`chain`]: the tamper-evident hash chain over event batches
-//! - [`attention`]: attention-window crediting (human vs. AI-assisted time)
+//! - [`attention`]: attention-window crediting (Hands-on, Watching, Unattended)
+//! - [`recap`]: per-day totals built on [`attention`], shared by daemon and server
+//! - [`pricing`]: what agent tokens cost at API prices
 //! - [`api`]: wire types shared by daemon, server and desktop app
 
 pub mod api;
 pub mod attention;
 pub mod chain;
 pub mod event;
+pub mod pricing;
 pub mod privacy;
+pub mod recap;
 
 pub use event::{Event, EventKind, EventMeta, Source, SCHEMA_VERSION};

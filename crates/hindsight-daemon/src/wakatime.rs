@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
-use crate::{hook, recap};
+use crate::hook;
 
 #[derive(Debug, Deserialize)]
 pub struct Heartbeat {
@@ -164,7 +164,7 @@ fn bulk_inner(
 }
 
 async fn statusbar_today(State(s): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let r = recap::today(&s.db, &s.cfg.attention(), Utc::now())?;
+    let r = s.today.get(&s.db, &s.cfg).await?;
     let total = (r.human_seconds + r.ai_assisted_seconds) as f64;
     let (h, m) = (
         (total / 3600.0).floor() as u64,

@@ -1,16 +1,25 @@
-//! Daily recap computed from local events.
+//! Today's recap.
+//!
+//! The server's number is the official one: it counts all of your devices with rules only
+//! it controls. When it can't be reached (offline, not logged in) the daemon counts this
+//! computer's events locally, with the last rules the server sent, and marks the result as
+//! an estimate.
 
-use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration as StdDuration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
-use hindsight_core::api::{Recap, RecapProject};
-use hindsight_core::attention::{self, AttentionConfig, CreditKind};
-use hindsight_core::{Event, EventKind};
+use hindsight_core::api::Recap;
 
+use crate::config::{Config, Device};
 use crate::db::Db;
+use crate::sync;
 
-type TimeSpan = (DateTime<Utc>, DateTime<Utc>);
+/// How long a fetched recap is reused before asking the server again.
+const CACHE_TTL: StdDuration = StdDuration::from_secs(30);
+/// Server requests made for the dashboard give up quickly and fall back to the estimate.
+const SERVER_TIMEOUT: StdDuration = StdDuration::from_secs(5);
 
 /// Start of the current local day, in UTC.
 pub fn local_day_start(now: DateTime<Utc>) -> DateTime<Utc> {
@@ -22,263 +31,145 @@ pub fn local_day_start(now: DateTime<Utc>) -> DateTime<Utc> {
         .map_or(now - chrono::Duration::hours(24), |d| d.with_timezone(&Utc))
 }
 
-/// Compute the recap for `[day_start, now]`.
-pub fn compute(
-    events: &[Event],
-    cfg: &AttentionConfig,
-    day_start: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> Recap {
-    let mut per_project: BTreeMap<Option<String>, (u64, u64, u64)> = BTreeMap::new();
-    let (mut human, mut ai) = (0u64, 0u64);
-
-    for iv in attention::credit(events, cfg, now) {
-        // Clip to today so a run that straddles midnight is only counted from midnight.
-        let start = iv.start.max(day_start);
-        let end = iv.end.min(now);
-        if end <= start {
-            continue;
-        }
-        let secs = (end - start).num_seconds().max(0) as u64;
-        let entry = per_project.entry(iv.project).or_default();
-        match iv.kind {
-            CreditKind::Human => {
-                human += secs;
-                entry.0 += secs;
-            }
-            CreditKind::AiAssisted => {
-                ai += secs;
-                entry.1 += secs;
-            }
-        }
-    }
-
-    // Not paying attention: agent time outside every attention window, or overlapping the
-    // agent you were watching. Spans from parallel sessions are unioned so two agents
-    // running at once don't double the clock; each project gets its own union.
-    let mut away_spans: BTreeMap<Option<String>, Vec<TimeSpan>> = BTreeMap::new();
-    for run in attention::unattended_runs(events, cfg, now) {
-        let (start, end) = (run.start.max(day_start), run.end.min(now));
-        if end > start {
-            away_spans
-                .entry(run.project)
-                .or_default()
-                .push((start, end));
-        }
-    }
-    let mut all_spans = Vec::new();
-    for (project, spans) in away_spans {
-        let secs = union_seconds(&spans);
-        per_project.entry(project).or_default().2 = secs;
-        all_spans.extend(spans);
-    }
-    let unattended = union_seconds(&all_spans);
-
-    let checkins = events
-        .iter()
-        .filter(|e| e.kind == EventKind::CheckinAnswered && e.ts >= day_start && e.ts <= now)
-        .count() as u64;
-
-    let mut projects: Vec<RecapProject> = per_project
-        .into_iter()
-        .map(|(project, (h, a, u))| RecapProject {
-            project,
-            human_seconds: h,
-            ai_assisted_seconds: a,
-            unattended_seconds: u,
-        })
-        .filter(|p| p.human_seconds + p.ai_assisted_seconds + p.unattended_seconds > 0)
-        .collect();
-    // Order by counted time; unattended time doesn't earn a place at the top.
-    projects.sort_by_key(|p| std::cmp::Reverse(p.human_seconds + p.ai_assisted_seconds));
-
-    Recap {
-        date: day_start
-            .with_timezone(&Local)
-            .format("%Y-%m-%d")
-            .to_string(),
-        human_seconds: human,
-        ai_assisted_seconds: ai,
-        unattended_seconds: unattended,
-        checkins,
-        projects,
-    }
+fn local_date(day_start: DateTime<Utc>) -> String {
+    day_start
+        .with_timezone(&Local)
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
-/// Total seconds covered by the union of `spans`.
-fn union_seconds(spans: &[TimeSpan]) -> u64 {
-    let mut sorted = spans.to_vec();
-    sorted.sort();
-    let mut total = 0i64;
-    let mut cur: Option<TimeSpan> = None;
-    for (s, e) in sorted {
-        cur = match cur {
-            Some((cs, ce)) if s <= ce => Some((cs, ce.max(e))),
-            Some((cs, ce)) => {
-                total += (ce - cs).num_seconds();
-                Some((s, e))
-            }
-            None => Some((s, e)),
-        };
-    }
-    if let Some((cs, ce)) = cur {
-        total += (ce - cs).num_seconds();
-    }
-    total.max(0) as u64
-}
-
-/// Recap for today (local time) from the database.
-pub fn today(db: &Db, cfg: &AttentionConfig, now: DateTime<Utc>) -> Result<Recap> {
+/// This computer's events only, counted locally with the server's last known rules.
+pub fn estimate(db: &Db, now: DateTime<Utc>) -> Result<Recap> {
     let day_start = local_day_start(now);
     // Pull in a little history so runs that began just before midnight are intact.
     let events = db.events_since(day_start - chrono::Duration::hours(2))?;
-    Ok(compute(&events, cfg, day_start, now))
+    let mut r = hindsight_core::recap::compute(
+        &events,
+        &sync::rules(db),
+        day_start,
+        now,
+        local_date(day_start),
+    );
+    r.estimated = true;
+    Ok(r)
+}
+
+/// The server's recap for today (local midnight until now), across all your devices.
+pub async fn official(
+    device: &Device,
+    client: &reqwest::Client,
+    now: DateTime<Utc>,
+) -> Result<Recap> {
+    let day_start = local_day_start(now);
+    let url = reqwest::Url::parse_with_params(
+        &format!("{}/api/v1/recap", device.server_url),
+        &[
+            ("start", day_start.timestamp_millis().to_string()),
+            ("date", local_date(day_start)),
+        ],
+    )
+    .context("building recap URL")?;
+    let resp = client
+        .get(url)
+        .bearer_auth(&device.api_key)
+        .send()
+        .await
+        .context("contacting server")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("server rejected recap request: HTTP {}", resp.status());
+    }
+    resp.json().await.context("decoding recap")
+}
+
+/// Today's recap for the dashboard and editor status bars, cached briefly.
+pub struct Today {
+    client: reqwest::Client,
+    cache: Mutex<Option<(Instant, Recap)>>,
+}
+
+impl Today {
+    pub fn new() -> Result<Self> {
+        Ok(Today {
+            client: sync::client_with_timeout(SERVER_TIMEOUT)?,
+            cache: Mutex::new(None),
+        })
+    }
+
+    pub async fn get(&self, db: &Db, cfg: &Config) -> Result<Recap> {
+        let now = Utc::now();
+        let today = local_date(local_day_start(now));
+        if let Some((at, r)) = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if at.elapsed() < CACHE_TTL && r.date == today {
+                return Ok(r.clone());
+            }
+        }
+
+        let recap = match Device::load(cfg) {
+            None => estimate(db, now)?,
+            Some(device) => {
+                // Upload what's new first, so the server's number includes the last minutes.
+                if let Err(e) = sync::sync_once(db, cfg, &self.client).await {
+                    tracing::debug!("sync before recap failed: {e:#}");
+                }
+                match official(&device, &self.client, now).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::debug!("server recap unavailable, estimating locally: {e:#}");
+                        estimate(db, now)?
+                    }
+                }
+            }
+        };
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), recap.clone()));
+        Ok(recap)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hindsight_core::Source;
-
-    /// A round 300s window keeps the arithmetic readable.
-    fn cfg() -> AttentionConfig {
-        AttentionConfig::with_seconds(300)
-    }
-
-    fn ts(secs: i64) -> DateTime<Utc> {
-        Utc.timestamp_opt(secs, 0).unwrap()
-    }
-    fn ev(kind: EventKind, secs: i64, project: &str) -> Event {
-        Event::new(ts(secs), Source::ClaudeCode, kind).with_project(Some(project.into()))
-    }
+    use hindsight_core::{Event, EventKind, Source};
 
     #[test]
-    fn totals_and_projects() {
-        let events = [
-            ev(EventKind::PromptSubmitted, 1000, "a"),
-            ev(EventKind::AgentRunStarted, 1000, "a"),
-            ev(EventKind::CheckinAnswered, 1100, "a"),
-            ev(EventKind::AgentRunFinished, 1400, "a"),
-        ];
-        let r = compute(&events, &cfg(), ts(0), ts(100_000));
-        assert_eq!(r.human_seconds, 100);
-        assert_eq!(r.ai_assisted_seconds, 300);
-        // The whole run sat inside the attention window, so nothing was unattended.
-        assert_eq!(r.unattended_seconds, 0);
-        assert_eq!(r.checkins, 1);
-        assert_eq!(r.projects.len(), 1);
-        assert_eq!(r.projects[0].project.as_deref(), Some("a"));
-    }
+    fn the_estimate_is_marked_and_uses_the_stored_rules() {
+        let db = Db::open_in_memory().unwrap();
+        // Noon today, so the test never straddles local midnight.
+        let now = local_day_start(Utc::now()) + chrono::Duration::hours(12);
+        // Two inputs 40s apart: Hands-on under the default 45s window.
+        for secs in [50, 10] {
+            let e = Event::new(
+                now - chrono::Duration::seconds(secs),
+                Source::Daemon,
+                EventKind::UserActive,
+            );
+            db.insert_event(&e).unwrap();
+        }
+        let r = estimate(&db, now).unwrap();
+        assert!(r.estimated);
+        assert_eq!(r.human_seconds, 40);
 
-    #[test]
-    fn unattended_is_agent_time_outside_the_window() {
-        // You prompt, then walk away. The agent runs 1000s, but only the first
-        // 300s are inside your attention window.
-        let events = [
-            ev(EventKind::PromptSubmitted, 1000, "a"),
-            ev(EventKind::AgentRunStarted, 1000, "a"),
-            ev(EventKind::AgentRunFinished, 2000, "a"),
-        ];
-        let r = compute(&events, &cfg(), ts(0), ts(100_000));
-        assert_eq!(r.human_seconds, 0);
-        assert_eq!(r.ai_assisted_seconds, 300);
-        assert_eq!(r.unattended_seconds, 700);
-        assert_eq!(r.projects[0].unattended_seconds, 700);
-    }
-
-    #[test]
-    fn using_the_computer_while_an_agent_runs_is_effort_not_unattended() {
-        // Prompt, then keep working elsewhere (presence every 30s) while the agent runs.
-        let mut events = vec![
-            ev(EventKind::PromptSubmitted, 1000, "a"),
-            ev(EventKind::AgentRunStarted, 1000, "a"),
-            ev(EventKind::AgentRunFinished, 2000, "a"),
-        ];
-        events.extend(
-            (1030..=2000)
-                .step_by(30)
-                .map(|t| ev(EventKind::UserActive, t, "a")),
-        );
-        let r = compute(&events, &cfg(), ts(0), ts(100_000));
-        assert_eq!(r.unattended_seconds, 0);
-        assert_eq!(r.effort_seconds(), 1000);
-        assert_eq!(r.total_seconds(), 1000);
-    }
-
-    #[test]
-    fn leaving_the_computer_mid_run_starts_the_unattended_clock_after_the_window() {
-        // Present until 1300, so attention lasts until 1600; the run ends at 2000.
-        let mut events = vec![
-            ev(EventKind::PromptSubmitted, 1000, "a"),
-            ev(EventKind::AgentRunStarted, 1000, "a"),
-            ev(EventKind::AgentRunFinished, 2000, "a"),
-        ];
-        events.extend(
-            (1030..=1300)
-                .step_by(30)
-                .map(|t| ev(EventKind::UserActive, t, "a")),
-        );
-        let r = compute(&events, &cfg(), ts(0), ts(100_000));
-        assert_eq!(r.unattended_seconds, 400);
-        assert_eq!(r.effort_seconds(), 600);
-        assert_eq!(r.total_seconds(), 1000);
-    }
-
-    #[test]
-    fn parallel_sessions_do_not_double_the_unattended_clock() {
-        // No human signal at all, so both 200s runs are entirely unattended.
-        let mut a = ev(EventKind::AgentRunStarted, 1000, "a");
-        a.meta.session_hash = Some("s1".into());
-        let mut b = ev(EventKind::AgentRunStarted, 1000, "a");
-        b.meta.session_hash = Some("s2".into());
-        let mut fa = ev(EventKind::AgentRunFinished, 1200, "a");
-        fa.meta.session_hash = Some("s1".into());
-        let mut fb = ev(EventKind::AgentRunFinished, 1200, "a");
-        fb.meta.session_hash = Some("s2".into());
-        let r = compute(&[a, b, fa, fb], &cfg(), ts(0), ts(100_000));
-        assert_eq!(r.unattended_seconds, 200);
-        assert_eq!(r.ai_assisted_seconds, 0);
-    }
-
-    #[test]
-    fn the_agent_you_are_not_watching_counts_as_unattended() {
-        let with = |mut e: Event, s: &str| {
-            e.meta.session_hash = Some(s.into());
-            e
-        };
-        let mut events = vec![
-            with(ev(EventKind::PromptSubmitted, 1000, "a"), "s1"),
-            with(ev(EventKind::AgentRunStarted, 1000, "a"), "s1"),
-            with(ev(EventKind::PromptSubmitted, 1010, "b"), "s2"),
-            with(ev(EventKind::AgentRunStarted, 1010, "b"), "s2"),
-            with(ev(EventKind::AgentRunFinished, 1200, "a"), "s1"),
-            with(ev(EventKind::AgentRunFinished, 1200, "b"), "s2"),
-        ];
-        events.extend(
-            (1030..=1200)
-                .step_by(30)
-                .map(|t| ev(EventKind::UserActive, t, "b")),
-        );
-        let r = compute(&events, &cfg(), ts(0), ts(100_000));
-        // 200s of wall clock, all of it effort, none of it double counted.
-        assert_eq!(r.effort_seconds(), 200);
-        let a = r
-            .projects
-            .iter()
-            .find(|p| p.project.as_deref() == Some("a"))
+        // A server that credits with a 30s window makes the same gap not count.
+        db.kv_set("credit_rules", r#"{"window_s":30,"confirm_s":30}"#)
             .unwrap();
-        // Agent "a" ran 1010..1200 while you were watching "b".
-        assert_eq!(a.unattended_seconds, 190);
-        assert_eq!(a.ai_assisted_seconds, 0);
+        assert_eq!(estimate(&db, now).unwrap().human_seconds, 0);
     }
 
-    #[test]
-    fn clips_to_the_start_of_the_day() {
-        let events = [
-            ev(EventKind::EditorActivity, 900, "a"),
-            ev(EventKind::EditorActivity, 1100, "a"),
-        ];
-        let r = compute(&events, &cfg(), ts(1000), ts(100_000));
-        assert_eq!(r.human_seconds, 100);
+    #[tokio::test]
+    async fn without_a_login_the_recap_is_an_estimate() {
+        let db = Db::open_in_memory().unwrap();
+        let cfg = Config {
+            data_dir: std::env::temp_dir()
+                .join(format!("hindsight-recap-{}", uuid::Uuid::now_v7())),
+            port: 0,
+            server_url: "http://localhost".into(),
+        };
+        let r = Today::new().unwrap().get(&db, &cfg).await.unwrap();
+        assert!(r.estimated);
     }
 }

@@ -2,9 +2,11 @@
 //!
 //! * `run`    – start the local API (127.0.0.1 only) and the background sync loop
 //! * `emit`   – read an agent hook payload on stdin and record it (silent, always exit 0)
-//! * `sync`   – push per-minute totals to the server right now
+//! * `sync`   – upload new event batches to the server right now
 //! * `status` – show what the daemon has collected
 //! * `login`  – link this device to your Hindsight account (device-code flow)
+//! * `git-hook` – record the commit just made (run by the `post-commit` hook)
+//! * `install-git-hook` – add that hook to a repo
 //!
 //! Designed for old laptops: single-threaded runtime, a small SQLite cache, no screen
 //! capture, and no work at all between events.
@@ -13,10 +15,13 @@ mod api;
 mod byte;
 mod config;
 mod db;
+mod git;
+mod history;
 mod hook;
 mod login;
 mod presence;
 mod recap;
+mod rollup;
 mod sync;
 mod wakatime;
 
@@ -28,7 +33,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
-use hindsight_core::Source;
+use hindsight_core::{EventKind, Source};
 
 use crate::config::Config;
 use crate::db::Db;
@@ -54,7 +59,7 @@ enum Command {
         #[arg(long, default_value = "claude-code")]
         source: String,
     },
-    /// Seal pending events and sync per-minute totals to the server right now.
+    /// Seal pending events and upload the batches the server doesn't have yet.
     Sync,
     /// Show collected data, chain head and sync state.
     Status {
@@ -71,6 +76,14 @@ enum Command {
         #[arg(long)]
         no_browser: bool,
     },
+    /// Record the commit just made in the current repo (run by the post-commit hook).
+    #[command(hide = true)]
+    GitHook,
+    /// Add the post-commit hook to a repo (default: the current directory's).
+    InstallGitHook {
+        /// A directory inside the repo.
+        path: Option<std::path::PathBuf>,
+    },
 }
 
 fn main() {
@@ -81,6 +94,14 @@ fn main() {
     if let Command::Emit { source } = &cli.command {
         std::panic::set_hook(Box::new(|_| std::process::exit(0)));
         if let Err(e) = emit(source) {
+            log_emit_error(&e);
+        }
+        return;
+    }
+    // The git hook must never block or fail a commit either.
+    if let Command::GitHook = &cli.command {
+        std::panic::set_hook(Box::new(|_| std::process::exit(0)));
+        if let Err(e) = git_hook() {
             log_emit_error(&e);
         }
         return;
@@ -102,13 +123,40 @@ fn real_main(cli: Cli) -> Result<()> {
         Command::Sync => runtime()?.block_on(async {
             let db = Db::open(&cfg.db_path())?;
             match sync::sync_once(&db, &cfg, &sync::client()?).await? {
-                Some(r) => println!("synced {} minute buckets", r.accepted_buckets),
+                Some(r) => println!(
+                    "uploaded {} batches ({} events); the server now holds batch #{}",
+                    r.uploaded_batches, r.uploaded_events, r.server_seq
+                ),
                 None => println!("not logged in: run `hindsight-daemon login` first"),
             }
             Ok(())
         }),
         Command::Status { verify } => status(&cfg, verify),
-        Command::Emit { .. } => Ok(()),
+        Command::InstallGitHook { path } => {
+            let dir = match path {
+                Some(p) => p,
+                None => std::env::current_dir()?,
+            };
+            let root = git::repo_root(&dir).context("not inside a git repository")?;
+            let exe = std::env::current_exe()?;
+            match git::install_hook(&root, &exe)? {
+                git::HookState::Installed => println!("post-commit hook installed in {}", root.display()),
+                git::HookState::Foreign => println!(
+                    "{} already has its own post-commit hook; add this line to it:\n  \"{}\" git-hook",
+                    root.display(),
+                    exe.display()
+                ),
+                git::HookState::Unavailable | git::HookState::Missing => println!(
+                    "{} keeps hooks elsewhere (core.hooksPath); add `hindsight-daemon git-hook` to its post-commit hook",
+                    root.display()
+                ),
+            }
+            if let Some(project) = hook::project_from_cwd(&root.to_string_lossy()) {
+                Db::open(&cfg.db_path())?.upsert_repo(&project, &root.to_string_lossy())?;
+            }
+            Ok(())
+        }
+        Command::Emit { .. } | Command::GitHook => Ok(()),
     }
 }
 
@@ -120,7 +168,14 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 
 // ---- emit ---------------------------------------------------------------------------
 
+/// `claude -p` runs started by the daemon itself (day summaries) set this, so their hooks
+/// record nothing and writing a summary never counts as you working.
+const SKIP_EMIT_ENV: &str = "HINDSIGHT_SKIP_EMIT";
+
 fn emit(source: &str) -> Result<()> {
+    if std::env::var_os(SKIP_EMIT_ENV).is_some() {
+        return Ok(());
+    }
     let cfg = Config::load()?;
     // Hook payloads can be large (tool output); cap what we are willing to read.
     let mut bytes = Vec::new();
@@ -132,10 +187,85 @@ fn emit(source: &str) -> Result<()> {
 
     let db = Db::open(&cfg.db_path())?;
     let hasher = db.hasher()?;
-    for event in hook::map_hook(&input, Source::parse(source), Utc::now(), &hasher) {
-        db.insert_event(&event)?;
+    let now = Utc::now();
+    let mut events = hook::map_hook(&input, Source::parse(source), now, &hasher);
+    let project = input.cwd.as_deref().and_then(hook::project_from_cwd);
+
+    // A finished run: add the tokens it used, read from the session transcript.
+    if let (Some(path), Some(fin)) = (
+        input.transcript_path.as_deref(),
+        events
+            .iter_mut()
+            .find(|e| e.kind == EventKind::AgentRunFinished),
+    ) {
+        let key = format!(
+            "transcript_offset:{}",
+            fin.meta.session_hash.as_deref().unwrap_or("none")
+        );
+        let offset = db.kv_get(&key)?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        if let Ok(u) = hook::transcript_usage(std::path::Path::new(path), offset) {
+            db.kv_set(&key, &u.next_offset.to_string())?;
+            if u.tokens.total() > 0 {
+                fin.meta.model = u.model;
+                fin.meta.input_tokens = Some(u.tokens.input);
+                fin.meta.output_tokens = Some(u.tokens.output);
+                fin.meta.cache_read_tokens = Some(u.tokens.cache_read);
+                fin.meta.cache_write_tokens = Some(u.tokens.cache_write);
+                if fin.check_text().is_err() {
+                    fin.meta.model = None; // an odd model id is not worth losing the run over
+                }
+            }
+        }
+    }
+    for event in &events {
+        db.insert_event(event)?;
+    }
+
+    // Remember lines the agent wrote, to see later how many you kept (local only).
+    if let Some(p) = &project {
+        let lines = hook::ai_line_hashes(&input, &hasher);
+        if !lines.is_empty() {
+            db.insert_ai_lines(p, &lines, now)?;
+        }
+    }
+
+    // Learn where the project's repo is, and add the commit hook once per repo.
+    if let (Some(p), Some(root)) = (
+        &project,
+        input
+            .cwd
+            .as_deref()
+            .and_then(|c| git::repo_root(std::path::Path::new(c))),
+    ) {
+        let root_s = root.to_string_lossy().into_owned();
+        if db.repo_root(p)?.as_deref() != Some(root_s.as_str()) {
+            db.upsert_repo(p, &root_s)?;
+        }
+        let checked = format!("git_hook_checked:{root_s}");
+        if git::auto_install_enabled() && db.kv_get(&checked)?.is_none() {
+            db.kv_set(&checked, "1")?;
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = git::install_hook(&root, &exe);
+            }
+        }
     }
     Ok(())
+}
+
+/// Run by the `post-commit` hook from the repo's top directory.
+fn git_hook() -> Result<()> {
+    let cfg = Config::load()?;
+    let cwd = std::env::current_dir()?;
+    let root = git::repo_root(&cwd).unwrap_or(cwd);
+    // Claude Code's shell sets CLAUDECODE: then the agent made this commit, not you.
+    let by_agent = std::env::var_os("CLAUDECODE").is_some();
+    let event = git::commit_event(&root, Utc::now(), by_agent);
+    event.check_text().map_err(|e| anyhow::anyhow!(e))?;
+    let db = Db::open(&cfg.db_path())?;
+    if let Some(p) = &event.project {
+        db.upsert_repo(p, &root.to_string_lossy())?;
+    }
+    db.insert_event(&event)
 }
 
 fn log_emit_error(e: &anyhow::Error) {
@@ -195,10 +325,25 @@ fn status(cfg: &Config, verify: bool) -> Result<()> {
     if let Some(s) = st.snoozed_until {
         println!("  snoozed until: {}", s.to_rfc3339());
     }
-    let r = recap::today(&db, &cfg.attention(), Utc::now())?;
+    let now = Utc::now();
+    let official = match config::Device::load(cfg) {
+        Some(device) => runtime()?
+            .block_on(async { recap::official(&device, &sync::client()?, now).await })
+            .ok(),
+        None => None,
+    };
+    let r = match official {
+        Some(r) => r,
+        None => recap::estimate(&db, now)?,
+    };
+    if r.estimated {
+        println!("  today:         (estimate: server not reachable, this computer only)");
+    }
     println!(
-        "  today:         {} effort, {} agent running with no attention, {} total, {} check-ins",
+        "  today:         {} effort ({} hands-on, {} watching), {} unattended, {} total, {} check-ins",
         hindsight_core::api::human_readable(r.effort_seconds() as f64),
+        hindsight_core::api::human_readable(r.human_seconds as f64),
+        hindsight_core::api::human_readable(r.ai_assisted_seconds as f64),
         hindsight_core::api::human_readable(r.unattended_seconds as f64),
         hindsight_core::api::human_readable(r.total_seconds() as f64),
         r.checkins
@@ -238,8 +383,15 @@ async fn run(cfg: Config) -> Result<()> {
         token: Arc::from(token.as_str()),
         cfg: cfg.clone(),
         started: Instant::now(),
+        today: Arc::new(recap::Today::new()?),
+        history: Arc::new(history::History::new()?),
     };
     tokio::spawn(sync::run_loop(db.clone(), cfg.clone()));
+    tokio::spawn(history::run_loop(
+        db.clone(),
+        cfg.clone(),
+        state.history.clone(),
+    ));
     if presence::enabled() {
         tokio::spawn(presence::run_loop(db.clone()));
     }

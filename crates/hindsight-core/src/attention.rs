@@ -3,12 +3,12 @@
 //! Hours only count while the human is paying attention. Every *human signal* (prompt,
 //! editor activity, diff review, check-in answer, browser research, commit, or keyboard and
 //! mouse input while an agent app is the focused window) opens or extends an attention
-//! window of `N` seconds (default 90). The window closes early at a `FocusLost` event,
+//! window of `N` seconds (default 45). The window closes early at a `FocusLost` event,
 //! when the agent app is no longer the focused window (another app, or minimized).
 //!
 //! # Model
 //! * `W` – union of `[t, min(t + N, next FocusLost after t)]` for every human signal.
-//! * `H` – **human time**: the span between two consecutive human signals when the gap is
+//! * `H` – **Hands-on time**: the span between two consecutive human signals when the gap is
 //!   at most `N` (a gap of exactly `N` still counts) and focus was not lost in between.
 //!   There is no trailing credit after the last signal. Each span is attributed to the
 //!   project of the later signal.
@@ -19,8 +19,16 @@
 //! * **One agent at a time**: nobody reviews two agents at once. Where runs overlap, the
 //!   time belongs to the run whose session was prompted most recently (ties go to the run
 //!   that started first). The other runs' overlapping time is never credited.
-//! * **AI-assisted time** = `(owned A ∩ W) − H`.
-//! * **Unattended** = `A − (owned A ∩ W)`: agent time nobody was watching.
+//! * **Watching** candidates = `(owned A ∩ W) − H`: an agent was working and you were
+//!   there, hands off.
+//! * **Confirmation**: a stretch of Watching only counts if you show you were there by
+//!   doing something (any human signal) within [`CONFIRM_SECS`] after it ends: answering
+//!   the agent, scrolling its output, reviewing the diff. Someone actually watching reacts
+//!   quickly; someone on their phone comes back minutes later. Unconfirmed Watching is
+//!   Unattended. Stretches still waiting for confirmation count as Unattended until the
+//!   confirming signal arrives.
+//! * **Unattended** = `A − confirmed Watching − H`: agent time nobody was watching.
+//! * **Effort** = Hands-on (`H`) + Watching. **Total** = Effort + Unattended.
 //!
 //! Output intervals are sorted, never overlap, and are merged when they touch.
 
@@ -33,16 +41,22 @@ use serde::{Deserialize, Serialize};
 use crate::event::{Event, EventKind};
 
 /// Default attention window: how long after your last input a stretch still counts.
-pub const DEFAULT_WINDOW_SECS: i64 = 90;
+pub const DEFAULT_WINDOW_SECS: i64 = 45;
 
 /// An agent run with no `Stop` is considered over this long after its last activity.
 /// Independent of the attention window: it describes the agent, not the human.
 pub const RUN_IDLE_TIMEOUT_SECS: i64 = 5 * 60;
 
+/// How long after a stretch of Watching you have to do something for it to count.
+pub const CONFIRM_SECS: i64 = 30;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttentionConfig {
     /// Length of the attention window opened by each human signal.
     pub window: Duration,
+    /// Watching only counts if a human signal follows within this long. `None` skips the
+    /// check, which only makes sense for testing the window rules on their own.
+    pub confirm_within: Option<Duration>,
 }
 
 impl Default for AttentionConfig {
@@ -52,10 +66,19 @@ impl Default for AttentionConfig {
 }
 
 impl AttentionConfig {
-    /// A fixed window of `seconds` (at least one second).
+    /// A fixed window of `seconds` (at least one second), with the standard confirmation.
     pub fn with_seconds(seconds: i64) -> Self {
         Self {
             window: Duration::seconds(seconds.max(1)),
+            confirm_within: Some(Duration::seconds(CONFIRM_SECS)),
+        }
+    }
+
+    /// The same window, but Watching counts without needing confirmation.
+    pub fn without_confirmation(self) -> Self {
+        Self {
+            confirm_within: None,
+            ..self
         }
     }
 }
@@ -63,10 +86,10 @@ impl AttentionConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CreditKind {
-    /// The human was actively working.
-    Human,
-    /// An AI agent was working while the human was paying attention.
-    AiAssisted,
+    /// You were typing, clicking or prompting.
+    HandsOn,
+    /// An agent was working and you were there, hands off (and confirmed it afterwards).
+    Watching,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,14 +106,19 @@ impl CreditedInterval {
     }
 }
 
-/// Credited time within a single minute, the unit synced to the server.
+/// Time within a single minute for one project: the unit the server stores for stats.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MinuteBucket {
     /// Unix seconds, aligned to the start of the minute.
     pub minute: i64,
     pub project: Option<String>,
+    /// Hands-on seconds.
     pub human_s: u32,
+    /// Watching seconds.
     pub ai_s: u32,
+    /// Unattended seconds (parallel agents unioned, so at most 60). Never counted.
+    #[serde(default)]
+    pub unattended_s: u32,
     pub checkins: u32,
 }
 
@@ -196,7 +224,7 @@ fn close_run(run: Run, end: i64, session: Option<String>, runs: &mut Vec<RunSeg>
     });
 }
 
-/// Human time, AI-assisted time and unattended agent time, computed together so they
+/// Hands-on, Watching and Unattended time, computed together so they
 /// always agree with each other.
 struct Analysis {
     human: Segs,
@@ -204,47 +232,90 @@ struct Analysis {
     unattended: Segs,
 }
 
-fn analyze(events: &[Event], cfg: &AttentionConfig, now: DateTime<Utc>) -> Analysis {
+/// A human signal: when, on which device, for which project.
+type Signal<'a> = (i64, Device, &'a Option<String>);
+
+/// Make spans non-overlapping: where they overlap, the one that started first keeps the
+/// time (ties: the longer one). Nothing is counted twice.
+fn disjoint(mut spans: Segs) -> Segs {
+    spans.sort_by(|((s1, e1), _), ((s2, e2), _)| s1.cmp(s2).then(e2.cmp(e1)));
+    let mut covered_to = i64::MIN;
+    let mut out: Segs = Vec::with_capacity(spans.len());
+    for ((s, e), project) in spans {
+        // Everything before `s` was covered by spans that started earlier, so what is left
+        // of this one is what lies past the furthest end so far.
+        let start = s.max(covered_to);
+        if e > start {
+            out.push(((start, e), project));
+            covered_to = e;
+        }
+    }
+    out
+}
+
+fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc>) -> Analysis {
     let n = cfg.window.num_milliseconds().max(1);
     let now_ms = now.timestamp_millis();
 
-    let mut sorted: Vec<&Event> = events.iter().collect();
-    sorted.sort_by_key(|e| (e.ts.timestamp_millis(), rank(e.kind)));
+    let mut tagged: Vec<(Device, &Event)> = events.to_vec();
+    tagged.sort_by_key(|(_, e)| (e.ts.timestamp_millis(), rank(e.kind)));
+    let sorted: Vec<&Event> = tagged.iter().map(|&(_, e)| e).collect();
 
-    // --- focus loss closes attention early --------------------------------------------
-    let focus_lost: Vec<i64> = sorted
+    // --- focus loss closes attention early, on the device where it happened ------------
+    let mut focus_lost: HashMap<Device, Vec<i64>> = HashMap::new();
+    for &(device, e) in tagged
         .iter()
-        .filter(|e| e.kind == EventKind::FocusLost)
-        .map(|e| e.ts.timestamp_millis())
-        .collect();
-    // First focus loss strictly after `t`, or "never".
-    let next_focus_loss = |t: i64| {
-        let i = focus_lost.partition_point(|&u| u <= t);
-        focus_lost.get(i).copied().unwrap_or(i64::MAX)
+        .filter(|(_, e)| e.kind == EventKind::FocusLost)
+    {
+        focus_lost
+            .entry(device)
+            .or_default()
+            .push(e.ts.timestamp_millis());
+    }
+    // First focus loss on `device` strictly after `t`, or "never". Switching apps on your
+    // laptop says nothing about whether you're still at your desktop.
+    let next_focus_loss = |device: Device, t: i64| {
+        let Some(times) = focus_lost.get(&device) else {
+            return i64::MAX;
+        };
+        let i = times.partition_point(|&u| u <= t);
+        times.get(i).copied().unwrap_or(i64::MAX)
     };
 
     // --- human signals -> H and W -------------------------------------------------
-    let signals: Vec<(i64, &Option<String>)> = sorted
+    let signals: Vec<Signal> = tagged
         .iter()
-        .filter(|e| e.kind.is_human_signal())
-        .map(|e| (e.ts.timestamp_millis(), &e.project))
+        .filter(|(_, e)| e.is_human_signal())
+        .map(|&(d, e)| (e.ts.timestamp_millis(), d, &e.project))
         .collect();
 
     let window: Vec<Span> = merge(
         signals
             .iter()
-            .map(|&(t, _)| (t, t.saturating_add(n).min(next_focus_loss(t))))
+            .map(|&(t, d, _)| (t, t.saturating_add(n).min(next_focus_loss(d, t))))
             .collect(),
     );
 
-    let mut human: Segs = Vec::new();
+    // A gap of at most `n` counts as Hands-on unless you left the agent app in between, on
+    // the device the gap started on. Gaps are taken between consecutive inputs on any
+    // device, and between consecutive inputs on the same device, so activity on your laptop
+    // never interrupts a stretch at your desktop.
+    let mut spans: Segs = Vec::new();
+    let mut gap = |(a, da, pa): Signal, (b, _, pb): Signal| {
+        if b - a > 0 && b - a <= n && next_focus_loss(da, a) >= b {
+            spans.push(((a, b), pb.clone().or_else(|| pa.clone())));
+        }
+    };
     for pair in signals.windows(2) {
-        let ((a, pa), (b, pb)) = (pair[0], pair[1]);
-        let gap = b - a;
-        if gap > 0 && gap <= n && next_focus_loss(a) >= b {
-            human.push(((a, b), pb.clone().or_else(|| pa.clone())));
+        gap(pair[0], pair[1]);
+    }
+    let mut last_on: HashMap<Device, Signal> = HashMap::new();
+    for &sig in &signals {
+        if let Some(prev) = last_on.insert(sig.1, sig) {
+            gap(prev, sig);
         }
     }
+    let human = disjoint(spans);
     let human_set = merge(human.iter().map(|(s, _)| *s).collect());
 
     // --- agent runs, and which one you were watching -----------------------------------
@@ -261,25 +332,35 @@ fn analyze(events: &[Event], cfg: &AttentionConfig, now: DateTime<Utc>) -> Analy
     }
     let owned = owned_pieces(&runs, &prompts);
 
-    // --- AI-assisted = (owned A ∩ W) − H; attended = owned A ∩ W ------------------------
-    let mut ai: Segs = Vec::new();
+    // --- Watching candidates = (owned A ∩ W) − H; attended = owned A ∩ W ----------------
+    let mut candidates: Vec<(Span, usize)> = Vec::new();
     let mut attended: Vec<Vec<Span>> = vec![Vec::new(); runs.len()];
     for (piece, i) in owned {
         let inside = intersect(&[piece], &window);
-        ai.extend(
-            subtract(&inside, &human_set)
-                .into_iter()
-                .map(|sp| (sp, runs[i].project.clone())),
-        );
+        candidates.extend(subtract(&inside, &human_set).into_iter().map(|sp| (sp, i)));
         attended[i].extend(inside);
     }
 
-    // --- unattended = A − attended -----------------------------------------------------
+    // --- keep only the Watching you confirmed ------------------------------------------
+    let signal_times: Vec<i64> = signals.iter().map(|&(t, _, _)| t).collect();
+    let keep = confirmed(&candidates, &signal_times, cfg.confirm_within);
+    let mut ai: Segs = Vec::new();
+    let mut dropped: Vec<Vec<Span>> = vec![Vec::new(); runs.len()];
+    for ((sp, i), ok) in candidates.into_iter().zip(keep) {
+        if ok {
+            ai.push((sp, runs[i].project.clone()));
+        } else {
+            dropped[i].push(sp);
+        }
+    }
+
+    // --- unattended = A − (attended − dropped) -----------------------------------------
     let unattended: Segs = runs
         .iter()
-        .zip(attended)
-        .flat_map(|(run, att)| {
-            subtract(&[run.span], &merge(att))
+        .zip(attended.into_iter().zip(dropped))
+        .flat_map(|(run, (att, drop))| {
+            let att = subtract(&merge(att), &merge(drop));
+            subtract(&[run.span], &att)
                 .into_iter()
                 .map(|sp| (sp, run.project.clone()))
         })
@@ -290,6 +371,35 @@ fn analyze(events: &[Event], cfg: &AttentionConfig, now: DateTime<Utc>) -> Analy
         ai,
         unattended,
     }
+}
+
+/// Which Watching candidates were confirmed by a human signal soon enough afterwards.
+///
+/// No human signal falls strictly inside a candidate (it would have made that stretch
+/// Hands-on), so candidates sharing the same *next* signal belong to one hands-off stretch,
+/// even when it is split across runs or projects. The stretch is judged as a whole: the
+/// next signal must come within `within` of where its last piece ends.
+fn confirmed(candidates: &[(Span, usize)], signals: &[i64], within: Option<Duration>) -> Vec<bool> {
+    let Some(within) = within else {
+        return vec![true; candidates.len()];
+    };
+    let within = within.num_milliseconds();
+    let next_signal = |end: i64| signals.partition_point(|&t| t < end);
+
+    let mut stretch_end: HashMap<usize, i64> = HashMap::new();
+    for &((_, e), _) in candidates {
+        let end = stretch_end.entry(next_signal(e)).or_insert(e);
+        *end = (*end).max(e);
+    }
+    candidates
+        .iter()
+        .map(|&((_, e), _)| {
+            let k = next_signal(e);
+            signals
+                .get(k)
+                .is_some_and(|&t| t - stretch_end[&k] <= within)
+        })
+        .collect()
 }
 
 /// Split the union of all runs into disjoint pieces, each owned by exactly one run: the
@@ -339,20 +449,51 @@ pub fn credit(
     cfg: &AttentionConfig,
     now: DateTime<Utc>,
 ) -> Vec<CreditedInterval> {
-    let Analysis {
-        human: human_segs,
-        ai: ai_segs,
-        ..
-    } = analyze(events, cfg, now);
+    breakdown(events, cfg, now).0
+}
 
+/// Which computer an event came from. Only matters where several devices are merged (the
+/// server): switching apps on one device closes attention windows opened on that device
+/// only. A single computer uses [`LOCAL_DEVICE`] for everything.
+pub type Device = u32;
+pub const LOCAL_DEVICE: Device = 0;
+
+fn local(events: &[Event]) -> Vec<(Device, &Event)> {
+    events.iter().map(|e| (LOCAL_DEVICE, e)).collect()
+}
+
+/// [`credit`] and [`unattended_runs`] from a single pass over one device's events.
+pub fn breakdown(
+    events: &[Event],
+    cfg: &AttentionConfig,
+    now: DateTime<Utc>,
+) -> (Vec<CreditedInterval>, Vec<UnattendedRun>) {
+    breakdown_devices(&local(events), cfg, now)
+}
+
+/// [`breakdown`] for events from several devices of the same person, counted together.
+pub fn breakdown_devices(
+    events: &[(Device, &Event)],
+    cfg: &AttentionConfig,
+    now: DateTime<Utc>,
+) -> (Vec<CreditedInterval>, Vec<UnattendedRun>) {
+    let Analysis {
+        human,
+        ai,
+        unattended,
+    } = analyze(events, cfg, now);
+    (assemble(human, ai), to_unattended(unattended))
+}
+
+fn assemble(human_segs: Segs, ai_segs: Segs) -> Vec<CreditedInterval> {
     // --- assemble, sort, merge touching neighbours ------------------------------------
     let mut all: Vec<CreditedInterval> = human_segs
         .into_iter()
-        .map(|(sp, p)| (sp, p, CreditKind::Human))
+        .map(|(sp, p)| (sp, p, CreditKind::HandsOn))
         .chain(
             ai_segs
                 .into_iter()
-                .map(|(sp, p)| (sp, p, CreditKind::AiAssisted)),
+                .map(|(sp, p)| (sp, p, CreditKind::Watching)),
         )
         .filter(|((s, e), _, _)| e > s)
         .map(|((s, e), project, kind)| CreditedInterval {
@@ -388,8 +529,8 @@ pub struct UnattendedRun {
     pub project: Option<String>,
 }
 
-/// Agent time nobody was watching: run time outside every attention window, plus time
-/// a run spent overlapping the agent you *were* watching.
+/// Agent time nobody was watching: run time outside every attention window, Watching you
+/// never confirmed, plus time a run spent overlapping the agent you *were* watching.
 ///
 /// Together with [`credit`] this splits all agent run time into counted and not counted,
 /// so people can see how much of the agent's work happened while they were away or
@@ -400,9 +541,11 @@ pub fn unattended_runs(
     cfg: &AttentionConfig,
     now: DateTime<Utc>,
 ) -> Vec<UnattendedRun> {
-    analyze(events, cfg, now)
-        .unattended
-        .into_iter()
+    breakdown(events, cfg, now).1
+}
+
+fn to_unattended(segs: Segs) -> Vec<UnattendedRun> {
+    segs.into_iter()
         .filter(|((s, e), _)| e > s)
         .map(|((s, e), project)| UnattendedRun {
             start: from_ms(s),
@@ -470,11 +613,36 @@ fn collect_runs(sorted: &[&Event], now_ms: i64) -> Vec<RunSeg> {
     runs
 }
 
-/// Split credited intervals into per-minute buckets (plus check-in counts from `events`).
-pub fn minute_buckets(intervals: &[CreditedInterval], events: &[Event]) -> Vec<MinuteBucket> {
+/// Split credited intervals and unattended spans into per-minute buckets (plus check-in
+/// counts from `events`).
+pub fn minute_buckets<'a>(
+    intervals: &[CreditedInterval],
+    unattended: &[UnattendedRun],
+    events: impl IntoIterator<Item = &'a Event>,
+) -> Vec<MinuteBucket> {
     const MIN_MS: i64 = 60_000;
     // (minute_start_ms, project) -> (human_ms, ai_ms, checkins)
     let mut acc: BTreeMap<(i64, Option<String>), (i64, i64, u32)> = BTreeMap::new();
+    // Unattended spans of parallel agents overlap, so collect them and union per minute.
+    let mut away: BTreeMap<(i64, Option<String>), Vec<Span>> = BTreeMap::new();
+    for run in unattended {
+        let (mut s, e) = (run.start.timestamp_millis(), run.end.timestamp_millis());
+        while s < e {
+            let minute = s.div_euclid(MIN_MS) * MIN_MS;
+            let chunk_end = e.min(minute + MIN_MS);
+            away.entry((minute, run.project.clone()))
+                .or_default()
+                .push((s, chunk_end));
+            s = chunk_end;
+        }
+    }
+    let away: BTreeMap<(i64, Option<String>), i64> = away
+        .into_iter()
+        .map(|(k, spans)| (k, merge(spans).iter().map(|(s, e)| e - s).sum()))
+        .collect();
+    for key in away.keys() {
+        acc.entry(key.clone()).or_default();
+    }
 
     for iv in intervals {
         let (mut s, e) = (iv.start.timestamp_millis(), iv.end.timestamp_millis());
@@ -483,14 +651,14 @@ pub fn minute_buckets(intervals: &[CreditedInterval], events: &[Event]) -> Vec<M
             let chunk_end = e.min(minute + MIN_MS);
             let entry = acc.entry((minute, iv.project.clone())).or_default();
             match iv.kind {
-                CreditKind::Human => entry.0 += chunk_end - s,
-                CreditKind::AiAssisted => entry.1 += chunk_end - s,
+                CreditKind::HandsOn => entry.0 += chunk_end - s,
+                CreditKind::Watching => entry.1 += chunk_end - s,
             }
             s = chunk_end;
         }
     }
     for ev in events
-        .iter()
+        .into_iter()
         .filter(|e| e.kind == EventKind::CheckinAnswered)
     {
         let minute = ev.ts.timestamp_millis().div_euclid(MIN_MS) * MIN_MS;
@@ -501,40 +669,54 @@ pub fn minute_buckets(intervals: &[CreditedInterval], events: &[Event]) -> Vec<M
         .map(|((minute, project), (h, a, checkins))| {
             let human_s = ((h + 500) / 1000).min(60);
             let ai_s = ((a + 500) / 1000).min(60 - human_s);
+            let away_ms = away.get(&(minute, project.clone())).copied().unwrap_or(0);
+            let unattended_s = ((away_ms + 500) / 1000).min(60);
             MinuteBucket {
                 minute: minute / 1000,
                 project,
                 human_s: human_s as u32,
                 ai_s: ai_s as u32,
+                unattended_s: unattended_s as u32,
                 checkins,
             }
         })
-        // Sub-second blips round to nothing; don't sync empty buckets.
-        .filter(|b| b.human_s > 0 || b.ai_s > 0 || b.checkins > 0)
+        // Sub-second blips round to nothing; don't store empty buckets.
+        .filter(|b| b.human_s > 0 || b.ai_s > 0 || b.unattended_s > 0 || b.checkins > 0)
         .collect()
 }
 
-/// Convenience: events -> credited intervals -> minute buckets.
+/// Convenience: events -> credited and unattended time -> minute buckets.
 pub fn build_buckets(
     events: &[Event],
     cfg: &AttentionConfig,
     now: DateTime<Utc>,
 ) -> Vec<MinuteBucket> {
-    minute_buckets(&credit(events, cfg, now), events)
+    build_buckets_devices(&local(events), cfg, now)
+}
+
+/// [`build_buckets`] for events from several devices of the same person.
+pub fn build_buckets_devices(
+    events: &[(Device, &Event)],
+    cfg: &AttentionConfig,
+    now: DateTime<Utc>,
+) -> Vec<MinuteBucket> {
+    let (credited, unattended) = breakdown_devices(events, cfg, now);
+    minute_buckets(&credited, &unattended, events.iter().map(|&(_, e)| e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::event::Source;
-    use CreditKind::{AiAssisted as Ai, Human as H};
+    use CreditKind::{HandsOn as H, Watching as Ai};
     use EventKind::*;
 
     const FAR: i64 = 1_000_000;
 
-    /// Most tests use a round 300s window so the arithmetic stays readable.
+    /// Most tests use a round 300s window so the arithmetic stays readable, and test the
+    /// window rules on their own. Confirmation has its own section below.
     fn cfg() -> AttentionConfig {
-        AttentionConfig::with_seconds(300)
+        AttentionConfig::with_seconds(300).without_confirmation()
     }
 
     fn unattended(events: &[Event]) -> Vec<(i64, i64)> {
@@ -888,17 +1070,207 @@ mod tests {
             ev(AgentRunStarted, 0),
             ev(AgentRunFinished, 2_000),
         ];
-        let out = run_with(&events, &AttentionConfig::with_seconds(600), FAR);
+        let out = run_with(
+            &events,
+            &AttentionConfig::with_seconds(600).without_confirmation(),
+            FAR,
+        );
         assert_eq!(out, vec![(Ai, 0, 600)]);
     }
 
     #[test]
-    fn default_window_is_ninety_seconds() {
-        assert_eq!(AttentionConfig::default().window, Duration::seconds(90));
+    fn default_window_is_45_seconds() {
+        assert_eq!(AttentionConfig::default().window, Duration::seconds(45));
         assert_eq!(
             AttentionConfig::with_seconds(0).window,
             Duration::seconds(1)
         );
+    }
+
+    // --- confirming you were watching ----------------------------------------------------
+
+    /// Confirmation on, with a 90s window so the timings below read easily.
+    fn ninety() -> AttentionConfig {
+        AttentionConfig::with_seconds(90)
+    }
+    fn run_confirmed(events: &[Event]) -> Vec<(CreditKind, i64, i64)> {
+        run_with(events, &ninety(), FAR)
+    }
+    fn unattended_confirmed(events: &[Event]) -> Vec<(i64, i64)> {
+        unattended_runs(events, &ninety(), ts(FAR))
+            .into_iter()
+            .map(|r| (r.start.timestamp(), r.end.timestamp()))
+            .collect()
+    }
+
+    #[test]
+    fn confirmation_is_on_by_default() {
+        assert_eq!(
+            AttentionConfig::default().confirm_within,
+            Some(Duration::seconds(30))
+        );
+    }
+
+    #[test]
+    fn reacting_soon_after_a_quiet_stretch_confirms_watching() {
+        // Hands off after the prompt; the window closes at 90 and you react at 110.
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 100),
+            ev(PromptSubmitted, 110),
+        ];
+        assert_eq!(run_confirmed(&events), vec![(Ai, 0, 90)]);
+        assert_eq!(unattended_confirmed(&events), [(90, 100)]);
+    }
+
+    #[test]
+    fn reacting_within_the_window_is_hands_on_anyway() {
+        // A gap of 90s or less is Hands-on, so there is no Watching to confirm.
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 60),
+            ev(PromptSubmitted, 80),
+        ];
+        assert_eq!(run_confirmed(&events), vec![(H, 0, 80)]);
+    }
+
+    #[test]
+    fn coming_back_late_means_you_were_not_watching() {
+        // On your phone: the agent finished at 60, you came back at 300.
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 60),
+            ev(PromptSubmitted, 300),
+        ];
+        assert!(run_confirmed(&events).is_empty());
+        assert_eq!(unattended_confirmed(&events), [(0, 60)]);
+    }
+
+    #[test]
+    fn exactly_thirty_seconds_still_confirms() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 100),
+            ev(UserActive, 120), // window closed at 90
+        ];
+        assert_eq!(run_confirmed(&events), vec![(Ai, 0, 90)]);
+    }
+
+    #[test]
+    fn thirty_one_seconds_is_too_late() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 100),
+            ev(UserActive, 121),
+        ];
+        assert!(run_confirmed(&events).is_empty());
+    }
+
+    #[test]
+    fn no_reaction_at_all_is_unattended() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 60),
+        ];
+        assert!(run_confirmed(&events).is_empty());
+        assert_eq!(unattended_confirmed(&events), [(0, 60)]);
+    }
+
+    #[test]
+    fn scrolling_the_output_of_a_long_run_confirms_it() {
+        // The window runs out at 90 while the agent is still going; a scroll at 110 is
+        // within 30s of that, so 0..90 counts. 90..110 is outside the window either way.
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(UserActive, 110),
+            ev(AgentRunFinished, 150),
+            ev(PromptSubmitted, 160),
+        ];
+        assert_eq!(run_confirmed(&events), vec![(Ai, 0, 90), (H, 110, 160)]);
+        assert_eq!(unattended_confirmed(&events), [(90, 110)]);
+    }
+
+    #[test]
+    fn hands_on_time_needs_no_confirmation() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(UserActive, 40),
+            ev(AgentRunFinished, 60),
+        ];
+        // 0..40 is Hands-on; 40..60 was hands off and nothing followed it.
+        assert_eq!(run_confirmed(&events), vec![(H, 0, 40)]);
+        assert_eq!(unattended_confirmed(&events), [(40, 60)]);
+    }
+
+    #[test]
+    fn a_stretch_split_across_two_agents_is_judged_as_a_whole() {
+        // s1 finishes at 40 and s2 carries on to 80; you react at 100. The 0..40 piece is
+        // more than 30s before 100, but it belongs to the same hands-off stretch.
+        let events = [
+            evs(PromptSubmitted, 0, "s1"),
+            evs(AgentRunStarted, 0, "s1"),
+            evs(AgentRunStarted, 0, "s2"),
+            evs(AgentRunFinished, 40, "s1"),
+            evs(AgentRunFinished, 80, "s2"),
+            evs(PromptSubmitted, 100, "s2"),
+        ];
+        assert_eq!(total(&run_confirmed(&events), Ai), 80);
+    }
+
+    #[test]
+    fn only_the_unconfirmed_stretch_is_dropped() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(UserActive, 100), // 10s after the first window closed: confirms 0..90
+            // ...then you pick up your phone. The window closes at 190, next input at 400.
+            ev(UserActive, 400),
+            ev(AgentRunFinished, 420),
+            ev(PromptSubmitted, 430),
+        ];
+        assert_eq!(run_confirmed(&events), vec![(Ai, 0, 90), (H, 400, 430)]);
+        // 90..100 was outside the window, 100..190 unconfirmed, 190..400 outside again.
+        assert_eq!(unattended_confirmed(&events), [(90, 400)]);
+    }
+
+    #[test]
+    fn watching_still_waiting_for_confirmation_is_not_counted_yet() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 100),
+        ];
+        // At 105 you still have until 120 to react: not counted yet.
+        assert!(run_with(&events, &ninety(), 105).is_empty());
+        // Once the reaction arrives, it is.
+        let mut later = events.to_vec();
+        later.push(ev(UserActive, 110));
+        assert_eq!(run_with(&later, &ninety(), 130), vec![(Ai, 0, 90)]);
+    }
+
+    #[test]
+    fn confirmed_watching_hands_on_and_unattended_cover_the_run() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(UserActive, 100),
+            ev(UserActive, 400),
+            ev(AgentRunFinished, 1_000),
+        ];
+        let out = run_confirmed(&events);
+        let away: i64 = unattended_confirmed(&events)
+            .iter()
+            .map(|(s, e)| e - s)
+            .sum();
+        assert_eq!(total(&out, H) + total(&out, Ai) + away, 1_000);
     }
 
     #[test]
@@ -910,7 +1282,7 @@ mod tests {
             ev(UserActive, 200), // 140s of silence: not counted as human time
             ev(AgentRunFinished, 1_000),
         ];
-        let out = run_with(&events, &AttentionConfig::default(), FAR);
+        let out = run_with(&events, &ninety().without_confirmation(), FAR);
         // H = [0,60]; W = [0,150] U [200,290].
         assert_eq!(out, vec![(H, 0, 60), (Ai, 60, 150), (Ai, 200, 290)]);
     }
@@ -954,6 +1326,94 @@ mod tests {
             ev(AgentRunFinished, 600),
         ];
         assert_eq!(run(&events), vec![(Ai, 0, 10), (Ai, 500, 600)]);
+    }
+
+    // --- several devices ----------------------------------------------------------------
+
+    const PC: Device = 1;
+    const LAPTOP: Device = 2;
+
+    fn run_devices(events: &[(Device, Event)]) -> Vec<(CreditKind, i64, i64)> {
+        let tagged: Vec<(Device, &Event)> = events.iter().map(|(d, e)| (*d, e)).collect();
+        breakdown_devices(&tagged, &cfg(), ts(FAR))
+            .0
+            .iter()
+            .map(|i| (i.kind, i.start.timestamp(), i.end.timestamp()))
+            .collect()
+    }
+
+    #[test]
+    fn switching_apps_on_the_laptop_does_not_cut_off_the_pc() {
+        let events = [
+            (PC, ev(UserActive, 0)),
+            (LAPTOP, ev(FocusLost, 15)),
+            (PC, ev(UserActive, 30)),
+            (PC, ev(UserActive, 60)),
+        ];
+        assert_eq!(run_devices(&events), vec![(H, 0, 60)]);
+    }
+
+    #[test]
+    fn laptop_activity_in_between_does_not_split_a_stretch_at_the_pc() {
+        // PC input at 110 and 150. Meanwhile the laptop has input, loses focus, has input.
+        let events = [
+            (PC, ev(UserActive, 110)),
+            (LAPTOP, ev(UserActive, 120)),
+            (LAPTOP, ev(FocusLost, 130)),
+            (LAPTOP, ev(UserActive, 140)),
+            (PC, ev(UserActive, 150)),
+        ];
+        assert_eq!(run_devices(&events), vec![(H, 110, 150)]);
+    }
+
+    #[test]
+    fn switching_apps_on_the_device_you_use_still_closes_the_window() {
+        let events = [
+            (PC, ev(UserActive, 0)),
+            (PC, ev(FocusLost, 15)),
+            (PC, ev(UserActive, 30)),
+        ];
+        assert!(run_devices(&events).is_empty());
+    }
+
+    #[test]
+    fn input_on_either_device_counts_once() {
+        // Active on both at once: 0..60 of wall clock, not 120.
+        let events = [
+            (PC, ev(UserActive, 0)),
+            (LAPTOP, ev(UserActive, 10)),
+            (PC, ev(UserActive, 30)),
+            (LAPTOP, ev(UserActive, 60)),
+        ];
+        assert_eq!(run_devices(&events), vec![(H, 0, 60)]);
+    }
+
+    #[test]
+    fn a_focus_loss_on_one_device_only_closes_that_devices_window() {
+        // Prompt on the laptop, then leave it at 40 while still typing on the PC at 20.
+        let events = [
+            (LAPTOP, ev(PromptSubmitted, 0)),
+            (LAPTOP, ev(AgentRunStarted, 0)),
+            (PC, ev(UserActive, 20)),
+            (LAPTOP, ev(FocusLost, 40)),
+            (LAPTOP, ev(AgentRunFinished, 1_000)),
+        ];
+        // Hands-on 0..20; the PC input at 20 keeps its own window open to 320.
+        assert_eq!(run_devices(&events), vec![(H, 0, 20), (Ai, 20, 320)]);
+    }
+
+    #[test]
+    fn one_device_matches_the_untagged_functions() {
+        let events = vec![
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(UserActive, 30),
+            ev(FocusLost, 40),
+            ev(UserActive, 500),
+            ev(AgentRunFinished, 600),
+        ];
+        let tagged: Vec<(Device, Event)> = events.iter().cloned().map(|e| (PC, e)).collect();
+        assert_eq!(run_devices(&tagged), run(&events));
     }
 
     #[test]
@@ -1038,7 +1498,7 @@ mod tests {
             project: Some("p".into()),
             kind: H,
         }];
-        let b = minute_buckets(&intervals, &[]);
+        let b = minute_buckets(&intervals, &[], &[]);
         let got: Vec<_> = b.iter().map(|b| (b.minute, b.human_s, b.ai_s)).collect();
         assert_eq!(got, vec![(0, 30, 0), (60, 60, 0), (120, 30, 0)]);
     }
@@ -1059,7 +1519,7 @@ mod tests {
                 kind: Ai,
             },
         ];
-        let b = minute_buckets(&intervals, &[]);
+        let b = minute_buckets(&intervals, &[], &[]);
         assert_eq!(b.len(), 1);
         assert!(b[0].human_s + b[0].ai_s <= 60);
         assert_eq!((b[0].human_s, b[0].ai_s), (30, 30));
@@ -1074,7 +1534,21 @@ mod tests {
             project: None,
             kind: Ai,
         };
-        assert!(minute_buckets(&[iv], &[]).is_empty());
+        assert!(minute_buckets(&[iv], &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn buckets_union_unattended_time_from_parallel_agents() {
+        let run = |s, e| UnattendedRun {
+            start: ts(s),
+            end: ts(e),
+            project: Some("p".into()),
+        };
+        // Two agents overlap from 30 to 60; the union is 50s, split across two minutes.
+        let b = minute_buckets(&[], &[run(10, 60), run(30, 70)], &[]);
+        let got: Vec<_> = b.iter().map(|b| (b.minute, b.unattended_s)).collect();
+        assert_eq!(got, vec![(0, 50), (60, 10)]);
+        assert!(b.iter().all(|b| b.human_s == 0 && b.ai_s == 0));
     }
 
     #[test]

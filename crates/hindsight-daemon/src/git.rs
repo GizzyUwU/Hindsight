@@ -1,0 +1,247 @@
+//! Git: repo roots, the `post-commit` hook that records commits, and where you were in the
+//! repo when you took a snapshot.
+//!
+//! **Privacy:** only counts, the branch name and the abbreviated commit hash are recorded.
+//! Diffs, file names and commit messages are never read.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use hindsight_core::{Event, EventKind, EventMeta, Source};
+
+/// Comment line that marks a hook file as ours.
+pub const HOOK_MARKER: &str = "# hindsight-git-hook";
+
+/// The nearest ancestor of `dir` that holds `.git` (a directory, or a file in worktrees).
+pub fn repo_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .take(40)
+        .find(|p| p.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+fn git(root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Run git in `root`; trimmed stdout on success.
+fn run(root: &Path, args: &[&str]) -> Option<String> {
+    let out = git(root).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Branch (`None` when detached) and abbreviated hash of `HEAD`.
+pub fn head(root: &Path) -> (Option<String>, Option<String>) {
+    let branch = run(root, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD");
+    let commit = run(root, &["rev-parse", "--short", "HEAD"]);
+    (branch, commit)
+}
+
+/// Files with uncommitted changes (including untracked ones).
+pub fn dirty_files(root: &Path) -> Option<u32> {
+    let out = run(root, &["status", "--porcelain"])?;
+    Some(u32::try_from(out.lines().count()).unwrap_or(u32::MAX))
+}
+
+/// `" 3 files changed, 10 insertions(+), 2 deletions(-)"` -> (3, 10, 2).
+pub fn parse_shortstat(s: &str) -> (u32, u32, u32) {
+    let (mut files, mut added, mut removed) = (0, 0, 0);
+    for part in s.split(',') {
+        let mut words = part.split_whitespace();
+        let (Some(n), Some(what)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let Ok(n) = n.parse::<u32>() else { continue };
+        if what.starts_with("file") {
+            files = n;
+        } else if what.starts_with("insertion") {
+            added = n;
+        } else if what.starts_with("deletion") {
+            removed = n;
+        }
+    }
+    (files, added, removed)
+}
+
+/// The commit just made in `root`, as an event. `by_agent` marks commits made from inside
+/// Claude Code (its shell sets `CLAUDECODE`), which don't count as a sign you were there.
+pub fn commit_event(root: &Path, now: DateTime<Utc>, by_agent: bool) -> Event {
+    let (branch, commit) = head(root);
+    let stat = run(root, &["show", "--shortstat", "--format=", "HEAD"]).unwrap_or_default();
+    let (files, added, removed) = parse_shortstat(&stat);
+    let meta = EventMeta {
+        git_branch: branch.map(|b| {
+            b.chars()
+                .take(hindsight_core::event::MAX_BRANCH_CHARS)
+                .collect()
+        }),
+        commit_hash: commit,
+        files_changed: Some(files),
+        lines_added: Some(added),
+        lines_removed: Some(removed),
+        ..EventMeta::default()
+    };
+    let source = if by_agent {
+        Source::ClaudeCode
+    } else {
+        Source::Git
+    };
+    Event::new(now, source, EventKind::Commit)
+        .with_project(crate::hook::project_from_cwd(&root.to_string_lossy()))
+        .with_meta(meta)
+}
+
+/// Every tracked file of the repo, as absolute paths.
+pub fn tracked_files(root: &Path) -> Vec<PathBuf> {
+    let Ok(out) = git(root).args(["ls-files", "-z"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    out.stdout
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| root.join(String::from_utf8_lossy(p).as_ref()))
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookState {
+    /// Our hook is in place.
+    Installed,
+    /// The repo already has its own `post-commit` hook; we leave it alone.
+    Foreign,
+    /// No hook yet.
+    Missing,
+    /// Hooks live elsewhere (`core.hooksPath`) or `.git` isn't a plain directory.
+    Unavailable,
+}
+
+fn hook_path(root: &Path) -> Option<PathBuf> {
+    let git_dir = root.join(".git");
+    git_dir
+        .is_dir()
+        .then(|| git_dir.join("hooks").join("post-commit"))
+}
+
+pub fn hook_state(root: &Path) -> HookState {
+    let Some(path) = hook_path(root) else {
+        return HookState::Unavailable;
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(s) if s.contains(HOOK_MARKER) => HookState::Installed,
+        Ok(_) => HookState::Foreign,
+        Err(_)
+            if run(root, &["config", "--get", "core.hooksPath"]).is_some_and(|p| !p.is_empty()) =>
+        {
+            HookState::Unavailable
+        }
+        Err(_) => HookState::Missing,
+    }
+}
+
+/// The hook script. It calls this daemon binary, falling back to whatever is on `PATH`.
+pub fn hook_script(exe: &Path) -> String {
+    let exe = exe
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "'\\''");
+    format!(
+        "#!/bin/sh\n\
+         {HOOK_MARKER}\n\
+         # Added by Hindsight: records that you committed (time, project, branch, line counts).\n\
+         # No code, diffs, file names or commit messages are read. Delete this file to stop.\n\
+         exe='{exe}'\n\
+         [ -x \"$exe\" ] || exe=hindsight-daemon\n\
+         \"$exe\" git-hook >/dev/null 2>&1 || true\n"
+    )
+}
+
+/// Install the hook unless the repo has its own. Returns the state afterwards.
+pub fn install_hook(root: &Path, exe: &Path) -> Result<HookState> {
+    let state = hook_state(root);
+    if state != HookState::Missing {
+        return Ok(state);
+    }
+    let path = hook_path(root).context("no .git directory")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, hook_script(exe))
+        .with_context(|| format!("writing {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(HookState::Installed)
+}
+
+/// Set `HINDSIGHT_GIT_HOOK=off` to never install the hook automatically.
+pub fn auto_install_enabled() -> bool {
+    !std::env::var("HINDSIGHT_GIT_HOOK").is_ok_and(|v| v.eq_ignore_ascii_case("off"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortstat_parses_every_shape() {
+        assert_eq!(
+            parse_shortstat(" 3 files changed, 10 insertions(+), 2 deletions(-)"),
+            (3, 10, 2)
+        );
+        assert_eq!(
+            parse_shortstat(" 1 file changed, 1 insertion(+)"),
+            (1, 1, 0)
+        );
+        assert_eq!(
+            parse_shortstat(" 1 file changed, 4 deletions(-)"),
+            (1, 0, 4)
+        );
+        assert_eq!(parse_shortstat(""), (0, 0, 0));
+    }
+
+    #[test]
+    fn hook_is_installed_once_and_never_over_a_foreign_one() {
+        let dir = std::env::temp_dir().join(format!("hindsight-git-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join(".git").join("hooks")).unwrap();
+        assert_eq!(hook_state(&dir), HookState::Missing);
+        let exe = Path::new("C:\\Program Files\\it's\\hindsight-daemon.exe");
+        assert_eq!(install_hook(&dir, exe).unwrap(), HookState::Installed);
+        let script = std::fs::read_to_string(dir.join(".git/hooks/post-commit")).unwrap();
+        assert!(script.contains("C:/Program Files/it'\\''s/hindsight-daemon.exe"));
+        assert_eq!(install_hook(&dir, exe).unwrap(), HookState::Installed);
+
+        std::fs::write(dir.join(".git/hooks/post-commit"), "#!/bin/sh\necho mine\n").unwrap();
+        assert_eq!(install_hook(&dir, exe).unwrap(), HookState::Foreign);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".git/hooks/post-commit")).unwrap(),
+            "#!/bin/sh\necho mine\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_root_walks_up() {
+        let dir = std::env::temp_dir().join(format!("hindsight-root-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        assert_eq!(repo_root(&dir.join("a/b")), Some(dir.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

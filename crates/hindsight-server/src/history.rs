@@ -1,0 +1,152 @@
+//! `GET /api/v1/history`: the official credited time per local day and project, across all
+//! of a user's devices. Read straight from `credited_minutes`, grouped by calendar day in
+//! the time zone the daemon names, so a day means the user's own midnight to midnight.
+
+use std::collections::BTreeMap;
+
+use axum::extract::{Query, State};
+use axum::Json;
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use hindsight_core::api::{HistoryDay, HistoryProject, HistoryResponse, MAX_HISTORY_DAYS};
+use serde::Deserialize;
+
+use crate::auth::DeviceAuth;
+use crate::error::{AppError, AppResult};
+use crate::state::AppState;
+
+#[derive(Debug, Deserialize)]
+pub struct HistoryQuery {
+    /// Unix milliseconds, inclusive.
+    pub start: i64,
+    /// Unix milliseconds, exclusive.
+    pub end: i64,
+    /// IANA time zone name, e.g. `Europe/Warsaw`.
+    pub tz: String,
+}
+
+fn ms(v: i64) -> Result<DateTime<Utc>, &'static str> {
+    Utc.timestamp_millis_opt(v)
+        .single()
+        .ok_or("start and end must be unix milliseconds")
+}
+
+/// Check the span and the shape of the zone name. Whether Postgres knows the zone is
+/// checked against `pg_timezone_names`.
+pub fn resolve(q: &HistoryQuery) -> Result<(DateTime<Utc>, DateTime<Utc>), &'static str> {
+    let (start, end) = (ms(q.start)?, ms(q.end)?);
+    if end <= start {
+        return Err("end must be after start");
+    }
+    // A day of slack for zones far from UTC.
+    if end - start > Duration::days(MAX_HISTORY_DAYS + 1) {
+        return Err("range is too long");
+    }
+    let tz_ok = !q.tz.is_empty()
+        && q.tz.len() <= 64
+        && q.tz
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'));
+    if !tz_ok {
+        return Err("tz must be an IANA time zone name");
+    }
+    Ok((start, end))
+}
+
+/// `credit::project_name` stores a missing project as `unknown`; turn it back into `None`.
+fn project(name: String) -> Option<String> {
+    (name != "unknown").then_some(name)
+}
+
+type Row = (String, String, i64, i64, i64, i64);
+
+fn group(rows: Vec<Row>) -> Vec<HistoryDay> {
+    let mut days: BTreeMap<String, Vec<HistoryProject>> = BTreeMap::new();
+    for (day, name, h, a, u, c) in rows {
+        days.entry(day).or_default().push(HistoryProject {
+            project: project(name),
+            human_seconds: h.max(0) as u64,
+            ai_assisted_seconds: a.max(0) as u64,
+            unattended_seconds: u.max(0) as u64,
+            checkins: c.max(0) as u64,
+        });
+    }
+    days.into_iter()
+        .map(|(date, mut projects)| {
+            projects.sort_by_key(|p| std::cmp::Reverse(p.human_seconds + p.ai_assisted_seconds));
+            HistoryDay { date, projects }
+        })
+        .collect()
+}
+
+pub async fn get_history(
+    State(s): State<AppState>,
+    auth: DeviceAuth,
+    Query(q): Query<HistoryQuery>,
+) -> AppResult<Json<HistoryResponse>> {
+    let (start, end) = resolve(&q).map_err(AppError::bad_request)?;
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+            .bind(&q.tz)
+            .fetch_one(&s.pool)
+            .await?;
+    if !known {
+        return Err(AppError::bad_request("unknown time zone"));
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT to_char(m.minute AT TIME ZONE $2, 'YYYY-MM-DD') AS day,
+                p.name,
+                SUM(m.hands_on_s)::bigint,
+                SUM(m.watching_s)::bigint,
+                SUM(m.unattended_s)::bigint,
+                SUM(m.checkins)::bigint
+         FROM credited_minutes m
+         JOIN projects p ON p.id = m.project_id
+         WHERE m.user_id = $1 AND m.minute >= $3 AND m.minute < $4
+         GROUP BY 1, 2
+         ORDER BY 1",
+    )
+    .bind(auth.user_id)
+    .bind(&q.tz)
+    .bind(start)
+    .bind(end)
+    .fetch_all(&s.pool)
+    .await?;
+    Ok(Json(HistoryResponse { days: group(rows) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(start: i64, end: i64, tz: &str) -> HistoryQuery {
+        HistoryQuery {
+            start,
+            end,
+            tz: tz.into(),
+        }
+    }
+
+    #[test]
+    fn checks_the_span_and_zone_name() {
+        let day = 86_400_000;
+        assert!(resolve(&q(0, day * 30, "Europe/Warsaw")).is_ok());
+        assert!(resolve(&q(day, day, "UTC")).is_err());
+        assert!(resolve(&q(0, day * 500, "UTC")).is_err());
+        assert!(resolve(&q(0, day, "UTC'; DROP TABLE users; --")).is_err());
+        assert!(resolve(&q(0, day, "")).is_err());
+    }
+
+    #[test]
+    fn groups_rows_into_days_and_restores_missing_projects() {
+        let rows = vec![
+            ("2026-11-20".into(), "unknown".into(), 60, 0, 0, 0),
+            ("2026-11-20".into(), "hindsight".into(), 600, 1200, 300, 2),
+            ("2026-11-21".into(), "hindsight".into(), 30, 0, 0, 0),
+        ];
+        let days = group(rows);
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].projects[0].project.as_deref(), Some("hindsight"));
+        assert_eq!(days[0].projects[1].project, None);
+        assert_eq!(days[0].projects[0].checkins, 2);
+    }
+}

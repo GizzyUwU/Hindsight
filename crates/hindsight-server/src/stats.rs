@@ -1,5 +1,7 @@
 //! `GET /api/v1/users/{username}/stats`: Hackatime / WakaTime-compatible stats plus
-//! `human_seconds`, `ai_assisted_seconds` and `checkin_count`.
+//! `human_seconds` (Hands-on), `ai_assisted_seconds` (Watching), `unattended_seconds` and
+//! `checkin_count`. `total_seconds` is Effort. Everything comes from the minutes the server
+//! computed itself (see [`crate::credit`]).
 
 use axum::extract::{Path, Query, State};
 use axum::Json;
@@ -80,13 +82,14 @@ pub async fn stats(
     let now = Utc::now();
     let (start, end, label) = resolve_range(&q, now).map_err(AppError::bad_request)?;
 
-    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT p.name,
-                COALESCE(SUM(b.human_s), 0)::bigint,
-                COALESCE(SUM(b.ai_s), 0)::bigint,
-                COALESCE(SUM(b.checkins), 0)::bigint
-         FROM minute_buckets b JOIN projects p ON p.id = b.project_id
-         WHERE b.user_id = $1 AND b.minute >= $2 AND b.minute < $3
+                COALESCE(SUM(c.hands_on_s), 0)::bigint,
+                COALESCE(SUM(c.watching_s), 0)::bigint,
+                COALESCE(SUM(c.unattended_s), 0)::bigint,
+                COALESCE(SUM(c.checkins), 0)::bigint
+         FROM credited_minutes c JOIN projects p ON p.id = c.project_id
+         WHERE c.user_id = $1 AND c.minute >= $2 AND c.minute < $3
          GROUP BY p.name",
     )
     .bind(user_id)
@@ -97,12 +100,14 @@ pub async fn stats(
 
     let human: i64 = rows.iter().map(|r| r.1).sum();
     let ai: i64 = rows.iter().map(|r| r.2).sum();
-    let checkins: i64 = rows.iter().map(|r| r.3).sum();
+    let unattended: i64 = rows.iter().map(|r| r.3).sum();
+    let checkins: i64 = rows.iter().map(|r| r.4).sum();
     let total = human + ai;
 
     let mut projects: Vec<StatsProject> = rows
         .into_iter()
-        .map(|(name, h, a, _)| project_entry(name, h + a, total))
+        .filter(|(_, h, a, _, _)| h + a > 0)
+        .map(|(name, h, a, _, _)| project_entry(name, h + a, total))
         .collect();
     projects.sort_by(|a, b| b.total_seconds.total_cmp(&a.total_seconds));
 
@@ -128,6 +133,7 @@ pub async fn stats(
             is_up_to_date: true,
             human_seconds: human as f64,
             ai_assisted_seconds: ai as f64,
+            unattended_seconds: unattended as f64,
             checkin_count: checkins.max(0) as u64,
         },
     }))

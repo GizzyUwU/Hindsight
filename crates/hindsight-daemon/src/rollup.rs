@@ -1,0 +1,627 @@
+//! One local day of this computer's events, rolled up for the dashboard: Hands-on,
+//! Watching and Unattended time (per project too), where it went by language and tool, how
+//! the agent was steered, what it cost, a timeline and the day's markers.
+//!
+//! Effort here is counted locally with the server's last rules. When the server is
+//! reachable, `history` replaces the effort numbers with its official ones.
+
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{DateTime, Utc};
+use hindsight_core::attention::{self, AttentionConfig, CreditKind, CreditedInterval};
+use hindsight_core::event::CheckinKind;
+use hindsight_core::pricing::Tokens;
+use hindsight_core::{recap, Event, EventKind, Source};
+use serde::{Deserialize, Serialize};
+
+/// Bump when the rollup's shape or rules change, so cached days are recomputed.
+pub const VERSION: i64 = 2;
+
+/// Timeline spans closer than this merge into one block, so a day reads as a few sessions
+/// rather than a hundred slivers.
+const BLOCK_GAP_MS: i64 = 10 * 60 * 1000;
+/// Unattended stretches shorter than this are left off the timeline (they still count in
+/// the Unattended total).
+const MIN_AWAY_BLOCK_MS: i64 = 2 * 60 * 1000;
+/// How far back a minute of effort looks for the language being worked on.
+const LANGUAGE_LOOKBACK_MS: i64 = 15 * 60 * 1000;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDay {
+    pub project: Option<String>,
+    pub hand: u64,
+    pub ai: u64,
+    pub away: u64,
+    pub prompts: u64,
+    /// Agent sessions you prompted in.
+    pub tasks: u64,
+    /// Prompts after the first in each session.
+    pub reprompts: u64,
+    pub commits: u64,
+    /// Seconds of effort per language and per tool.
+    pub languages: BTreeMap<String, u64>,
+    pub tools: BTreeMap<String, u64>,
+    /// Unix ms of the last event for this project.
+    pub last_ts: Option<i64>,
+    /// Agent-written lines from this day checked a week later, and how many were still there.
+    #[serde(default)]
+    pub ai_lines_checked: u64,
+    #[serde(default)]
+    pub ai_lines_kept: u64,
+}
+
+/// A stretch of the timeline. Counted blocks are effort; the rest is an agent running
+/// with nobody there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Block {
+    pub start: i64,
+    pub end: i64,
+    pub counted: bool,
+    pub project: Option<String>,
+    pub prompts: u64,
+    /// Seconds that actually count inside the block (it may span short gaps), or the
+    /// block's length for unattended blocks.
+    pub seconds: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerKind {
+    Checkin,
+    Note,
+    Snapshot,
+    Commit,
+}
+
+/// Something that happened at a moment: a check-in, note, snapshot or commit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub ts: i64,
+    pub kind: MarkerKind,
+    pub project: Option<String>,
+    /// What you wrote, for check-ins and notes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_changed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines_added: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines_removed: Option<u32>,
+    /// Commits only: made by the agent from inside Claude Code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DayRollup {
+    /// Local calendar day, `YYYY-MM-DD`.
+    pub date: String,
+    pub hand: u64,
+    pub ai: u64,
+    pub away: u64,
+    pub checkins: u64,
+    pub projects: Vec<ProjectDay>,
+    pub languages: BTreeMap<String, u64>,
+    pub tools: BTreeMap<String, u64>,
+    pub prompts: u64,
+    pub tasks: u64,
+    pub reprompts: u64,
+    pub diffs_reviewed: u64,
+    pub commits: u64,
+    /// Union of agent run time, attended or not.
+    pub agent_seconds: u64,
+    /// Lines the agent's edits added.
+    pub ai_lines_added: u64,
+    pub tokens: Tokens,
+    /// What `tokens` would cost at API prices (models we don't know add nothing).
+    pub cost_usd: f64,
+    pub blocks: Vec<Block>,
+    pub markers: Vec<Marker>,
+    /// First and last sign of you at the computer (unix ms).
+    pub first_ts: Option<i64>,
+    pub last_ts: Option<i64>,
+    /// Agent-written lines from this day checked a week later, and how many were kept.
+    #[serde(default)]
+    pub ai_lines_checked: u64,
+    #[serde(default)]
+    pub ai_lines_kept: u64,
+    /// Effort numbers are the server's official ones (all devices).
+    #[serde(default)]
+    pub official: bool,
+    /// A short summary your own Claude wrote of the finished day.
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+impl DayRollup {
+    pub fn effort(&self) -> u64 {
+        self.hand + self.ai
+    }
+
+    pub fn project_mut(&mut self, project: &Option<String>) -> &mut ProjectDay {
+        if let Some(i) = self.projects.iter().position(|p| &p.project == project) {
+            return &mut self.projects[i];
+        }
+        self.projects.push(ProjectDay {
+            project: project.clone(),
+            ..ProjectDay::default()
+        });
+        self.projects.last_mut().expect("just pushed")
+    }
+}
+
+/// What a person's input in a given app is called on the dashboard.
+fn tool_label(source: &Source) -> String {
+    match source {
+        Source::ClaudeCode => "Claude Code".into(),
+        Source::Editor => "Editor".into(),
+        Source::Browser => "Browser".into(),
+        Source::Desktop => "Byte".into(),
+        // Presence: typing or clicking while an agent app (terminal, editor, Claude) had focus.
+        Source::Daemon => "Agent apps".into(),
+        Source::Git => "Git".into(),
+        Source::Other(name) => name.clone(),
+    }
+}
+
+fn ms(t: DateTime<Utc>) -> i64 {
+    t.timestamp_millis()
+}
+
+/// Sorted, merged union of spans.
+fn union(mut spans: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    spans.retain(|(s, e)| e > s);
+    spans.sort();
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for (s, e) in spans {
+        match out.last_mut() {
+            Some(last) if s <= last.1 => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
+
+/// Agent run spans: per session, from a run's start to its finish, or to its last activity
+/// when it went quiet for longer than the run timeout.
+fn agent_runs(events: &[&Event]) -> Vec<(i64, i64)> {
+    let timeout = attention::RUN_IDLE_TIMEOUT_SECS * 1000;
+    let mut open: HashMap<Option<&str>, (i64, i64)> = HashMap::new();
+    let mut spans = Vec::new();
+    for e in events.iter().filter(|e| e.kind.is_agent_signal()) {
+        let t = ms(e.ts);
+        let key = e.meta.session_hash.as_deref();
+        if let Some(&(s, last)) = open.get(&key) {
+            if t - last > timeout {
+                spans.push((s, last));
+                open.remove(&key);
+            }
+        }
+        match e.kind {
+            EventKind::AgentRunStarted => {
+                open.entry(key).or_insert((t, t));
+            }
+            EventKind::ToolUsed => {
+                open.entry(key).or_insert((t, t)).1 = t;
+            }
+            EventKind::AgentRunFinished => {
+                if let Some((s, _)) = open.remove(&key) {
+                    spans.push((s, t));
+                }
+            }
+            _ => {}
+        }
+    }
+    spans.extend(open.into_values());
+    union(spans)
+}
+
+/// Seconds of `iv` inside `[lo, hi)`, attributed per minute to a language and a tool.
+fn attribute(
+    iv: &CreditedInterval,
+    (lo, hi): (i64, i64),
+    sorted: &[&Event],
+    times: &[i64],
+    languages: &mut BTreeMap<String, u64>,
+    tools: &mut BTreeMap<String, u64>,
+) {
+    let (s, e) = (ms(iv.start).max(lo), ms(iv.end).min(hi));
+    let mut t = s;
+    while t < e {
+        let slice_end = (t + 60_000).min(e);
+        let secs = ((slice_end - t) / 1000).max(0) as u64;
+        let mid = t + (slice_end - t) / 2;
+        let idx = times.partition_point(|&u| u <= mid + 30_000);
+        let before = || sorted[..idx].iter().rev();
+
+        let language = before()
+            .take_while(|ev| ms(ev.ts) >= mid - LANGUAGE_LOOKBACK_MS)
+            .find(|ev| ev.project == iv.project && ev.meta.language.is_some())
+            .and_then(|ev| ev.meta.language.clone());
+        if let Some(l) = language {
+            *languages.entry(l).or_default() += secs;
+        }
+
+        let tool = match iv.kind {
+            CreditKind::Watching => before()
+                .find(|ev| ev.kind.is_agent_signal())
+                .map_or_else(|| "Claude Code".to_string(), |ev| tool_label(&ev.source)),
+            CreditKind::HandsOn => before()
+                .find(|ev| ev.is_human_signal())
+                .map_or_else(|| "Agent apps".to_string(), |ev| tool_label(&ev.source)),
+        };
+        *tools.entry(tool).or_default() += secs;
+        t = slice_end;
+    }
+}
+
+/// Prompts, agent sessions prompted in, and reprompts (prompts after a session's first).
+fn steering<'a>(prompts: impl Iterator<Item = &'a Event>) -> (u64, u64, u64) {
+    let mut per_session: HashMap<(Option<&str>, Option<&str>), u64> = HashMap::new();
+    for e in prompts {
+        *per_session
+            .entry((e.meta.session_hash.as_deref(), e.project.as_deref()))
+            .or_default() += 1;
+    }
+    let prompts: u64 = per_session.values().sum();
+    let tasks = per_session.len() as u64;
+    (prompts, tasks, prompts - tasks)
+}
+
+fn marker(e: &Event) -> Option<Marker> {
+    let kind = match (e.kind, e.meta.checkin_kind) {
+        (EventKind::CheckinAnswered, Some(CheckinKind::Note)) => MarkerKind::Note,
+        (EventKind::CheckinAnswered, Some(CheckinKind::Snapshot)) => MarkerKind::Snapshot,
+        (EventKind::CheckinAnswered, _) => MarkerKind::Checkin,
+        (EventKind::Commit, _) => MarkerKind::Commit,
+        _ => return None,
+    };
+    Some(Marker {
+        ts: ms(e.ts),
+        kind,
+        project: e.project.clone(),
+        text: e.meta.checkin_text.clone(),
+        branch: e.meta.git_branch.clone(),
+        commit: e.meta.commit_hash.clone(),
+        files_changed: e.meta.files_changed,
+        lines_added: (kind == MarkerKind::Commit)
+            .then_some(e.meta.lines_added)
+            .flatten(),
+        lines_removed: (kind == MarkerKind::Commit)
+            .then_some(e.meta.lines_removed)
+            .flatten(),
+        by_agent: kind == MarkerKind::Commit && e.source == Source::ClaudeCode,
+    })
+}
+
+/// Roll up `[start, end)` (clipped to `now`). Pass events from a few hours before `start`
+/// and an hour after `end` too, so runs crossing midnight are complete.
+pub fn compute(
+    events: &[Event],
+    cfg: &AttentionConfig,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    now: DateTime<Utc>,
+    date: &str,
+) -> DayRollup {
+    let stop = end.min(now);
+    let mut day = DayRollup {
+        date: date.to_string(),
+        ..DayRollup::default()
+    };
+    if stop <= start {
+        return day;
+    }
+    let (lo, hi) = (ms(start), ms(stop));
+
+    // Effort, the same way the recap counts it.
+    let r = recap::compute(events, cfg, start, stop, date);
+    day.hand = r.human_seconds;
+    day.ai = r.ai_assisted_seconds;
+    day.away = r.unattended_seconds;
+    day.checkins = r.checkins;
+    for p in &r.projects {
+        let pd = day.project_mut(&p.project);
+        pd.hand = p.human_seconds;
+        pd.ai = p.ai_assisted_seconds;
+        pd.away = p.unattended_seconds;
+    }
+
+    let mut sorted: Vec<&Event> = events.iter().collect();
+    sorted.sort_by_key(|e| e.ts);
+    let times: Vec<i64> = sorted.iter().map(|e| ms(e.ts)).collect();
+    let inside = |e: &&Event| (lo..hi).contains(&ms(e.ts));
+    let today: Vec<&Event> = sorted.iter().copied().filter(inside).collect();
+
+    // Languages and tools, per project and overall.
+    let (credited, unattended) = attention::breakdown(events, cfg, stop);
+    for iv in &credited {
+        let mut langs = BTreeMap::new();
+        let mut tools = BTreeMap::new();
+        attribute(iv, (lo, hi), &sorted, &times, &mut langs, &mut tools);
+        let pd = day.project_mut(&iv.project);
+        for (k, v) in &langs {
+            *pd.languages.entry(k.clone()).or_default() += v;
+        }
+        for (k, v) in &tools {
+            *pd.tools.entry(k.clone()).or_default() += v;
+        }
+        for (k, v) in langs {
+            *day.languages.entry(k).or_default() += v;
+        }
+        for (k, v) in tools {
+            *day.tools.entry(k).or_default() += v;
+        }
+    }
+
+    // Steering.
+    let is_prompt = |e: &&&Event| e.kind == EventKind::PromptSubmitted;
+    (day.prompts, day.tasks, day.reprompts) = steering(today.iter().filter(is_prompt).copied());
+    let mut by_project: BTreeMap<Option<String>, Vec<&Event>> = BTreeMap::new();
+    for e in today.iter().filter(is_prompt) {
+        by_project.entry(e.project.clone()).or_default().push(e);
+    }
+    for (project, prompts) in by_project {
+        let (p, t, rp) = steering(prompts.into_iter());
+        let pd = day.project_mut(&project);
+        (pd.prompts, pd.tasks, pd.reprompts) = (p, t, rp);
+    }
+
+    // Counts, tokens, markers.
+    let mut models: BTreeMap<String, Tokens> = BTreeMap::new();
+    for e in &today {
+        match e.kind {
+            EventKind::DiffReviewed => day.diffs_reviewed += 1,
+            EventKind::Commit => {
+                day.commits += 1;
+                day.project_mut(&e.project).commits += 1;
+            }
+            EventKind::ToolUsed => day.ai_lines_added += u64::from(e.meta.lines_added.unwrap_or(0)),
+            EventKind::AgentRunFinished => {
+                let t = Tokens {
+                    input: e.meta.input_tokens.unwrap_or(0),
+                    output: e.meta.output_tokens.unwrap_or(0),
+                    cache_read: e.meta.cache_read_tokens.unwrap_or(0),
+                    cache_write: e.meta.cache_write_tokens.unwrap_or(0),
+                };
+                if t.total() > 0 {
+                    day.tokens.add(&t);
+                    models
+                        .entry(e.meta.model.clone().unwrap_or_default())
+                        .or_default()
+                        .add(&t);
+                }
+            }
+            _ => {}
+        }
+        if let Some(m) = marker(e) {
+            day.markers.push(m);
+        }
+        if e.project.is_some() && !matches!(e.kind, EventKind::UserActive | EventKind::FocusLost) {
+            let t = ms(e.ts);
+            let pd = day.project_mut(&e.project);
+            pd.last_ts = Some(pd.last_ts.map_or(t, |l| l.max(t)));
+        }
+        if e.is_human_signal() {
+            let t = ms(e.ts);
+            day.first_ts.get_or_insert(t);
+            day.last_ts = Some(t);
+        }
+    }
+    // `fold` rather than `sum`: an empty float sum is -0.0.
+    day.cost_usd = models
+        .iter()
+        .filter_map(|(m, t)| t.cost_usd(m))
+        .fold(0.0, |a, b| a + b);
+
+    // Agent run time.
+    let runs = agent_runs(&sorted);
+    day.agent_seconds = runs
+        .iter()
+        .map(|&(s, e)| ((e.min(hi) - s.max(lo)).max(0) / 1000) as u64)
+        .sum();
+
+    // Timeline.
+    let prompts_in = |s: i64, e: i64| {
+        today
+            .iter()
+            .filter(|ev| ev.kind == EventKind::PromptSubmitted && (s..=e).contains(&ms(ev.ts)))
+            .count() as u64
+    };
+    let mut counted: Vec<(i64, i64, Option<String>)> = credited
+        .iter()
+        .map(|iv| (ms(iv.start).max(lo), ms(iv.end).min(hi), iv.project.clone()))
+        .filter(|(s, e, _)| e > s)
+        .collect();
+    counted.sort_by_key(|c| c.0);
+    let mut groups: Vec<(i64, i64, HashMap<Option<String>, i64>)> = Vec::new();
+    for (s, e, p) in counted {
+        match groups.last_mut() {
+            Some(g) if s - g.1 <= BLOCK_GAP_MS => {
+                g.1 = g.1.max(e);
+                *g.2.entry(p).or_default() += e - s;
+            }
+            _ => groups.push((s, e, HashMap::from([(p, e - s)]))),
+        }
+    }
+    let counted_spans: Vec<(i64, i64)> = groups.iter().map(|g| (g.0, g.1)).collect();
+    for (s, e, mix) in groups {
+        let seconds = (mix.values().sum::<i64>() / 1000).max(0) as u64;
+        let project = mix
+            .into_iter()
+            .max_by_key(|(p, secs)| (*secs, p.is_some()))
+            .and_then(|(p, _)| p);
+        day.blocks.push(Block {
+            start: s,
+            end: e,
+            counted: true,
+            project,
+            prompts: prompts_in(s, e),
+            seconds,
+        });
+    }
+    // Unattended blocks fill what the counted blocks don't cover, merged across short gaps
+    // (never across a counted block), and slivers are dropped.
+    let away_raw = union(
+        unattended
+            .iter()
+            .map(|u| (ms(u.start).max(lo), ms(u.end).min(hi)))
+            .collect(),
+    );
+    let mut away_pieces: Vec<(i64, i64)> = Vec::new();
+    for (s, e) in away_raw {
+        let mut pieces = vec![(s, e)];
+        for &(cs, ce) in &counted_spans {
+            pieces = pieces
+                .into_iter()
+                .flat_map(|(a, b)| [(a, b.min(cs)), (a.max(ce), b)])
+                .filter(|(a, b)| b > a)
+                .collect();
+        }
+        away_pieces.extend(pieces);
+    }
+    away_pieces.sort();
+    let mut away_spans: Vec<(i64, i64)> = Vec::new();
+    for (s, e) in away_pieces {
+        match away_spans.last_mut() {
+            Some(last)
+                if s - last.1 <= BLOCK_GAP_MS
+                    && !counted_spans.iter().any(|&(cs, ce)| cs < s && ce > last.1) =>
+            {
+                last.1 = last.1.max(e);
+            }
+            _ => away_spans.push((s, e)),
+        }
+    }
+    away_spans.retain(|(s, e)| e - s >= MIN_AWAY_BLOCK_MS);
+    for (s, e) in away_spans {
+        let project = unattended
+            .iter()
+            .find(|u| ms(u.start) < e && ms(u.end) > s)
+            .and_then(|u| u.project.clone());
+        day.blocks.push(Block {
+            start: s,
+            end: e,
+            counted: false,
+            project,
+            prompts: 0,
+            seconds: ((e - s) / 1000).max(0) as u64,
+        });
+    }
+    day.blocks.sort_by_key(|b| b.start);
+
+    day.projects
+        .retain(|p| p.hand + p.ai + p.away + p.prompts + p.commits > 0 || p.last_ts.is_some());
+    day.projects
+        .sort_by_key(|p| std::cmp::Reverse((p.hand + p.ai, p.last_ts)));
+    day
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use hindsight_core::EventMeta;
+
+    fn cfg() -> AttentionConfig {
+        AttentionConfig::with_seconds(300).without_confirmation()
+    }
+    fn ts(secs: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(secs, 0).unwrap()
+    }
+    fn ev(kind: EventKind, secs: i64, project: &str, session: &str) -> Event {
+        let mut e =
+            Event::new(ts(secs), Source::ClaudeCode, kind).with_project(Some(project.into()));
+        e.meta.session_hash = Some(session.into());
+        e
+    }
+
+    fn day(events: &[Event]) -> DayRollup {
+        compute(events, &cfg(), ts(0), ts(86_400), ts(86_400), "d")
+    }
+
+    #[test]
+    fn effort_steering_and_runs() {
+        let mut edit = ev(EventKind::ToolUsed, 1100, "a", "s1");
+        edit.meta = EventMeta {
+            language: Some("Rust".into()),
+            lines_added: Some(12),
+            session_hash: Some("s1".into()),
+            tool_name: Some("Edit".into()),
+            ..EventMeta::default()
+        };
+        let events = [
+            ev(EventKind::PromptSubmitted, 1000, "a", "s1"),
+            ev(EventKind::AgentRunStarted, 1000, "a", "s1"),
+            edit,
+            ev(EventKind::AgentRunFinished, 1200, "a", "s1"),
+            ev(EventKind::PromptSubmitted, 1250, "a", "s1"),
+            ev(EventKind::PromptSubmitted, 1260, "b", "s2"),
+        ];
+        let d = day(&events);
+        assert_eq!((d.prompts, d.tasks, d.reprompts), (3, 2, 1));
+        assert_eq!(d.ai_lines_added, 12);
+        assert_eq!(d.agent_seconds, 200);
+        assert!(d.effort() > 0);
+        assert!(d.languages.get("Rust").copied().unwrap_or(0) > 0);
+        assert!(d.tools.contains_key("Claude Code"));
+        let a = d
+            .projects
+            .iter()
+            .find(|p| p.project.as_deref() == Some("a"))
+            .unwrap();
+        assert_eq!((a.prompts, a.tasks, a.reprompts), (2, 1, 1));
+        assert!(d.blocks.iter().any(|b| b.counted && b.prompts >= 1));
+    }
+
+    #[test]
+    fn tokens_are_priced_and_markers_kept() {
+        let mut fin = ev(EventKind::AgentRunFinished, 500, "a", "s1");
+        fin.meta.model = Some("claude-opus-5-5".into());
+        fin.meta.output_tokens = Some(1_000_000);
+        let mut note = Event::new(ts(600), Source::Desktop, EventKind::CheckinAnswered);
+        note.meta.checkin_kind = Some(CheckinKind::Note);
+        note.meta.checkin_text = Some("switched to sqlx".into());
+        let mut commit = Event::new(ts(700), Source::ClaudeCode, EventKind::Commit);
+        commit.meta.commit_hash = Some("abc1234".into());
+        let d = day(&[fin, note, commit]);
+        assert_eq!(d.tokens.output, 1_000_000);
+        assert!((d.cost_usd - 20.0).abs() < 1e-9);
+        assert_eq!(d.markers.len(), 2);
+        assert_eq!(d.markers[0].kind, MarkerKind::Note);
+        assert_eq!(d.markers[0].text.as_deref(), Some("switched to sqlx"));
+        assert!(d.markers[1].by_agent);
+        assert_eq!(d.commits, 1);
+    }
+
+    #[test]
+    fn unattended_time_becomes_a_block_that_does_not_count() {
+        let events = [
+            ev(EventKind::PromptSubmitted, 1000, "a", "s1"),
+            ev(EventKind::AgentRunStarted, 1000, "a", "s1"),
+            ev(EventKind::AgentRunFinished, 2000, "a", "s1"),
+        ];
+        let d = day(&events);
+        assert_eq!(d.away, 700);
+        let away: Vec<_> = d.blocks.iter().filter(|b| !b.counted).collect();
+        assert_eq!(away.len(), 1);
+        assert_eq!(away[0].end - away[0].start, 700_000);
+    }
+
+    #[test]
+    fn nothing_before_the_day_starts() {
+        let d = compute(&[], &cfg(), ts(100), ts(200), ts(50), "d");
+        assert_eq!(
+            d,
+            DayRollup {
+                date: "d".into(),
+                ..DayRollup::default()
+            }
+        );
+    }
+}

@@ -1,9 +1,14 @@
 //! The Hindsight event schema.
 //!
 //! # Privacy rule
-//! Events never contain prompt text or code. [`EventMeta`] is a closed struct with no
-//! free-text content fields: only lengths, a typed-vs-pasted ratio and hashes. Use
+//! Events never contain prompt text, code, file paths or anything captured automatically.
+//! [`EventMeta`] is a closed struct: lengths, a typed-vs-pasted ratio and hashes. Use
 //! [`crate::privacy::Hasher`] to build those values from raw text.
+//!
+//! The one exception is [`EventMeta::checkin_text`]: what you deliberately wrote to Byte
+//! (an answer or a note). It is allowed only on check-in events, see [`Event::check_text`].
+//! A git branch name ([`EventMeta::git_branch`]) may ride on commits and snapshots, so a
+//! snapshot can say where in the repo you were; it is checked by the same function.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -21,6 +26,8 @@ pub enum Source {
     Desktop,
     Daemon,
     Browser,
+    /// The git `post-commit` hook the daemon installs.
+    Git,
     Other(String),
 }
 
@@ -33,6 +40,7 @@ impl Source {
             "desktop" => Source::Desktop,
             "daemon" => Source::Daemon,
             "browser" => Source::Browser,
+            "git" => Source::Git,
             other => Source::Other(other.to_string()),
         }
     }
@@ -128,7 +136,39 @@ pub struct EventMeta {
     pub checkin_kind: Option<CheckinKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// What you wrote to Byte: the text of an answer or a note. Uploaded so it's part of
+    /// your history; only you can read it back. Never prompt text or code: it is only
+    /// allowed on [`EventKind::CheckinAnswered`] events of kind `question` or `note`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin_text: Option<String>,
+    /// Model that answered (e.g. `claude-opus-5-5`). Only on [`EventKind::AgentRunFinished`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Tokens used by the agent run that just finished: uncached input, output, input read
+    /// from the prompt cache and input written to it. Counts only, never content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    /// Branch checked out, on commits and snapshots only. See [`Event::check_text`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    /// Abbreviated commit hash (hex), on commits and snapshots only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_hash: Option<String>,
+    /// Files changed by a commit, or uncommitted files at a snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_changed: Option<u32>,
 }
+
+/// Longest Byte answer or note, in characters.
+pub const MAX_CHECKIN_TEXT_CHARS: usize = 4_000;
+/// Longest git branch name, in characters.
+pub const MAX_BRANCH_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -169,6 +209,68 @@ impl Event {
         self.meta = meta;
         self
     }
+
+    /// A sign a person is at the computer. Like [`EventKind::is_human_signal`], except a
+    /// commit the agent made (the git hook records it with source `claude_code`) is not.
+    pub fn is_human_signal(&self) -> bool {
+        self.kind.is_human_signal()
+            && !(self.kind == EventKind::Commit && self.source == Source::ClaudeCode)
+    }
+
+    /// Text may only travel as a Byte answer or note, and only up to
+    /// [`MAX_CHECKIN_TEXT_CHARS`]; a branch name and commit hash only on commits and
+    /// snapshots; a model name only on a finished run. Checked by the daemon before storing
+    /// and by the server before accepting.
+    pub fn check_text(&self) -> Result<(), &'static str> {
+        self.check_git_fields()?;
+        if let Some(model) = &self.meta.model {
+            let ok_chars = model
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '[' | ']'));
+            if self.kind != EventKind::AgentRunFinished || model.len() > 64 || !ok_chars {
+                return Err("a model name may only be a short id on a finished agent run");
+            }
+        }
+        let Some(text) = &self.meta.checkin_text else {
+            return Ok(());
+        };
+        let is_answer_or_note = self.kind == EventKind::CheckinAnswered
+            && matches!(
+                self.meta.checkin_kind,
+                Some(CheckinKind::Question | CheckinKind::Note)
+            );
+        if !is_answer_or_note {
+            return Err("only Byte answers and notes may carry text");
+        }
+        if text.chars().count() > MAX_CHECKIN_TEXT_CHARS {
+            return Err("text is too long (max 4000 characters)");
+        }
+        Ok(())
+    }
+
+    fn check_git_fields(&self) -> Result<(), &'static str> {
+        let m = &self.meta;
+        if m.git_branch.is_none() && m.commit_hash.is_none() {
+            return Ok(());
+        }
+        let is_commit_or_snapshot = self.kind == EventKind::Commit
+            || (self.kind == EventKind::CheckinAnswered
+                && m.checkin_kind == Some(CheckinKind::Snapshot));
+        if !is_commit_or_snapshot {
+            return Err("only commits and snapshots may carry a branch or commit hash");
+        }
+        if let Some(b) = &m.git_branch {
+            if b.chars().count() > MAX_BRANCH_CHARS || b.chars().any(char::is_control) {
+                return Err("branch name is too long or has control characters");
+            }
+        }
+        if let Some(h) = &m.commit_hash {
+            if !(4..=40).contains(&h.len()) || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err("commit hash must be 4 to 40 hex characters");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -194,10 +296,91 @@ mod tests {
     }
 
     #[test]
+    fn only_byte_answers_and_notes_may_carry_text() {
+        let with_text = |kind: EventKind, checkin: Option<CheckinKind>, text: &str| {
+            let mut e = Event::new(Utc::now(), Source::Desktop, kind);
+            e.meta.checkin_kind = checkin;
+            e.meta.checkin_text = Some(text.into());
+            e
+        };
+        let answer = with_text(
+            EventKind::CheckinAnswered,
+            Some(CheckinKind::Question),
+            "fixing sync",
+        );
+        assert_eq!(answer.check_text(), Ok(()));
+        let note = with_text(EventKind::CheckinAnswered, Some(CheckinKind::Note), "hi");
+        assert_eq!(note.check_text(), Ok(()));
+
+        // A prompt, a snapshot or a check-in without a kind can't smuggle text.
+        assert!(with_text(EventKind::PromptSubmitted, None, "secret")
+            .check_text()
+            .is_err());
+        let snapshot = with_text(EventKind::CheckinAnswered, Some(CheckinKind::Snapshot), "x");
+        assert!(snapshot.check_text().is_err());
+        assert!(with_text(EventKind::CheckinAnswered, None, "x")
+            .check_text()
+            .is_err());
+
+        let long = "é".repeat(MAX_CHECKIN_TEXT_CHARS + 1);
+        let too_long = with_text(EventKind::CheckinAnswered, Some(CheckinKind::Note), &long);
+        assert!(too_long.check_text().is_err());
+
+        // No text is always fine.
+        let plain = Event::new(Utc::now(), Source::ClaudeCode, EventKind::PromptSubmitted);
+        assert_eq!(plain.check_text(), Ok(()));
+    }
+
+    #[test]
     fn source_parse() {
         assert_eq!(Source::parse("claude-code"), Source::ClaudeCode);
         assert_eq!(Source::parse("Claude_Code"), Source::ClaudeCode);
         assert_eq!(Source::parse("zed"), Source::Other("zed".into()));
+        assert_eq!(Source::parse("git"), Source::Git);
+    }
+
+    #[test]
+    fn git_fields_only_on_commits_and_snapshots() {
+        let mut commit = Event::new(Utc::now(), Source::Git, EventKind::Commit);
+        commit.meta.git_branch = Some("main".into());
+        commit.meta.commit_hash = Some("9f3c2ab".into());
+        assert_eq!(commit.check_text(), Ok(()));
+
+        let mut snap = Event::new(Utc::now(), Source::Desktop, EventKind::CheckinAnswered);
+        snap.meta.checkin_kind = Some(CheckinKind::Snapshot);
+        snap.meta.git_branch = Some("feature/x".into());
+        assert_eq!(snap.check_text(), Ok(()));
+
+        let mut prompt = Event::new(Utc::now(), Source::ClaudeCode, EventKind::PromptSubmitted);
+        prompt.meta.git_branch = Some("sneaky text".into());
+        assert!(prompt.check_text().is_err());
+
+        commit.meta.commit_hash = Some("not hex!".into());
+        assert!(commit.check_text().is_err());
+        commit.meta.commit_hash = None;
+        commit.meta.git_branch = Some("x".repeat(MAX_BRANCH_CHARS + 1));
+        assert!(commit.check_text().is_err());
+    }
+
+    #[test]
+    fn a_commit_the_agent_made_is_not_a_human_signal() {
+        let mine = Event::new(Utc::now(), Source::Git, EventKind::Commit);
+        let agents = Event::new(Utc::now(), Source::ClaudeCode, EventKind::Commit);
+        assert!(mine.is_human_signal());
+        assert!(!agents.is_human_signal());
+    }
+
+    #[test]
+    fn model_only_on_finished_runs() {
+        let mut fin = Event::new(Utc::now(), Source::ClaudeCode, EventKind::AgentRunFinished);
+        fin.meta.model = Some("claude-opus-5-5".into());
+        fin.meta.output_tokens = Some(120);
+        assert_eq!(fin.check_text(), Ok(()));
+        fin.meta.model = Some("a model with spaces".into());
+        assert!(fin.check_text().is_err());
+        let mut tool = Event::new(Utc::now(), Source::ClaudeCode, EventKind::ToolUsed);
+        tool.meta.model = Some("claude-opus-5-5".into());
+        assert!(tool.check_text().is_err());
     }
 
     #[test]

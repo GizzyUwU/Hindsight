@@ -42,7 +42,7 @@ pub fn run_active(events: &[Event], now: DateTime<Utc>, window: Duration) -> boo
 pub fn last_human_signal(events: &[Event]) -> Option<DateTime<Utc>> {
     events
         .iter()
-        .filter(|e| e.kind.is_human_signal())
+        .filter(|e| e.is_human_signal())
         .map(|e| e.ts)
         .max()
 }

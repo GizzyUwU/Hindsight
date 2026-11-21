@@ -16,14 +16,13 @@ pub struct Config {
     /// Local API port (always bound to 127.0.0.1).
     pub port: u16,
     pub server_url: String,
-    /// Attention window length in seconds.
-    pub attention_seconds: i64,
 }
 
 impl Config {
     /// Load from environment variables:
-    /// `HINDSIGHT_DATA_DIR`, `HINDSIGHT_PORT`, `HINDSIGHT_SERVER_URL`,
-    /// `HINDSIGHT_ATTENTION_SECONDS`.
+    /// `HINDSIGHT_DATA_DIR`, `HINDSIGHT_PORT`, `HINDSIGHT_SERVER_URL`.
+    ///
+    /// There is no attention-window setting: the server decides how time is credited.
     pub fn load() -> Result<Self> {
         let data_dir = match std::env::var_os("HINDSIGHT_DATA_DIR") {
             Some(p) => PathBuf::from(p),
@@ -36,8 +35,6 @@ impl Config {
             .with_context(|| format!("creating data dir {}", data_dir.display()))?;
 
         let port = env_parse("HINDSIGHT_PORT").unwrap_or(DEFAULT_PORT);
-        let attention_seconds = env_parse::<i64>("HINDSIGHT_ATTENTION_SECONDS")
-            .unwrap_or(hindsight_core::attention::DEFAULT_WINDOW_SECS);
         let server_url = std::env::var("HINDSIGHT_SERVER_URL")
             .unwrap_or_else(|_| DEFAULT_SERVER_URL.to_string())
             .trim_end_matches('/')
@@ -47,7 +44,6 @@ impl Config {
             data_dir,
             port,
             server_url,
-            attention_seconds,
         })
     }
 
@@ -59,10 +55,6 @@ impl Config {
     }
     pub fn device_path(&self) -> PathBuf {
         self.data_dir.join("device.json")
-    }
-
-    pub fn attention(&self) -> hindsight_core::attention::AttentionConfig {
-        hindsight_core::attention::AttentionConfig::with_seconds(self.attention_seconds)
     }
 }
 
@@ -143,7 +135,6 @@ mod tests {
             data_dir: dir,
             port: DEFAULT_PORT,
             server_url: DEFAULT_SERVER_URL.into(),
-            attention_seconds: 90,
         }
     }
 

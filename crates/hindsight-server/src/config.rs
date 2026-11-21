@@ -3,6 +3,12 @@
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
+use hindsight_core::api::CreditRules;
+use hindsight_core::attention::{AttentionConfig, DEFAULT_WINDOW_SECS};
+
+/// Allowed range for `ATTENTION_WINDOW_SECONDS`. The upper bound keeps how far one event can
+/// change credit within what [`crate::credit`] recomputes.
+pub const WINDOW_RANGE_SECS: std::ops::RangeInclusive<i64> = 30..=900;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -18,6 +24,8 @@ pub struct Config {
     /// Object storage for evidence (not wired up yet).
     pub object_store_bucket: Option<String>,
     pub object_store_endpoint: Option<String>,
+    /// Attention window used to credit everyone's time, in seconds.
+    pub attention_window_s: i64,
 }
 
 fn opt(key: &str) -> Option<String> {
@@ -51,6 +59,23 @@ impl Config {
             }
         };
 
+        let attention_window_s = match opt("ATTENTION_WINDOW_SECONDS") {
+            None => DEFAULT_WINDOW_SECS,
+            Some(v) => {
+                let secs: i64 = v
+                    .parse()
+                    .context("ATTENTION_WINDOW_SECONDS must be a whole number of seconds")?;
+                if !WINDOW_RANGE_SECS.contains(&secs) {
+                    anyhow::bail!(
+                        "ATTENTION_WINDOW_SECONDS must be between {} and {}",
+                        WINDOW_RANGE_SECS.start(),
+                        WINDOW_RANGE_SECS.end()
+                    );
+                }
+                secs
+            }
+        };
+
         Ok(Config {
             database_url,
             bind_addr,
@@ -64,7 +89,17 @@ impl Config {
             session_secret,
             object_store_bucket: opt("OBJECT_STORE_BUCKET"),
             object_store_endpoint: opt("OBJECT_STORE_ENDPOINT"),
+            attention_window_s,
         })
+    }
+
+    /// The rules everyone's time is credited with.
+    pub fn attention(&self) -> AttentionConfig {
+        AttentionConfig::with_seconds(self.attention_window_s)
+    }
+
+    pub fn rules(&self) -> CreditRules {
+        self.attention().into()
     }
 
     pub fn hca_configured(&self) -> bool {
@@ -91,6 +126,7 @@ impl Config {
             session_secret: "test-secret-test-secret-test-secret-123".into(),
             object_store_bucket: None,
             object_store_endpoint: None,
+            attention_window_s: DEFAULT_WINDOW_SECS,
         }
     }
 }

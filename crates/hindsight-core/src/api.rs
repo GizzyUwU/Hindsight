@@ -1,18 +1,127 @@
 //! Wire types shared by the daemon, the server and the desktop app.
 //!
-//! Raw events never appear here: only per-minute totals and the latest chain head.
+//! Devices upload their hash-chained event batches and the server computes all credited
+//! time itself, so a modified client cannot report hours it didn't earn. Events carry no
+//! content: only kinds, timestamps, lengths and keyed hashes (see [`crate::event`]).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::attention::AttentionConfig;
 pub use crate::attention::MinuteBucket;
+use crate::chain::{self, Batch, ChainError};
+use crate::event::Event;
 
 // ---------------------------------------------------------------------------
-// Sync (daemon -> server)
+// Upload (daemon -> server)
 // ---------------------------------------------------------------------------
 
-/// Latest hash-chain head of a device.
+/// Most batches the server accepts in one upload.
+pub const MAX_UPLOAD_BATCHES: usize = 500;
+/// Most events the server accepts in one upload. A single batch may be this large (a
+/// daemon that sealed a long offline stretch at once); otherwise the daemon sends batches
+/// in chunks of about [`UPLOAD_CHUNK_EVENTS`].
+pub const MAX_UPLOAD_EVENTS: usize = 50_000;
+/// How many events the daemon aims to put in one upload request.
+pub const UPLOAD_CHUNK_EVENTS: usize = 2_000;
+
+/// A sealed batch as it travels over the wire. Hashes are lowercase hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireBatch {
+    pub seq: u64,
+    pub prev_hash: String,
+    pub hash: String,
+    pub events: Vec<Event>,
+}
+
+impl From<&Batch> for WireBatch {
+    fn from(b: &Batch) -> Self {
+        WireBatch {
+            seq: b.seq,
+            prev_hash: chain::to_hex(&b.prev_hash),
+            hash: chain::to_hex(&b.hash),
+            events: b.events.clone(),
+        }
+    }
+}
+
+impl WireBatch {
+    /// Parse the hex hashes. Verifies nothing; see [`chain::verify_link`].
+    pub fn decode(self) -> Result<Batch, ChainError> {
+        Ok(Batch {
+            seq: self.seq,
+            prev_hash: chain::from_hex(&self.prev_hash)?,
+            hash: chain::from_hex(&self.hash)?,
+            events: self.events,
+        })
+    }
+}
+
+/// `POST /api/v1/batches`: the next batches of this device's chain, in order. The first
+/// one must follow the server's head (see [`ServerHead`]). Batches the server already has
+/// are accepted again if they are identical, so retries are safe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadRequest {
+    pub schema_version: u16,
+    pub batches: Vec<WireBatch>,
+}
+
+/// The rules the server credits time with. The daemon uses them for its offline estimate
+/// so it matches what the server computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditRules {
+    /// Attention window in seconds.
+    pub window_s: i64,
+    /// Seconds you have to react for Watching to count.
+    pub confirm_s: i64,
+}
+
+impl CreditRules {
+    pub fn attention(&self) -> AttentionConfig {
+        let mut cfg = AttentionConfig::with_seconds(self.window_s);
+        cfg.confirm_within = Some(chrono::Duration::seconds(self.confirm_s.max(0)));
+        cfg
+    }
+}
+
+impl Default for CreditRules {
+    fn default() -> Self {
+        AttentionConfig::default().into()
+    }
+}
+
+impl From<AttentionConfig> for CreditRules {
+    fn from(cfg: AttentionConfig) -> Self {
+        CreditRules {
+            window_s: cfg.window.num_seconds(),
+            confirm_s: cfg.confirm_within.map_or(0, |d| d.num_seconds()),
+        }
+    }
+}
+
+/// `GET /api/v1/batches/head`: the newest batch the server holds for this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerHead {
+    /// 0 when nothing has been uploaded yet.
+    pub seq: u64,
+    /// Hex hash of batch `seq`; `None` when `seq` is 0.
+    pub hash: Option<String>,
+    pub rules: CreditRules,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadResponse {
+    /// Server clock when the upload was received (stored with every batch).
+    pub received_at: DateTime<Utc>,
+    /// The server's head after this upload.
+    pub head: ServerHead,
+    /// Batches newly stored by this upload (re-sent ones don't count).
+    pub accepted_batches: u32,
+    pub accepted_events: u32,
+}
+
+/// Latest hash-chain head of a device (local status).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChainHead {
     /// Sequence number of the newest sealed batch.
@@ -23,20 +132,6 @@ pub struct ChainHead {
     pub event_count: u64,
     #[serde(default, with = "chrono::serde::ts_milliseconds_option")]
     pub last_event_ts: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncRequest {
-    pub schema_version: u16,
-    pub buckets: Vec<MinuteBucket>,
-    pub chain_head: Option<ChainHead>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncResponse {
-    /// Server clock when the sync was received (used to detect backdated submissions).
-    pub received_at: DateTime<Utc>,
-    pub accepted_buckets: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -117,9 +212,14 @@ pub struct StatsData {
     pub editors: Vec<StatsProject>,
     pub status: String,
     pub is_up_to_date: bool,
-    // Hindsight extras
+    // Hindsight extras. `total_seconds` is Effort: Hands-on + Watching.
+    /// Hands-on.
     pub human_seconds: f64,
+    /// Watching.
     pub ai_assisted_seconds: f64,
+    /// Unattended: agent time nobody was watching. Not part of the total.
+    #[serde(default)]
+    pub unattended_seconds: f64,
     pub checkin_count: u64,
 }
 
@@ -165,8 +265,11 @@ pub struct DaemonStatus {
     #[serde(default)]
     pub slack_id: Option<String>,
     pub snoozed_until: Option<DateTime<Utc>>,
-    /// Attention window length in seconds.
+    /// Attention window length in seconds, as set by the server.
     pub attention_window_s: i64,
+    /// Seconds you have to react for Watching to count, as set by the server.
+    #[serde(default)]
+    pub confirm_window_s: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,14 +310,31 @@ pub struct SnoozeRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecapProject {
     pub project: Option<String>,
-    /// Your own time: prompting, reviewing, editing, answering check-ins, or any input
-    /// at the computer.
+    /// Hands-on: prompting, reviewing, editing, answering check-ins, or any input at the
+    /// computer. (Field name kept for wire compatibility.)
     pub human_seconds: u64,
-    /// An agent was working while you were present. Counts toward effort.
+    /// Watching: an agent was working while you were there, hands off, and you reacted
+    /// within 30s afterwards. Counts toward effort. (Field name kept for wire compatibility.)
     pub ai_assisted_seconds: u64,
-    /// An agent was running with no one there. Not effort.
+    /// Unattended: an agent was running with no one there. Not effort.
     #[serde(default)]
     pub unattended_seconds: u64,
+}
+
+/// `GET /api/v1/checkins`: your own Byte answers, notes and snapshots. Only the devices of
+/// the user who wrote them can read them; they never appear in public stats.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckinEntry {
+    pub ts: DateTime<Utc>,
+    pub kind: Option<crate::event::CheckinKind>,
+    pub project: Option<String>,
+    /// `None` for snapshots, and for check-ins recorded before text was uploaded.
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckinsResponse {
+    pub checkins: Vec<CheckinEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,18 +346,53 @@ pub struct Recap {
     pub unattended_seconds: u64,
     pub checkins: u64,
     pub projects: Vec<RecapProject>,
+    /// True when the server couldn't be reached and the daemon counted locally instead.
+    /// The server's number is the official one.
+    #[serde(default)]
+    pub estimated: bool,
 }
 
 impl Recap {
-    /// Everything that counts: your own time plus agent time while you were present.
+    /// Everything that counts: Hands-on plus Watching.
     pub fn effort_seconds(&self) -> u64 {
         self.human_seconds + self.ai_assisted_seconds
     }
 
-    /// Effort plus agent time with no one there. The two never overlap.
+    /// Effort plus Unattended. The two never overlap.
     pub fn total_seconds(&self) -> u64 {
         self.effort_seconds() + self.unattended_seconds
     }
+}
+
+// ---------------------------------------------------------------------------
+// History (daemon -> server): official per-day time, all devices
+// ---------------------------------------------------------------------------
+
+/// Longest span `GET /api/v1/history` answers in one request.
+pub const MAX_HISTORY_DAYS: i64 = 400;
+
+/// One project's credited time on one local day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryProject {
+    pub project: Option<String>,
+    pub human_seconds: u64,
+    pub ai_assisted_seconds: u64,
+    pub unattended_seconds: u64,
+    pub checkins: u64,
+}
+
+/// A local calendar day (`YYYY-MM-DD` in the time zone the request named).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryDay {
+    pub date: String,
+    pub projects: Vec<HistoryProject>,
+}
+
+/// `GET /api/v1/history?start=<ms>&end=<ms>&tz=<IANA name>`: days with any credited time,
+/// oldest first. Days without time are left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryResponse {
+    pub days: Vec<HistoryDay>,
 }
 
 #[cfg(test)]
@@ -254,25 +409,41 @@ mod tests {
     }
 
     #[test]
-    fn sync_request_roundtrip() {
-        let req = SyncRequest {
+    fn wire_batch_roundtrips_and_still_verifies() {
+        use crate::event::{EventKind, Source};
+        use chrono::TimeZone;
+        let ts = Utc.timestamp_millis_opt(1_800_000_000_123).unwrap();
+        let events = vec![Event::new(ts, Source::ClaudeCode, EventKind::Commit)];
+        let batch = Batch::seal(1, chain::GENESIS, events);
+        let req = UploadRequest {
             schema_version: 1,
-            buckets: vec![MinuteBucket {
-                minute: 60,
-                project: Some("p".into()),
-                human_s: 10,
-                ai_s: 20,
-                checkins: 1,
-            }],
-            chain_head: Some(ChainHead {
-                seq: 3,
-                hash: "ab".repeat(32),
-                event_count: 9,
-                last_event_ts: None,
-            }),
+            batches: vec![WireBatch::from(&batch)],
         };
         let json = serde_json::to_string(&req).unwrap();
-        assert_eq!(serde_json::from_str::<SyncRequest>(&json).unwrap(), req);
+        let back: UploadRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, req);
+        let decoded = back.batches.into_iter().next().unwrap().decode().unwrap();
+        assert_eq!(decoded, batch);
+        assert_eq!(chain::verify_link(0, &chain::GENESIS, &decoded), Ok(()));
+    }
+
+    #[test]
+    fn wire_batch_rejects_bad_hex() {
+        let b = WireBatch {
+            seq: 1,
+            prev_hash: "zz".into(),
+            hash: "00".repeat(32),
+            events: vec![],
+        };
+        assert!(b.decode().is_err());
+    }
+
+    #[test]
+    fn credit_rules_roundtrip_the_attention_config() {
+        let rules = CreditRules::default();
+        assert_eq!(rules.window_s, crate::attention::DEFAULT_WINDOW_SECS);
+        assert_eq!(rules.confirm_s, crate::attention::CONFIRM_SECS);
+        assert_eq!(rules.attention(), AttentionConfig::default());
     }
 
     #[test]

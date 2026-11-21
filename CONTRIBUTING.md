@@ -8,10 +8,15 @@ agree your work is released under the same license.
 **Never store prompt text, code, file paths, file contents, command lines or tool output.**
 Only lengths, typed-vs-pasted ratios, line counts and keyed hashes may be recorded.
 
+The single exception is text the user deliberately writes to Byte (answers and notes), in
+`EventMeta::checkin_text`. It's allowed only on check-in events (`Event::check_text`, enforced
+by both daemon and server) and is readable only by its author. Don't widen it.
+
 - Put sensitive strings through `hindsight_core::privacy::Hasher`; don't add free-text fields
   to `EventMeta` (it rejects unknown fields on purpose).
-- Raw events stay on the user's machine. Only per-minute totals and the chain head may be sent
-  to the server.
+- Events (which hold no content, by the rule above) are uploaded to the server in hash-chained
+  batches, and the server computes all credited time. Never add a way for a client to report
+  totals the server would trust.
 - Adapters that read agent payloads must have a test proving the secret strings never appear
   in the serialized events (see `crates/hindsight-daemon/src/hook.rs`).
 

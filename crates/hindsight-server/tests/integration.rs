@@ -9,6 +9,10 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
+use hindsight_core::api::WireBatch;
+use hindsight_core::chain::{Batch, GENESIS};
+use hindsight_core::event::CheckinKind;
+use hindsight_core::{Event, EventKind, Source};
 use hindsight_server::config::Config;
 use hindsight_server::state::AppState;
 use http_body_util::BodyExt;
@@ -97,7 +101,7 @@ fn minute_ago(mins: i64) -> i64 {
 }
 
 #[tokio::test]
-async fn migrations_device_flow_sync_and_stats() {
+async fn migrations_device_flow_uploads_and_stats() {
     let Ok(base_url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL not set; skipping Postgres integration test");
         return;
@@ -114,12 +118,13 @@ async fn migrations_device_flow_sync_and_stats() {
     let (tables,): (i64,) = sqlx::query_as(
         "SELECT count(*) FROM information_schema.tables
          WHERE table_schema = 'public' AND table_name IN
-         ('users','devices','projects','minute_buckets','chain_heads','submissions','evidence')",
+         ('users','devices','projects','minute_buckets','chain_heads','submissions','evidence',
+          'chain_batches','events','credited_minutes')",
     )
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 7);
+    assert_eq!(tables, 10);
     let (parts,): (i64,) = sqlx::query_as(
         "SELECT count(*) FROM pg_inherits WHERE inhparent = 'minute_buckets'::regclass",
     )
@@ -230,88 +235,272 @@ async fn migrations_device_flow_sync_and_stats() {
         "a code can only be redeemed once"
     );
 
-    // --- sync ------------------------------------------------------------------------------
-    let (m1, m2) = (minute_ago(10), minute_ago(9));
-    let head =
-        |hash: &str| json!({"seq": 1, "hash": hash, "event_count": 5, "last_event_ts": null});
-    let good_hash = "a".repeat(64);
-    let sync_body = |h1: u32, a1: u32| {
+    // --- uploads ---------------------------------------------------------------------------
+    // One session, 30 minutes ago, on a whole minute so the seconds add up exactly:
+    //   0    prompt, the agent starts
+    //   45   the window closes
+    //   55   the agent finishes
+    //   70   you scroll (25s after the window closed: confirms 0..45 as Watching)
+    //   110  you answer Byte
+    // => Hands-on 70..110 = 40, Watching 0..45 = 45, Unattended 45..55 = 10, 1 check-in.
+    let t0 = chrono::DateTime::from_timestamp(minute_ago(30), 0).unwrap();
+    let at = |secs: i64, kind: EventKind| {
+        Event::new(t0 + Duration::seconds(secs), Source::ClaudeCode, kind)
+            .with_project(Some("hindsight".into()))
+    };
+    let batch1 = Batch::seal(
+        1,
+        GENESIS,
+        vec![
+            at(0, EventKind::PromptSubmitted),
+            at(0, EventKind::AgentRunStarted),
+            at(55, EventKind::AgentRunFinished),
+        ],
+    );
+    // The answer to Byte carries its text: it's uploaded, readable only by you.
+    let mut answer = at(110, EventKind::CheckinAnswered);
+    answer.meta.checkin_kind = Some(CheckinKind::Question);
+    answer.meta.checkin_text = Some("fixing the sync loop".into());
+    let batch2 = Batch::seal(2, batch1.hash, vec![at(70, EventKind::UserActive), answer]);
+    let upload = |batches: &[&Batch]| {
         json!({
             "schema_version": 1,
-            "buckets": [
-                {"minute": m1, "project": "hindsight", "human_s": h1, "ai_s": a1, "checkins": 1},
-                {"minute": m2, "project": null, "human_s": 10, "ai_s": 0, "checkins": 0}
-            ],
-            "chain_head": head(&good_hash)
+            "batches": batches.iter().map(|b| WireBatch::from(*b)).collect::<Vec<_>>(),
         })
     };
 
-    let (st, _) = call(&app, "POST", "/api/v1/sync", None, Some(sync_body(30, 30))).await;
+    let (st, _) = call(&app, "GET", "/api/v1/batches/head", None, None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let (st, _) = call(
         &app,
         "POST",
-        "/api/v1/sync",
+        "/api/v1/batches",
         Some("hsd_wrong"),
-        Some(sync_body(30, 30)),
+        Some(upload(&[&batch1])),
     )
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, head) = call(&app, "GET", "/api/v1/batches/head", Some(&api_key), None).await;
+    assert_eq!(st, StatusCode::OK, "{head}");
+    assert_eq!(head["seq"], 0);
+    assert!(head["hash"].is_null());
+    assert_eq!(head["rules"], json!({"window_s": 45, "confirm_s": 30}));
 
     let (st, resp) = call(
         &app,
         "POST",
-        "/api/v1/sync",
+        "/api/v1/batches",
         Some(&api_key),
-        Some(sync_body(30, 30)),
+        Some(upload(&[&batch1])),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{resp}");
-    assert_eq!(resp["accepted_buckets"], 2);
+    assert_eq!(resp["accepted_batches"], 1);
+    assert_eq!(resp["accepted_events"], 3);
+    assert_eq!(resp["head"]["seq"], 1);
     assert!(resp["received_at"].is_string());
 
-    // Idempotent, and a smaller re-send never lowers credited time.
+    // Retrying the same batch is harmless.
+    let (st, resp) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(&api_key),
+        Some(upload(&[&batch1])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["accepted_batches"], 0);
+
+    // Until you react, the agent's run counts as Unattended.
+    let totals = |db: PgPool| async move {
+        let row: (i64, i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(hands_on_s), 0)::bigint, COALESCE(SUM(watching_s), 0)::bigint,
+                    COALESCE(SUM(unattended_s), 0)::bigint FROM credited_minutes",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        row
+    };
+    assert_eq!(totals(db.pool.clone()).await, (0, 0, 55));
+
+    // A batch that skips one is refused, so the chain has no gaps.
+    let batch3 = Batch::seal(3, batch2.hash, vec![at(120, EventKind::UserActive)]);
+    let (st, resp) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(&api_key),
+        Some(upload(&[&batch3])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{resp}");
+
+    // A batch whose hash doesn't match its events is refused.
+    let mut tampered = batch2.clone();
+    tampered.events[0] = at(71, EventKind::UserActive);
     let (st, _) = call(
         &app,
         "POST",
-        "/api/v1/sync",
+        "/api/v1/batches",
         Some(&api_key),
-        Some(sync_body(5, 5)),
+        Some(upload(&[&tampered])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Content can't be smuggled in: unknown event fields are rejected while parsing.
+    let mut smuggled = upload(&[&batch2]);
+    smuggled["batches"][0]["events"][0]["meta"]["prompt"] = json!("my secret prompt");
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(&api_key),
+        Some(smuggled),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Text is only allowed on Byte answers and notes, never on other events.
+    let mut texty = at(70, EventKind::UserActive);
+    texty.meta.checkin_text = Some("my secret prompt".into());
+    let wrong_place = Batch::seal(2, batch1.hash, vec![texty]);
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(&api_key),
+        Some(upload(&[&wrong_place])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, resp) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(&api_key),
+        Some(upload(&[&batch2])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["head"]["seq"], 2);
+    assert_eq!(totals(db.pool.clone()).await, (40, 45, 10));
+
+    // History can't be rewritten: a different batch 2 is refused once one is stored.
+    let fork = Batch::seal(2, batch1.hash, vec![at(120, EventKind::Commit)]);
+    let (st, resp) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(&api_key),
+        Some(upload(&[&fork])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{resp}");
+
+    let (events, batches): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM chain_batches)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!((events, batches), (5, 2));
+
+    // A second computer of the same user, active during the same stretch: counted once.
+    let second_key = "hsd_second_device_key";
+    sqlx::query("INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, 'desktop', $2)")
+        .bind(user_id)
+        .bind(blake3::hash(second_key.as_bytes()).as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    // It even switches apps halfway, which must not cut off the first computer's stretch.
+    let other = Batch::seal(
+        1,
+        GENESIS,
+        vec![
+            at(80, EventKind::UserActive),
+            at(90, EventKind::FocusLost),
+            at(100, EventKind::UserActive),
+        ],
+    );
+    let (st, resp) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(second_key),
+        Some(upload(&[&other])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["head"]["seq"], 1, "each device has its own chain");
+    assert_eq!(totals(db.pool.clone()).await, (40, 45, 10));
+
+    // --- recap ------------------------------------------------------------------------------
+    let start = (t0 - Duration::minutes(1)).timestamp_millis();
+    let (st, recap) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/recap?start={start}&date=today"),
+        Some(&api_key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{recap}");
+    assert_eq!(recap["date"], "today");
+    assert_eq!(recap["human_seconds"], 40);
+    assert_eq!(recap["ai_assisted_seconds"], 45);
+    assert_eq!(recap["unattended_seconds"], 10);
+    assert_eq!(recap["checkins"], 1);
+    assert_eq!(recap["estimated"], false);
+    let (st, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/recap?start={start}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // --- your own check-ins -------------------------------------------------------------------
+    let (st, list) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/checkins?start={start}"),
+        Some(&api_key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let checkins = list["checkins"].as_array().unwrap();
+    assert_eq!(checkins.len(), 1);
+    assert_eq!(checkins[0]["text"], "fixing the sync loop");
+    assert_eq!(checkins[0]["kind"], "question");
+    assert_eq!(checkins[0]["project"], "hindsight");
+    // Your other computer can read them too; nobody without a key can.
+    let (st, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/checkins?start={start}"),
+        Some(second_key),
+        None,
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM minute_buckets")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, 2);
-    let (heads,): (i64,) = sqlx::query_as("SELECT count(*) FROM chain_heads")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(heads, 1);
-
-    // A head that contradicts a recorded one is rejected.
-    let mut forked = sync_body(30, 30);
-    forked["chain_head"] = head(&"b".repeat(64));
-    let (st, _) = call(&app, "POST", "/api/v1/sync", Some(&api_key), Some(forked)).await;
-    assert_eq!(st, StatusCode::CONFLICT);
-
-    // Invalid data is rejected.
-    let bad = json!({"schema_version": 1, "buckets": [
-        {"minute": m1 + 1, "project": "x", "human_s": 1, "ai_s": 1, "checkins": 0}]});
-    let (st, _) = call(&app, "POST", "/api/v1/sync", Some(&api_key), Some(bad)).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
-    // A bucket from two months ago creates its partition on demand.
-    let old = {
-        let t = (Utc::now() - Duration::days(70)).timestamp();
-        t - t % 60
-    };
-    let old_body = json!({"schema_version": 1, "buckets": [
-        {"minute": old, "project": "hindsight", "human_s": 20, "ai_s": 0, "checkins": 0}]});
-    let (st, resp) = call(&app, "POST", "/api/v1/sync", Some(&api_key), Some(old_body)).await;
-    assert_eq!(st, StatusCode::OK, "{resp}");
+    let (st, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/checkins?start={start}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
 
     // --- stats --------------------------------------------------------------------------------
     // Private profile: indistinguishable from a missing user.
@@ -327,11 +516,16 @@ async fn migrations_device_flow_sync_and_stats() {
         .unwrap();
     let (st, stats) = call(&app, "GET", "/api/v1/users/Orpheus/stats", None, None).await;
     assert_eq!(st, StatusCode::OK, "{stats}");
+    assert!(
+        !stats.to_string().contains("fixing the sync loop"),
+        "Byte answers never appear in public stats"
+    );
     let d = &stats["data"];
     assert_eq!(d["username"], "orpheus");
-    assert_eq!(d["human_seconds"], 40.0); // 30 (kept at max) + 10
-    assert_eq!(d["ai_assisted_seconds"], 30.0);
-    assert_eq!(d["total_seconds"], 70.0);
+    assert_eq!(d["human_seconds"], 40.0);
+    assert_eq!(d["ai_assisted_seconds"], 45.0);
+    assert_eq!(d["unattended_seconds"], 10.0);
+    assert_eq!(d["total_seconds"], 85.0, "Effort: Hands-on + Watching");
     assert_eq!(d["checkin_count"], 1);
     assert_eq!(d["status"], "ok");
     let names: Vec<&str> = d["projects"]
@@ -340,20 +534,14 @@ async fn migrations_device_flow_sync_and_stats() {
         .iter()
         .map(|p| p["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["hindsight", "unknown"]);
+    assert_eq!(names, vec!["hindsight"]);
 
-    // The 70-day-old minute is outside the default 7-day range but inside a custom one.
-    let start = (Utc::now() - Duration::days(80)).format("%Y-%m-%d");
-    let (st, wide) = call(
-        &app,
-        "GET",
-        &format!("/api/v1/users/orpheus/stats?start_date={start}"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(wide["data"]["human_seconds"], 60.0);
+    // The legacy client-reported table is no longer written.
+    let (legacy,): (i64,) = sqlx::query_as("SELECT count(*) FROM minute_buckets")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(legacy, 0);
 
     db.drop().await;
 }

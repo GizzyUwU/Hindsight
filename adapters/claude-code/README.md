@@ -39,7 +39,7 @@ the directory name of your git root.
 
 ## How it counts
 
-A prompt is a *human signal* that opens an attention window (90 seconds by default). Input
+A prompt is a *human signal* that opens an attention window (45 seconds by default). Input
 while your terminal or editor is the focused window keeps it open; switching to another app
 or minimizing closes it at once. Agent time (`AgentRunStarted` .. `AgentRunFinished`,
 extended by tool use) is credited only while a window is open, and with several sessions

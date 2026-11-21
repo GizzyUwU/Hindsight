@@ -114,20 +114,27 @@ impl Batch {
     }
 }
 
+/// Check that `batch` is the valid successor of a chain whose newest batch is
+/// `(prev_seq, prev_hash)`. Use `(0, GENESIS)` for an empty chain.
+pub fn verify_link(prev_seq: u64, prev_hash: &Hash, batch: &Batch) -> Result<(), ChainError> {
+    if batch.seq != prev_seq + 1 {
+        return Err(ChainError::BadSeq { seq: batch.seq });
+    }
+    if batch.prev_hash != *prev_hash {
+        return Err(ChainError::BrokenLink { seq: batch.seq });
+    }
+    if batch_hash(&batch.prev_hash, &batch.events) != batch.hash {
+        return Err(ChainError::BadHash { seq: batch.seq });
+    }
+    Ok(())
+}
+
 /// Verify a full chain starting from genesis.
 pub fn verify_chain(batches: &[Batch]) -> Result<(), ChainError> {
-    let mut prev = GENESIS;
-    for (i, b) in batches.iter().enumerate() {
-        if b.seq != i as u64 + 1 {
-            return Err(ChainError::BadSeq { seq: b.seq });
-        }
-        if b.prev_hash != prev {
-            return Err(ChainError::BrokenLink { seq: b.seq });
-        }
-        if batch_hash(&b.prev_hash, &b.events) != b.hash {
-            return Err(ChainError::BadHash { seq: b.seq });
-        }
-        prev = b.hash;
+    let (mut seq, mut prev) = (0, GENESIS);
+    for b in batches {
+        verify_link(seq, &prev, b)?;
+        (seq, prev) = (b.seq, b.hash);
     }
     Ok(())
 }

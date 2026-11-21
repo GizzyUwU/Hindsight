@@ -1,27 +1,32 @@
 //! Hindsight central API.
 
 pub mod auth;
+pub mod batches;
+pub mod checkins;
 pub mod config;
+pub mod credit;
 pub mod device;
 pub mod error;
 pub mod health;
+pub mod history;
 pub mod state;
 pub mod stats;
-pub mod sync;
 pub mod ws;
 
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
 use tower_http::trace::TraceLayer;
 
 use crate::state::AppState;
 
-/// Run embedded migrations and make sure the current/next month partitions exist.
+/// Largest accepted upload body. A batch of [`hindsight_core::api::MAX_UPLOAD_EVENTS`]
+/// events is about 15 MB of JSON.
+const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
+
+/// Run embedded migrations.
 pub async fn prepare_database(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(pool).await?;
-    sync::ensure_partitions_for_months(pool, &[chrono::Utc::now().date_naive()]).await?;
-    let next = chrono::Utc::now().date_naive() + chrono::Months::new(1);
-    sync::ensure_partitions_for_months(pool, &[next]).await?;
     Ok(())
 }
 
@@ -35,7 +40,14 @@ pub fn router(state: AppState) -> Router {
         .route("/device/token", post(device::token))
         .route("/device", get(device::page))
         .route("/device/approve", post(device::approve))
-        .route("/api/v1/sync", post(sync::sync))
+        .route("/api/v1/batches/head", get(batches::head))
+        .route(
+            "/api/v1/batches",
+            post(batches::upload).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route("/api/v1/recap", get(credit::get_recap))
+        .route("/api/v1/checkins", get(checkins::list))
+        .route("/api/v1/history", get(history::get_history))
         .route("/api/v1/users/{username}/stats", get(stats::stats))
         .route("/ws", get(ws::ws))
         .layer(TraceLayer::new_for_http())

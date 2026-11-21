@@ -25,7 +25,8 @@ use uuid::Uuid;
 
 use crate::config::{Config, Device};
 use crate::db::Db;
-use crate::{byte, recap, wakatime};
+use crate::history::{self, HistoryPayload, Settings};
+use crate::{byte, git, recap, sync, wakatime};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -33,6 +34,8 @@ pub struct AppState {
     pub token: Arc<str>,
     pub cfg: Arc<Config>,
     pub started: Instant,
+    pub today: Arc<recap::Today>,
+    pub history: Arc<history::History>,
 }
 
 /// Errors surfaced to API clients. Internal details are logged, not returned.
@@ -68,6 +71,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/snapshot", post(post_snapshot))
         .route("/v1/snooze", post(post_snooze))
         .route("/v1/recap/today", get(get_recap))
+        .route("/v1/history", get(get_history))
+        .route("/v1/connections", get(get_connections))
+        .route("/v1/settings", get(get_settings).post(post_settings))
         .route("/v1/byte/next", get(byte_next))
         .merge(wakatime::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth))
@@ -138,6 +144,7 @@ async fn status(State(s): State<AppState>) -> ApiResult<DaemonStatus> {
 
 pub fn build_status(db: &Db, cfg: &Config, uptime_s: u64) -> anyhow::Result<DaemonStatus> {
     let device = Device::load(cfg);
+    let rules = sync::stored_rules(db);
     Ok(DaemonStatus {
         version: env!("CARGO_PKG_VERSION").to_string(),
         uptime_s,
@@ -149,7 +156,8 @@ pub fn build_status(db: &Db, cfg: &Config, uptime_s: u64) -> anyhow::Result<Daem
         slack_id: device.as_ref().and_then(|d| d.slack_id.clone()),
         username: device.map(|d| d.username),
         snoozed_until: db.kv_get_ms("snoozed_until")?.filter(|s| *s > Utc::now()),
-        attention_window_s: cfg.attention_seconds,
+        attention_window_s: rules.window_s,
+        confirm_window_s: rules.confirm_s,
     })
 }
 
@@ -164,6 +172,11 @@ async fn post_events(
             "too many events in one request (max 1000)",
         ));
     }
+    // Check everything first so a bad event doesn't leave half the request stored. An
+    // event the server would refuse must never enter the chain.
+    for e in &events {
+        e.check_text().map_err(ApiError::bad_request)?;
+    }
     for e in &events {
         s.db.insert_event(e)?;
     }
@@ -173,17 +186,24 @@ async fn post_events(
 /// How far back a check-in looks for the project you were last working in.
 pub const PROJECT_LOOKBACK_MIN: i64 = 30;
 
-fn checkin_event(db: &Db, kind: CheckinKind, text: &str) -> anyhow::Result<Event> {
+/// A check-in event. Answers and notes carry their text (uploaded, readable only by you);
+/// a snapshot carries none.
+fn checkin_event(db: &Db, kind: CheckinKind, text: &str) -> Result<Event, ApiError> {
     let hasher = db.hasher()?;
     let mut meta: EventMeta = hasher.prompt_meta(text, None);
     meta.checkin_kind = Some(kind);
+    if matches!(kind, CheckinKind::Question | CheckinKind::Note) && !text.trim().is_empty() {
+        meta.checkin_text = Some(text.to_string());
+    }
     let now = Utc::now();
     // The desktop app has no notion of a project, so attribute the check-in to the most
     // recent one. Otherwise time earned by answering Byte would show as "Unknown project".
     let project = db.recent_project(now - Duration::minutes(PROJECT_LOOKBACK_MIN))?;
-    Ok(Event::new(now, Source::Desktop, EventKind::CheckinAnswered)
+    let event = Event::new(now, Source::Desktop, EventKind::CheckinAnswered)
         .with_project(project)
-        .with_meta(meta))
+        .with_meta(meta);
+    event.check_text().map_err(ApiError::bad_request)?;
+    Ok(event)
 }
 
 /// Answer (or skip) one of Byte's questions. A skip earns no time: it is recorded only
@@ -212,9 +232,32 @@ async fn post_note(
     Ok(Json(serde_json::json!({ "recorded": true })))
 }
 
-/// A manual marker that says "I am here and working". No screen capture, ever.
+/// A manual marker that says "I am here and working". No screen capture, ever. When the
+/// project's repo is known it also notes the branch, commit and how many files are changed.
 async fn post_snapshot(State(s): State<AppState>) -> ApiResult<serde_json::Value> {
-    s.db.insert_event(&checkin_event(&s.db, CheckinKind::Snapshot, "")?)?;
+    let mut event = checkin_event(&s.db, CheckinKind::Snapshot, "")?;
+    let root = match &event.project {
+        Some(p) => s.db.repo_root(p)?,
+        None => None,
+    };
+    if let Some(root) = root.map(std::path::PathBuf::from).filter(|r| r.is_dir()) {
+        let (branch, commit, dirty) = tokio::task::spawn_blocking(move || {
+            let (b, c) = git::head(&root);
+            (b, c, git::dirty_files(&root))
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+        event.meta.git_branch = branch.map(|b| {
+            b.chars()
+                .take(hindsight_core::event::MAX_BRANCH_CHARS)
+                .collect()
+        });
+        event.meta.commit_hash = commit;
+        event.meta.files_changed = dirty;
+        event.check_text().map_err(ApiError::bad_request)?;
+    }
+    s.db.insert_event(&event)?;
+    s.history.invalidate();
     Ok(Json(serde_json::json!({ "recorded": true })))
 }
 
@@ -229,7 +272,148 @@ async fn post_snooze(
 }
 
 async fn get_recap(State(s): State<AppState>) -> ApiResult<Recap> {
-    Ok(Json(recap::today(&s.db, &s.cfg.attention(), Utc::now())?))
+    Ok(Json(s.today.get(&s.db, &s.cfg).await?))
+}
+
+async fn get_history(State(s): State<AppState>) -> Result<Json<Arc<HistoryPayload>>, ApiError> {
+    Ok(Json(s.history.get(&s.db, &s.cfg).await?))
+}
+
+async fn get_settings(State(s): State<AppState>) -> ApiResult<Settings> {
+    Ok(Json(Settings::load(&s.db)?))
+}
+
+async fn post_settings(
+    State(s): State<AppState>,
+    Json(req): Json<Settings>,
+) -> ApiResult<Settings> {
+    if req
+        .plan_monthly_usd
+        .is_some_and(|v| !v.is_finite() || !(0.0..=10_000.0).contains(&v))
+    {
+        return Err(ApiError::bad_request(
+            "plan price must be between 0 and 10000",
+        ));
+    }
+    req.save(&s.db)?;
+    s.history.invalidate();
+    Ok(Json(Settings::load(&s.db)?))
+}
+
+/// One thing that feeds Hindsight, and whether it is working.
+#[derive(Debug, serde::Serialize)]
+pub struct Connection {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub detail: String,
+    pub connected: bool,
+    pub last_seen: Option<chrono::DateTime<Utc>>,
+}
+
+/// Whether Claude Code's settings run our hooks.
+fn claude_hooks_installed() -> bool {
+    let Some(home) = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()) else {
+        return false;
+    };
+    ["settings.json", "settings.local.json"].iter().any(|f| {
+        std::fs::read_to_string(home.join(".claude").join(f))
+            .is_ok_and(|s| s.contains("hindsight-daemon emit"))
+    })
+}
+
+async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>> {
+    let recent =
+        |t: Option<chrono::DateTime<Utc>>| t.is_some_and(|t| Utc::now() - t < Duration::days(7));
+    let cc_seen =
+        s.db.last_event_ts(&["prompt_submitted", "tool_used"], Some("claude_code"))?;
+    let hooks = claude_hooks_installed();
+    let editor_seen =
+        s.db.last_event_ts(&["editor_activity", "diff_reviewed"], Some("editor"))?;
+    let browser_seen = s.db.last_event_ts(&["browser_research"], None)?;
+    let commit_seen = s.db.last_event_ts(&["commit"], None)?;
+
+    let repos = s.db.repos()?;
+    let states = tokio::task::spawn_blocking(move || {
+        repos
+            .iter()
+            .map(|(_, root)| git::hook_state(std::path::Path::new(root)))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!(e))?;
+    let installed = states
+        .iter()
+        .filter(|st| **st == git::HookState::Installed)
+        .count();
+    let foreign = states
+        .iter()
+        .filter(|st| **st == git::HookState::Foreign)
+        .count();
+    let settings = Settings::load(&s.db)?;
+    let claude_cli = history::claude_available().await;
+
+    Ok(Json(vec![
+        Connection {
+            id: "claude_code",
+            name: "Claude Code",
+            detail: match (hooks, recent(cc_seen)) {
+                (_, true) => "Hooks installed, prompts arriving".into(),
+                (true, false) => "Hooks installed, nothing this week".into(),
+                (false, _) => "Hooks not found in ~/.claude/settings.json".into(),
+            },
+            connected: hooks || recent(cc_seen),
+            last_seen: cc_seen,
+        },
+        Connection {
+            id: "editor",
+            name: "Editor plugin",
+            detail: if recent(editor_seen) {
+                "WakaTime-compatible heartbeats arriving".into()
+            } else {
+                "Point a WakaTime plugin at the daemon".into()
+            },
+            connected: recent(editor_seen),
+            last_seen: editor_seen,
+        },
+        Connection {
+            id: "git",
+            name: "Git commits",
+            detail: if states.is_empty() {
+                "Installed in each repo the agent works in".into()
+            } else if foreign > 0 {
+                format!(
+                    "Hook in {installed} of {} repos ({foreign} have their own hook)",
+                    states.len()
+                )
+            } else {
+                format!("Hook in {installed} of {} repos", states.len())
+            },
+            connected: installed > 0,
+            last_seen: commit_seen,
+        },
+        Connection {
+            id: "summaries",
+            name: "Day summaries",
+            detail: match (settings.summaries, claude_cli) {
+                (false, _) => "Turned off".into(),
+                (true, true) => "Written by your Claude Code each morning".into(),
+                (true, false) => "Needs the claude CLI on PATH".into(),
+            },
+            connected: settings.summaries && claude_cli,
+            last_seen: None,
+        },
+        Connection {
+            id: "browser",
+            name: "Browser research",
+            detail: if recent(browser_seen) {
+                "Research on allowlisted dev sites".into()
+            } else {
+                "No browser extension yet".into()
+            },
+            connected: recent(browser_seen),
+            last_seen: browser_seen,
+        },
+    ]))
 }
 
 async fn byte_next(State(s): State<AppState>) -> ApiResult<ByteNextResponse> {
@@ -284,7 +468,6 @@ mod tests {
             data_dir: std::env::temp_dir(),
             port: 0,
             server_url: "http://localhost".into(),
-            attention_seconds: 90,
         };
         let db = Db::open_in_memory().unwrap();
         let router = router(AppState {
@@ -292,6 +475,8 @@ mod tests {
             token: Arc::from(TOKEN),
             cfg: Arc::new(cfg),
             started: Instant::now(),
+            today: Arc::new(recap::Today::new().unwrap()),
+            history: Arc::new(history::History::new().unwrap()),
         });
         (router, db)
     }
@@ -450,9 +635,10 @@ mod project_attribution_tests {
                 data_dir: std::env::temp_dir(),
                 port: 0,
                 server_url: "http://localhost".into(),
-                attention_seconds: 90,
             }),
             started: Instant::now(),
+            today: Arc::new(recap::Today::new().unwrap()),
+            history: Arc::new(history::History::new().unwrap()),
         }
     }
 
@@ -474,6 +660,46 @@ mod project_attribution_tests {
             .filter(|e| e.kind == EventKind::CheckinAnswered)
             .map(|e| e.project)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn byte_answers_and_notes_keep_their_text_and_snapshots_have_none() {
+        let s = state();
+        let answer = r#"{"question_id":null,"skipped":false,"answer":"fixing sync"}"#;
+        assert_eq!(post(&s, "/v1/checkins", answer).await, StatusCode::OK);
+        assert_eq!(
+            post(&s, "/v1/notes", r#"{"text":"tired"}"#).await,
+            StatusCode::OK
+        );
+        assert_eq!(post(&s, "/v1/snapshot", "{}").await, StatusCode::OK);
+
+        let texts: Vec<Option<String>> =
+            s.db.events_since(Utc::now() - Duration::hours(1))
+                .unwrap()
+                .into_iter()
+                .map(|e| e.meta.checkin_text)
+                .collect();
+        assert_eq!(
+            texts,
+            vec![Some("fixing sync".into()), Some("tired".into()), None]
+        );
+    }
+
+    #[tokio::test]
+    async fn overlong_notes_are_refused() {
+        let s = state();
+        let body = serde_json::json!({ "text": "x".repeat(4_001) }).to_string();
+        assert_eq!(post(&s, "/v1/notes", &body).await, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn external_events_cannot_carry_text() {
+        let s = state();
+        let mut e = Event::new(Utc::now(), Source::ClaudeCode, EventKind::PromptSubmitted);
+        e.meta.checkin_text = Some("my secret prompt".into());
+        let body = serde_json::to_string(&vec![e]).unwrap();
+        assert_eq!(post(&s, "/v1/events", &body).await, StatusCode::BAD_REQUEST);
+        assert_eq!(s.db.event_count().unwrap(), 0);
     }
 
     #[tokio::test]

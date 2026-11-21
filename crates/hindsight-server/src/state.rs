@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::config::Config;
 
-/// Broadcast to WebSocket subscribers whenever a device syncs.
+/// Broadcast to WebSocket subscribers whenever a device uploads new events.
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncNotice {
     #[serde(skip)]
@@ -18,7 +18,8 @@ pub struct SyncNotice {
     #[serde(rename = "type")]
     pub kind: &'static str,
     pub username: String,
-    pub buckets: u32,
+    /// Events newly stored by the upload.
+    pub events: u32,
     pub received_at: DateTime<Utc>,
 }
 
