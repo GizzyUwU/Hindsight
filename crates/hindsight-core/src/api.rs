@@ -197,8 +197,14 @@ pub struct SnoozeRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecapProject {
     pub project: Option<String>,
+    /// Your own time: prompting, reviewing, editing, answering check-ins, or any input
+    /// at the computer.
     pub human_seconds: u64,
+    /// An agent was working while you were present. Counts toward effort.
     pub ai_assisted_seconds: u64,
+    /// An agent was running with no one there. Not effort.
+    #[serde(default)]
+    pub unattended_seconds: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,8 +212,22 @@ pub struct Recap {
     pub date: String,
     pub human_seconds: u64,
     pub ai_assisted_seconds: u64,
+    #[serde(default)]
+    pub unattended_seconds: u64,
     pub checkins: u64,
     pub projects: Vec<RecapProject>,
+}
+
+impl Recap {
+    /// Everything that counts: your own time plus agent time while you were present.
+    pub fn effort_seconds(&self) -> u64 {
+        self.human_seconds + self.ai_assisted_seconds
+    }
+
+    /// Effort plus agent time with no one there. The two never overlap.
+    pub fn total_seconds(&self) -> u64 {
+        self.effort_seconds() + self.unattended_seconds
+    }
 }
 
 #[cfg(test)]

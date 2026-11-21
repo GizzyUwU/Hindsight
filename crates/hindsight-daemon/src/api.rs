@@ -168,7 +168,7 @@ async fn post_events(
 }
 
 /// How far back a check-in looks for the project you were last working in.
-const PROJECT_LOOKBACK_MIN: i64 = 30;
+pub const PROJECT_LOOKBACK_MIN: i64 = 30;
 
 fn checkin_event(db: &Db, kind: CheckinKind, text: &str) -> anyhow::Result<Event> {
     let hasher = db.hasher()?;

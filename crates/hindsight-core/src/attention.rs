@@ -216,10 +216,112 @@ pub fn credit(
     let human_set = merge(human_segs.iter().map(|(s, _)| *s).collect());
 
     // --- agent runs -----------------------------------------------------------------
+    let runs = collect_runs(&sorted, n, now_ms);
+
+    // --- AI-assisted = (A ∩ W) − H, without double counting between runs -----------
+    let mut covered = human_set;
+    let mut ai_segs: Segs = Vec::new();
+    for ((s, e), project) in runs {
+        let inside = intersect(&[(s, e)], &window);
+        let fresh = subtract(&inside, &covered);
+        if fresh.is_empty() {
+            continue;
+        }
+        covered = merge(covered.into_iter().chain(fresh.iter().copied()).collect());
+        ai_segs.extend(fresh.into_iter().map(|sp| (sp, project.clone())));
+    }
+
+    // --- assemble, sort, merge touching neighbours ------------------------------------
+    let mut all: Vec<CreditedInterval> = human_segs
+        .into_iter()
+        .map(|(sp, p)| (sp, p, CreditKind::Human))
+        .chain(
+            ai_segs
+                .into_iter()
+                .map(|(sp, p)| (sp, p, CreditKind::AiAssisted)),
+        )
+        .filter(|((s, e), _, _)| e > s)
+        .map(|((s, e), project, kind)| CreditedInterval {
+            start: from_ms(s),
+            end: from_ms(e),
+            project,
+            kind,
+        })
+        .collect();
+    all.sort_by_key(|i| (i.start, i.end));
+
+    let mut out: Vec<CreditedInterval> = Vec::with_capacity(all.len());
+    for iv in all {
+        let touching = out
+            .iter_mut()
+            .rev()
+            .take(4)
+            .find(|l| l.kind == iv.kind && l.project == iv.project && l.end == iv.start);
+        match touching {
+            Some(last) => last.end = iv.end,
+            None => out.push(iv),
+        }
+    }
+    out
+}
+
+/// A span during which an agent was running while the human was *not* paying attention.
+/// It is never credited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnattendedRun {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub project: Option<String>,
+}
+
+/// Agent time outside every attention window: `A − W`.
+///
+/// Together with [`credit`] this splits all agent run time into counted (inside `W`) and
+/// not counted (outside `W`), so people can see how much of the agent's work happened
+/// while they were away. Spans from parallel sessions may overlap; callers that sum them
+/// should take the union.
+pub fn unattended_runs(
+    events: &[Event],
+    cfg: &AttentionConfig,
+    now: DateTime<Utc>,
+) -> Vec<UnattendedRun> {
+    let n = cfg.window.num_milliseconds().max(1);
+    let mut sorted: Vec<&Event> = events.iter().collect();
+    sorted.sort_by_key(|e| (e.ts.timestamp_millis(), rank(e.kind)));
+
+    let window: Vec<Span> = merge(
+        sorted
+            .iter()
+            .filter(|e| e.kind.is_human_signal())
+            .map(|e| {
+                let t = e.ts.timestamp_millis();
+                (t, t + n)
+            })
+            .collect(),
+    );
+
+    collect_runs(&sorted, n, now.timestamp_millis())
+        .into_iter()
+        .flat_map(|(span, project)| {
+            subtract(&[span], &window)
+                .into_iter()
+                .map(move |sp| (sp, project.clone()))
+        })
+        .filter(|((s, e), _)| e > s)
+        .map(|((s, e), project)| UnattendedRun {
+            start: from_ms(s),
+            end: from_ms(e),
+            project,
+        })
+        .collect()
+}
+
+/// Build agent runs from time-sorted events. `n` is the window in ms.
+fn collect_runs(sorted: &[&Event], n: i64, now_ms: i64) -> Segs {
     let mut open: HashMap<Option<String>, Run> = HashMap::new();
     let mut runs: Segs = Vec::new();
 
-    for e in &sorted {
+    for e in sorted {
         let t = e.ts.timestamp_millis();
         let key = e.meta.session_hash.clone();
         match e.kind {
@@ -268,52 +370,7 @@ pub fn credit(
         close_run(run, end, &mut runs);
     }
     runs.sort_by_key(|((s, e), _)| (*s, *e));
-
-    // --- AI-assisted = (A ∩ W) − H, without double counting between runs -----------
-    let mut covered = human_set;
-    let mut ai_segs: Segs = Vec::new();
-    for ((s, e), project) in runs {
-        let inside = intersect(&[(s, e)], &window);
-        let fresh = subtract(&inside, &covered);
-        if fresh.is_empty() {
-            continue;
-        }
-        covered = merge(covered.into_iter().chain(fresh.iter().copied()).collect());
-        ai_segs.extend(fresh.into_iter().map(|sp| (sp, project.clone())));
-    }
-
-    // --- assemble, sort, merge touching neighbours ------------------------------------
-    let mut all: Vec<CreditedInterval> = human_segs
-        .into_iter()
-        .map(|(sp, p)| (sp, p, CreditKind::Human))
-        .chain(
-            ai_segs
-                .into_iter()
-                .map(|(sp, p)| (sp, p, CreditKind::AiAssisted)),
-        )
-        .filter(|((s, e), _, _)| e > s)
-        .map(|((s, e), project, kind)| CreditedInterval {
-            start: from_ms(s),
-            end: from_ms(e),
-            project,
-            kind,
-        })
-        .collect();
-    all.sort_by_key(|i| (i.start, i.end));
-
-    let mut out: Vec<CreditedInterval> = Vec::with_capacity(all.len());
-    for iv in all {
-        let touching = out
-            .iter_mut()
-            .rev()
-            .take(4)
-            .find(|l| l.kind == iv.kind && l.project == iv.project && l.end == iv.start);
-        match touching {
-            Some(last) => last.end = iv.end,
-            None => out.push(iv),
-        }
-    }
-    out
+    runs
 }
 
 /// Split credited intervals into per-minute buckets (plus check-in counts from `events`).
@@ -377,6 +434,61 @@ mod tests {
     use EventKind::*;
 
     const FAR: i64 = 1_000_000;
+
+    fn unattended(events: &[Event]) -> Vec<(i64, i64)> {
+        unattended_runs(events, &AttentionConfig::default(), ts(FAR))
+            .into_iter()
+            .map(|r| (r.start.timestamp(), r.end.timestamp()))
+            .collect()
+    }
+
+    #[test]
+    fn unattended_is_the_run_outside_the_window() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 1000),
+        ];
+        assert_eq!(unattended(&events), [(300, 1000)]);
+    }
+
+    #[test]
+    fn unattended_is_empty_while_you_keep_reopening_the_window() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(DiffReviewed, 250),
+            ev(DiffReviewed, 500),
+            ev(AgentRunFinished, 700),
+        ];
+        // Windows chain 0-300, 250-550, 500-800, which covers the whole run.
+        assert!(unattended(&events).is_empty());
+    }
+
+    #[test]
+    fn unattended_plus_credited_covers_the_whole_run() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(EditorActivity, 120),
+            ev(AgentRunFinished, 1000),
+        ];
+        let cfg = AttentionConfig::default();
+        let credited: i64 = credit(&events, &cfg, ts(FAR))
+            .iter()
+            .filter(|i| i.kind == Ai)
+            .map(CreditedInterval::seconds)
+            .sum();
+        let away: i64 = unattended(&events).iter().map(|(s, e)| e - s).sum();
+        // Human time overlaps the run (0..120), so the run (1000s) splits as
+        // human 120 + assisted + away.
+        let human: i64 = credit(&events, &cfg, ts(FAR))
+            .iter()
+            .filter(|i| i.kind == H)
+            .map(CreditedInterval::seconds)
+            .sum();
+        assert_eq!(human + credited + away, 1000);
+    }
 
     fn ts(secs: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(secs, 0).unwrap()

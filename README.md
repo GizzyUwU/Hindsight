@@ -12,11 +12,13 @@ Licensed under the [GNU AGPLv3](LICENSE).
 ## How time is counted
 
 Every *human signal* (a prompt, editor activity, a diff review, answering Byte, browser
-research, a commit) opens or extends an **attention window** of N minutes (default 5; it will
+research, a commit, or any keyboard/mouse input at the computer) opens or extends an **attention window** of N minutes (default 5; it will
 adapt between 5 and 10 per user later).
 
 - **Human time**: the time between consecutive human signals, as long as the gap is within the window.
 - **AI-assisted time**: agent run time that falls *inside* an open window.
+- **Effort** is human time plus AI-assisted time. **Agent running with no attention** is the rest
+  of the agent's run time, and **total time** is the two added together.
 - Agent time outside any window earns nothing. A run that never reports "finished" (for
   example you interrupted Claude Code) is closed at your next prompt or shortly after the
   agent's last activity.
@@ -32,6 +34,10 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 - **Raw events never leave your computer.** The daemon syncs only per-minute totals and the
   latest hash-chain head to the server.
 - **No screen capture.** "Add snapshot" is a manual marker, nothing more.
+- **Presence is a timer, not a keylogger.** Every 30 seconds the daemon asks the OS how long
+  it has been since the last keyboard or mouse input (Windows and macOS). That duration is the
+  only thing read: not which keys, which app or which window. It is what lets reading the
+  agent's output count as effort. Set `HINDSIGHT_PRESENCE=off` to turn it off.
 - Events are sealed into a blake3 hash chain (`blake3(prev_hash || canonical_json(events))`),
   so the server can tell whether history was rewritten after the fact.
 

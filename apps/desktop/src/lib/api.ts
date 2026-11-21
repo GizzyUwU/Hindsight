@@ -19,12 +19,14 @@ export interface RecapProject {
   project: string | null;
   human_seconds: number;
   ai_assisted_seconds: number;
+  unattended_seconds: number;
 }
 
 export interface Recap {
   date: string;
   human_seconds: number;
   ai_assisted_seconds: number;
+  unattended_seconds: number;
   checkins: number;
   projects: RecapProject[];
 }

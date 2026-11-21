@@ -15,6 +15,7 @@ mod config;
 mod db;
 mod hook;
 mod login;
+mod presence;
 mod recap;
 mod sync;
 mod wakatime;
@@ -196,9 +197,10 @@ fn status(cfg: &Config, verify: bool) -> Result<()> {
     }
     let r = recap::today(&db, &cfg.attention(), Utc::now())?;
     println!(
-        "  today:         {} human, {} AI-assisted, {} check-ins",
-        hindsight_core::api::human_readable(r.human_seconds as f64),
-        hindsight_core::api::human_readable(r.ai_assisted_seconds as f64),
+        "  today:         {} effort, {} agent running with no attention, {} total, {} check-ins",
+        hindsight_core::api::human_readable(r.effort_seconds() as f64),
+        hindsight_core::api::human_readable(r.unattended_seconds as f64),
+        hindsight_core::api::human_readable(r.total_seconds() as f64),
         r.checkins
     );
     if verify {
@@ -238,6 +240,9 @@ async fn run(cfg: Config) -> Result<()> {
         started: Instant::now(),
     };
     tokio::spawn(sync::run_loop(db.clone(), cfg.clone()));
+    if presence::enabled() {
+        tokio::spawn(presence::run_loop(db.clone()));
+    }
 
     axum::serve(listener, api::router(state))
         .with_graceful_shutdown(async {

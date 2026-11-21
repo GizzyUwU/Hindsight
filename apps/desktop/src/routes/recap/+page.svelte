@@ -5,8 +5,11 @@
   let recap = $state<Recap | null>(null);
   let error = $state<string | null>(null);
 
-  const total = $derived(recap ? recap.human_seconds + recap.ai_assisted_seconds : 0);
-  const humanShare = $derived(total > 0 && recap ? (recap.human_seconds / total) * 100 : 0);
+  // Effort is everything that counts: your own time plus agent time while you were there.
+  // Total adds agent time with no one there. The two never overlap.
+  const effort = $derived(recap ? recap.human_seconds + recap.ai_assisted_seconds : 0);
+  const total = $derived(recap ? effort + recap.unattended_seconds : 0);
+  const share = (secs: number) => (total > 0 ? (secs / total) * 100 : 0);
 
   async function load() {
     if (!inTauri()) {
@@ -14,8 +17,16 @@
         date: 'demo',
         human_seconds: 5400,
         ai_assisted_seconds: 3600,
+        unattended_seconds: 1800,
         checkins: 4,
-        projects: [{ project: 'hindsight', human_seconds: 5400, ai_assisted_seconds: 3600 }]
+        projects: [
+          {
+            project: 'hindsight',
+            human_seconds: 5400,
+            ai_assisted_seconds: 3600,
+            unattended_seconds: 1800
+          }
+        ]
       };
       return;
     }
@@ -46,27 +57,34 @@
   {:else}
     <div class="totals">
       <div>
-        <strong class="human">{formatDuration(recap.human_seconds)}</strong>
-        <span>you</span>
+        <strong class="human">{formatDuration(effort)}</strong>
+        <span>Effort</span>
       </div>
       <div>
-        <strong class="ai">{formatDuration(recap.ai_assisted_seconds)}</strong>
-        <span>AI-assisted</span>
+        <strong class="away">{formatDuration(recap.unattended_seconds)}</strong>
+        <span>Agent running, no attention</span>
       </div>
       <div>
-        <strong>{recap.checkins}</strong>
-        <span>check-ins</span>
+        <strong>{formatDuration(total)}</strong>
+        <span>Total time</span>
       </div>
     </div>
 
     <div
       class="bar"
       role="img"
-      aria-label={`${Math.round(humanShare)}% human, ${Math.round(100 - humanShare)}% AI-assisted`}
+      aria-label={`${Math.round(share(effort))}% effort, ${Math.round(share(recap.unattended_seconds))}% agent running with no attention`}
     >
-      <span class="h" style:width="{humanShare}%"></span>
-      <span class="a" style:width="{total > 0 ? 100 - humanShare : 0}%"></span>
+      <span class="h" style:width="{share(recap.human_seconds)}%"></span>
+      <span class="a" style:width="{share(recap.ai_assisted_seconds)}%"></span>
+      <span class="u" style:width="{share(recap.unattended_seconds)}%"></span>
     </div>
+    <p class="muted note">
+      Effort is your own time ({formatDuration(recap.human_seconds)}) plus agent time while you
+      were at the computer ({formatDuration(recap.ai_assisted_seconds)}). Time with no keyboard
+      or mouse input for 5 minutes doesn’t count. {recap.checkins}
+      {recap.checkins === 1 ? 'check-in' : 'check-ins'} today.
+    </p>
 
     <h2>Projects</h2>
     {#if recap.projects.length === 0}
@@ -77,9 +95,10 @@
           <li>
             <span class="name">{p.project ?? 'Unknown project'}</span>
             <span class="time">
-              <span class="human">{formatDuration(p.human_seconds)}</span>
-              +
-              <span class="ai">{formatDuration(p.ai_assisted_seconds)}</span>
+              <span class="human">{formatDuration(p.human_seconds + p.ai_assisted_seconds)}</span>
+              {#if p.unattended_seconds > 0}
+                <span class="away">· {formatDuration(p.unattended_seconds)} no attention</span>
+              {/if}
             </span>
           </li>
         {/each}
@@ -146,8 +165,12 @@
     color: var(--human);
   }
 
-  .ai {
-    color: var(--ai);
+  .away {
+    color: var(--muted);
+  }
+
+  .note {
+    margin: 10px 0 0;
   }
 
   .bar {
@@ -165,6 +188,16 @@
 
   .bar .a {
     background: var(--ai);
+  }
+
+  /* Uncounted time: hatched so it never reads as credit. */
+  .bar .u {
+    background: repeating-linear-gradient(
+      45deg,
+      var(--muted) 0 3px,
+      transparent 3px 6px
+    );
+    opacity: 0.6;
   }
 
   ul {

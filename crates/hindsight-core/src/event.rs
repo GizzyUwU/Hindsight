@@ -50,6 +50,9 @@ pub enum EventKind {
     CheckinAnswered,
     BrowserResearch,
     Commit,
+    /// The computer received keyboard or mouse input (from the OS idle timer). Carries no
+    /// detail about what the input was, only that someone was there.
+    UserActive,
 }
 
 impl EventKind {
@@ -63,6 +66,7 @@ impl EventKind {
                 | EventKind::CheckinAnswered
                 | EventKind::BrowserResearch
                 | EventKind::Commit
+                | EventKind::UserActive
         )
     }
 

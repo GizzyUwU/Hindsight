@@ -32,3 +32,6 @@ workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+user-idle = "0.6.0"
