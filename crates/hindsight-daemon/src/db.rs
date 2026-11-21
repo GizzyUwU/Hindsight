@@ -158,6 +158,20 @@ impl Db {
         Ok(out)
     }
 
+    /// Project of the most recent event that has one, if it happened at or after `since`.
+    /// Used to attribute check-ins and notes to what the user was just working on.
+    pub fn recent_project(&self, since: DateTime<Utc>) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT project FROM events WHERE project IS NOT NULL AND ts >= ?1
+                 ORDER BY ts DESC LIMIT 1",
+                [since.timestamp_millis()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn event_count(&self) -> Result<u64> {
         Ok(self
             .conn()

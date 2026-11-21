@@ -167,11 +167,20 @@ async fn post_events(
     Ok(Json(serde_json::json!({ "accepted": events.len() })))
 }
 
+/// How far back a check-in looks for the project you were last working in.
+const PROJECT_LOOKBACK_MIN: i64 = 30;
+
 fn checkin_event(db: &Db, kind: CheckinKind, text: &str) -> anyhow::Result<Event> {
     let hasher = db.hasher()?;
     let mut meta: EventMeta = hasher.prompt_meta(text, None);
     meta.checkin_kind = Some(kind);
-    Ok(Event::new(Utc::now(), Source::Desktop, EventKind::CheckinAnswered).with_meta(meta))
+    let now = Utc::now();
+    // The desktop app has no notion of a project, so attribute the check-in to the most
+    // recent one. Otherwise time earned by answering Byte would show as "Unknown project".
+    let project = db.recent_project(now - Duration::minutes(PROJECT_LOOKBACK_MIN))?;
+    Ok(Event::new(now, Source::Desktop, EventKind::CheckinAnswered)
+        .with_project(project)
+        .with_meta(meta))
 }
 
 /// Answer (or skip) one of Byte's questions. A skip earns no time: it is recorded only
@@ -264,18 +273,24 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn app() -> Router {
+        app_with_db().0
+    }
+
+    fn app_with_db() -> (Router, Db) {
         let cfg = Config {
             data_dir: std::env::temp_dir(),
             port: 0,
             server_url: "http://localhost".into(),
             attention_minutes: 5,
         };
-        router(AppState {
-            db: Db::open_in_memory().unwrap(),
+        let db = Db::open_in_memory().unwrap();
+        let router = router(AppState {
+            db: db.clone(),
             token: Arc::from(TOKEN),
             cfg: Arc::new(cfg),
             started: Instant::now(),
-        })
+        });
+        (router, db)
     }
 
     fn req(method: &str, uri: &str, auth: Option<&str>, body: &str) -> Request<Body> {
@@ -412,5 +427,92 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
+    }
+}
+
+#[cfg(test)]
+mod project_attribution_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn state() -> AppState {
+        AppState {
+            db: Db::open_in_memory().unwrap(),
+            token: Arc::from(TOKEN),
+            cfg: Arc::new(Config {
+                data_dir: std::env::temp_dir(),
+                port: 0,
+                server_url: "http://localhost".into(),
+                attention_minutes: 5,
+            }),
+            started: Instant::now(),
+        }
+    }
+
+    async fn post(state: &AppState, uri: &str, body: &str) -> StatusCode {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        router(state.clone()).oneshot(req).await.unwrap().status()
+    }
+
+    fn checkin_projects(db: &Db) -> Vec<Option<String>> {
+        db.events_since(Utc::now() - Duration::hours(1))
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == EventKind::CheckinAnswered)
+            .map(|e| e.project)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn checkins_inherit_the_most_recent_project() {
+        let s = state();
+        // Earlier activity in some project...
+        let tool = Event::new(
+            Utc::now() - Duration::minutes(3),
+            Source::ClaudeCode,
+            EventKind::ToolUsed,
+        )
+        .with_project(Some("my-project".into()));
+        s.db.insert_event(&tool).unwrap();
+
+        // ...a note and a snapshot taken from the tray afterwards.
+        assert_eq!(
+            post(&s, "/v1/notes", r#"{"text":"thinking"}"#).await,
+            StatusCode::OK
+        );
+        assert_eq!(post(&s, "/v1/snapshot", "{}").await, StatusCode::OK);
+
+        assert_eq!(
+            checkin_projects(&s.db),
+            vec![
+                Some("my-project".to_string()),
+                Some("my-project".to_string())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn checkins_stay_unattributed_without_recent_activity() {
+        let s = state();
+        // Activity from long ago must not be picked up.
+        let old = Event::new(
+            Utc::now() - Duration::hours(3),
+            Source::ClaudeCode,
+            EventKind::ToolUsed,
+        )
+        .with_project(Some("stale".into()));
+        s.db.insert_event(&old).unwrap();
+        assert_eq!(post(&s, "/v1/snapshot", "{}").await, StatusCode::OK);
+        assert_eq!(checkin_projects(&s.db), vec![None]);
     }
 }
