@@ -53,9 +53,9 @@ pub fn compute(
         }
     }
 
-    // Not paying attention: agent time outside every attention window. Spans from parallel
-    // sessions are unioned so two agents running at once don't double the clock; each
-    // project gets its own union.
+    // Not paying attention: agent time outside every attention window, or overlapping the
+    // agent you were watching. Spans from parallel sessions are unioned so two agents
+    // running at once don't double the clock; each project gets its own union.
     let mut away_spans: BTreeMap<Option<String>, Vec<TimeSpan>> = BTreeMap::new();
     for run in attention::unattended_runs(events, cfg, now) {
         let (start, end) = (run.start.max(day_start), run.end.min(now));
@@ -140,6 +140,11 @@ mod tests {
     use super::*;
     use hindsight_core::Source;
 
+    /// A round 300s window keeps the arithmetic readable.
+    fn cfg() -> AttentionConfig {
+        AttentionConfig::with_seconds(300)
+    }
+
     fn ts(secs: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(secs, 0).unwrap()
     }
@@ -155,7 +160,7 @@ mod tests {
             ev(EventKind::CheckinAnswered, 1100, "a"),
             ev(EventKind::AgentRunFinished, 1400, "a"),
         ];
-        let r = compute(&events, &AttentionConfig::default(), ts(0), ts(100_000));
+        let r = compute(&events, &cfg(), ts(0), ts(100_000));
         assert_eq!(r.human_seconds, 100);
         assert_eq!(r.ai_assisted_seconds, 300);
         // The whole run sat inside the attention window, so nothing was unattended.
@@ -168,13 +173,13 @@ mod tests {
     #[test]
     fn unattended_is_agent_time_outside_the_window() {
         // You prompt, then walk away. The agent runs 1000s, but only the first
-        // 5 minutes are inside your attention window.
+        // 300s are inside your attention window.
         let events = [
             ev(EventKind::PromptSubmitted, 1000, "a"),
             ev(EventKind::AgentRunStarted, 1000, "a"),
             ev(EventKind::AgentRunFinished, 2000, "a"),
         ];
-        let r = compute(&events, &AttentionConfig::default(), ts(0), ts(100_000));
+        let r = compute(&events, &cfg(), ts(0), ts(100_000));
         assert_eq!(r.human_seconds, 0);
         assert_eq!(r.ai_assisted_seconds, 300);
         assert_eq!(r.unattended_seconds, 700);
@@ -194,7 +199,7 @@ mod tests {
                 .step_by(30)
                 .map(|t| ev(EventKind::UserActive, t, "a")),
         );
-        let r = compute(&events, &AttentionConfig::default(), ts(0), ts(100_000));
+        let r = compute(&events, &cfg(), ts(0), ts(100_000));
         assert_eq!(r.unattended_seconds, 0);
         assert_eq!(r.effort_seconds(), 1000);
         assert_eq!(r.total_seconds(), 1000);
@@ -213,7 +218,7 @@ mod tests {
                 .step_by(30)
                 .map(|t| ev(EventKind::UserActive, t, "a")),
         );
-        let r = compute(&events, &AttentionConfig::default(), ts(0), ts(100_000));
+        let r = compute(&events, &cfg(), ts(0), ts(100_000));
         assert_eq!(r.unattended_seconds, 400);
         assert_eq!(r.effort_seconds(), 600);
         assert_eq!(r.total_seconds(), 1000);
@@ -230,14 +235,41 @@ mod tests {
         fa.meta.session_hash = Some("s1".into());
         let mut fb = ev(EventKind::AgentRunFinished, 1200, "a");
         fb.meta.session_hash = Some("s2".into());
-        let r = compute(
-            &[a, b, fa, fb],
-            &AttentionConfig::default(),
-            ts(0),
-            ts(100_000),
-        );
+        let r = compute(&[a, b, fa, fb], &cfg(), ts(0), ts(100_000));
         assert_eq!(r.unattended_seconds, 200);
         assert_eq!(r.ai_assisted_seconds, 0);
+    }
+
+    #[test]
+    fn the_agent_you_are_not_watching_counts_as_unattended() {
+        let with = |mut e: Event, s: &str| {
+            e.meta.session_hash = Some(s.into());
+            e
+        };
+        let mut events = vec![
+            with(ev(EventKind::PromptSubmitted, 1000, "a"), "s1"),
+            with(ev(EventKind::AgentRunStarted, 1000, "a"), "s1"),
+            with(ev(EventKind::PromptSubmitted, 1010, "b"), "s2"),
+            with(ev(EventKind::AgentRunStarted, 1010, "b"), "s2"),
+            with(ev(EventKind::AgentRunFinished, 1200, "a"), "s1"),
+            with(ev(EventKind::AgentRunFinished, 1200, "b"), "s2"),
+        ];
+        events.extend(
+            (1030..=1200)
+                .step_by(30)
+                .map(|t| ev(EventKind::UserActive, t, "b")),
+        );
+        let r = compute(&events, &cfg(), ts(0), ts(100_000));
+        // 200s of wall clock, all of it effort, none of it double counted.
+        assert_eq!(r.effort_seconds(), 200);
+        let a = r
+            .projects
+            .iter()
+            .find(|p| p.project.as_deref() == Some("a"))
+            .unwrap();
+        // Agent "a" ran 1010..1200 while you were watching "b".
+        assert_eq!(a.unattended_seconds, 190);
+        assert_eq!(a.ai_assisted_seconds, 0);
     }
 
     #[test]
@@ -246,7 +278,7 @@ mod tests {
             ev(EventKind::EditorActivity, 900, "a"),
             ev(EventKind::EditorActivity, 1100, "a"),
         ];
-        let r = compute(&events, &AttentionConfig::default(), ts(1000), ts(100_000));
+        let r = compute(&events, &cfg(), ts(1000), ts(100_000));
         assert_eq!(r.human_seconds, 100);
     }
 }

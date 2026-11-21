@@ -1,11 +1,19 @@
 //! When should Byte (the desktop mascot) ask a question, and what?
 //!
-//! Byte only speaks while an agent is running and the human's attention window is about
-//! to lapse: answering extends the window, which is the whole point. It never speaks while
-//! snoozed and asks at most once per window.
+//! Byte only speaks while an agent is running and you have gone quiet for a while (see
+//! [`ask_window`]): answering is a human signal, which is the whole point. It never speaks
+//! while snoozed and asks at most once per quiet stretch.
+//!
+//! Byte's cadence is deliberately separate from the (much shorter) attention window, so it
+//! doesn't pop up every time you glance away from the agent.
 
 use chrono::{DateTime, Duration, Utc};
 use hindsight_core::{Event, EventKind};
+
+/// How long Byte's "are you still there?" window is. Byte asks shortly before it ends.
+pub fn ask_window() -> Duration {
+    Duration::minutes(5)
+}
 
 /// Everything the decision depends on, gathered by the caller.
 #[derive(Debug, Clone)]

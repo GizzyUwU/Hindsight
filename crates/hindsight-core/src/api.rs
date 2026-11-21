@@ -156,7 +156,8 @@ pub struct DaemonStatus {
     pub last_sync_at: Option<DateTime<Utc>>,
     pub logged_in: bool,
     pub snoozed_until: Option<DateTime<Utc>>,
-    pub attention_window_min: i64,
+    /// Attention window length in seconds.
+    pub attention_window_s: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

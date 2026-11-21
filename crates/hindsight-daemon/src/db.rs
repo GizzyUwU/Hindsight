@@ -166,7 +166,7 @@ impl Db {
             .conn()
             .query_row(
                 "SELECT project FROM events
-                 WHERE project IS NOT NULL AND kind != 'user_active' AND ts >= ?1
+                 WHERE project IS NOT NULL AND kind NOT IN ('user_active', 'focus_lost') AND ts >= ?1
                  ORDER BY ts DESC LIMIT 1",
                 [since.timestamp_millis()],
                 |r| r.get(0),

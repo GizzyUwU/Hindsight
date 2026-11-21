@@ -1,22 +1,30 @@
-//! Attention-window crediting.
+//! Attention crediting.
 //!
-//! Hours only count while the human is paying attention. Every *human signal*
-//! (prompt, editor activity, diff review, check-in answer, browser research, commit)
-//! opens or extends an attention window of `N` minutes (default 5, adaptive 5..=10 later).
+//! Hours only count while the human is paying attention. Every *human signal* (prompt,
+//! editor activity, diff review, check-in answer, browser research, commit, or keyboard and
+//! mouse input while an agent app is the focused window) opens or extends an attention
+//! window of `N` seconds (default 90). The window closes early at a `FocusLost` event,
+//! when the agent app is no longer the focused window (another app, or minimized).
 //!
 //! # Model
-//! * `W` – union of `[t, t + N]` for every human signal.
+//! * `W` – union of `[t, min(t + N, next FocusLost after t)]` for every human signal.
 //! * `H` – **human time**: the span between two consecutive human signals when the gap is
-//!   at most `N` (a gap of exactly `N` still counts). There is no trailing credit after the
-//!   last signal. Each span is attributed to the project of the later signal.
+//!   at most `N` (a gap of exactly `N` still counts) and focus was not lost in between.
+//!   There is no trailing credit after the last signal. Each span is attributed to the
+//!   project of the later signal.
 //! * `A` – **agent runs**: from `AgentRunStarted` to `AgentRunFinished`, extended by
 //!   `ToolUsed`. A run that never finishes (Claude Code does not fire `Stop` on interrupt)
 //!   is closed at the earliest of: the next prompt in the same session, last agent
-//!   activity + `N`, or `now`.
-//! * **AI-assisted time** = `(A ∩ W) − H`, and runs never double count each other.
+//!   activity + [`RUN_IDLE_TIMEOUT_SECS`], or `now`.
+//! * **One agent at a time**: nobody reviews two agents at once. Where runs overlap, the
+//!   time belongs to the run whose session was prompted most recently (ties go to the run
+//!   that started first). The other runs' overlapping time is never credited.
+//! * **AI-assisted time** = `(owned A ∩ W) − H`.
+//! * **Unattended** = `A − (owned A ∩ W)`: agent time nobody was watching.
 //!
 //! Output intervals are sorted, never overlap, and are merged when they touch.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -24,8 +32,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, EventKind};
 
-pub const MIN_WINDOW_MINUTES: i64 = 5;
-pub const MAX_WINDOW_MINUTES: i64 = 10;
+/// Default attention window: how long after your last input a stretch still counts.
+pub const DEFAULT_WINDOW_SECS: i64 = 90;
+
+/// An agent run with no `Stop` is considered over this long after its last activity.
+/// Independent of the attention window: it describes the agent, not the human.
+pub const RUN_IDLE_TIMEOUT_SECS: i64 = 5 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttentionConfig {
@@ -35,24 +47,15 @@ pub struct AttentionConfig {
 
 impl Default for AttentionConfig {
     fn default() -> Self {
-        Self {
-            window: Duration::minutes(MIN_WINDOW_MINUTES),
-        }
+        Self::with_seconds(DEFAULT_WINDOW_SECS)
     }
 }
 
 impl AttentionConfig {
-    /// A fixed window of `minutes` (not clamped; for explicit configuration and tests).
-    pub fn with_minutes(minutes: i64) -> Self {
+    /// A fixed window of `seconds` (at least one second).
+    pub fn with_seconds(seconds: i64) -> Self {
         Self {
-            window: Duration::minutes(minutes.max(1)),
-        }
-    }
-
-    /// Window for the adaptive mode: clamped to `5..=10` minutes.
-    pub fn adaptive(minutes: i64) -> Self {
-        Self {
-            window: Duration::minutes(minutes.clamp(MIN_WINDOW_MINUTES, MAX_WINDOW_MINUTES)),
+            window: Duration::seconds(seconds.max(1)),
         }
     }
 }
@@ -168,6 +171,13 @@ struct Run {
 
 type Segs = Vec<(Span, Option<String>)>;
 
+/// A finished (or force-closed) agent run.
+struct RunSeg {
+    span: Span,
+    project: Option<String>,
+    session: Option<String>,
+}
+
 /// Processing order for events that share a timestamp: close runs before opening new ones.
 fn rank(kind: EventKind) -> u8 {
     match kind {
@@ -178,8 +188,147 @@ fn rank(kind: EventKind) -> u8 {
     }
 }
 
-fn close_run(run: Run, end: i64, runs: &mut Segs) {
-    runs.push(((run.start, end.max(run.start)), run.project));
+fn close_run(run: Run, end: i64, session: Option<String>, runs: &mut Vec<RunSeg>) {
+    runs.push(RunSeg {
+        span: (run.start, end.max(run.start)),
+        project: run.project,
+        session,
+    });
+}
+
+/// Human time, AI-assisted time and unattended agent time, computed together so they
+/// always agree with each other.
+struct Analysis {
+    human: Segs,
+    ai: Segs,
+    unattended: Segs,
+}
+
+fn analyze(events: &[Event], cfg: &AttentionConfig, now: DateTime<Utc>) -> Analysis {
+    let n = cfg.window.num_milliseconds().max(1);
+    let now_ms = now.timestamp_millis();
+
+    let mut sorted: Vec<&Event> = events.iter().collect();
+    sorted.sort_by_key(|e| (e.ts.timestamp_millis(), rank(e.kind)));
+
+    // --- focus loss closes attention early --------------------------------------------
+    let focus_lost: Vec<i64> = sorted
+        .iter()
+        .filter(|e| e.kind == EventKind::FocusLost)
+        .map(|e| e.ts.timestamp_millis())
+        .collect();
+    // First focus loss strictly after `t`, or "never".
+    let next_focus_loss = |t: i64| {
+        let i = focus_lost.partition_point(|&u| u <= t);
+        focus_lost.get(i).copied().unwrap_or(i64::MAX)
+    };
+
+    // --- human signals -> H and W -------------------------------------------------
+    let signals: Vec<(i64, &Option<String>)> = sorted
+        .iter()
+        .filter(|e| e.kind.is_human_signal())
+        .map(|e| (e.ts.timestamp_millis(), &e.project))
+        .collect();
+
+    let window: Vec<Span> = merge(
+        signals
+            .iter()
+            .map(|&(t, _)| (t, t.saturating_add(n).min(next_focus_loss(t))))
+            .collect(),
+    );
+
+    let mut human: Segs = Vec::new();
+    for pair in signals.windows(2) {
+        let ((a, pa), (b, pb)) = (pair[0], pair[1]);
+        let gap = b - a;
+        if gap > 0 && gap <= n && next_focus_loss(a) >= b {
+            human.push(((a, b), pb.clone().or_else(|| pa.clone())));
+        }
+    }
+    let human_set = merge(human.iter().map(|(s, _)| *s).collect());
+
+    // --- agent runs, and which one you were watching -----------------------------------
+    let runs = collect_runs(&sorted, now_ms);
+    let mut prompts: HashMap<&Option<String>, Vec<i64>> = HashMap::new();
+    for e in sorted
+        .iter()
+        .filter(|e| e.kind == EventKind::PromptSubmitted)
+    {
+        prompts
+            .entry(&e.meta.session_hash)
+            .or_default()
+            .push(e.ts.timestamp_millis());
+    }
+    let owned = owned_pieces(&runs, &prompts);
+
+    // --- AI-assisted = (owned A ∩ W) − H; attended = owned A ∩ W ------------------------
+    let mut ai: Segs = Vec::new();
+    let mut attended: Vec<Vec<Span>> = vec![Vec::new(); runs.len()];
+    for (piece, i) in owned {
+        let inside = intersect(&[piece], &window);
+        ai.extend(
+            subtract(&inside, &human_set)
+                .into_iter()
+                .map(|sp| (sp, runs[i].project.clone())),
+        );
+        attended[i].extend(inside);
+    }
+
+    // --- unattended = A − attended -----------------------------------------------------
+    let unattended: Segs = runs
+        .iter()
+        .zip(attended)
+        .flat_map(|(run, att)| {
+            subtract(&[run.span], &merge(att))
+                .into_iter()
+                .map(|sp| (sp, run.project.clone()))
+        })
+        .collect();
+
+    Analysis {
+        human,
+        ai,
+        unattended,
+    }
+}
+
+/// Split the union of all runs into disjoint pieces, each owned by exactly one run: the
+/// one whose session was prompted most recently at that moment (ties go to the earlier
+/// start). Returns `(piece, run index)` sorted by time.
+fn owned_pieces(
+    runs: &[RunSeg],
+    prompts: &HashMap<&Option<String>, Vec<i64>>,
+) -> Vec<(Span, usize)> {
+    let mut cuts: Vec<i64> = runs.iter().flat_map(|r| [r.span.0, r.span.1]).collect();
+    cuts.extend(prompts.values().flatten().copied());
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    let last_prompt = |session: &Option<String>, at: i64| -> Option<i64> {
+        let times = prompts.get(session)?;
+        let i = times.partition_point(|&p| p <= at);
+        i.checked_sub(1).map(|i| times[i])
+    };
+
+    let mut out: Vec<(Span, usize)> = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        // `runs` is sorted by start, so stop at the first run that starts after `a`.
+        let owner = runs
+            .iter()
+            .enumerate()
+            .take_while(|(_, r)| r.span.0 <= a)
+            .filter(|(_, r)| r.span.1 >= b)
+            .max_by_key(|(i, r)| (last_prompt(&r.session, a), Reverse(r.span.0), Reverse(*i)))
+            .map(|(i, _)| i);
+        if let Some(i) = owner {
+            match out.last_mut() {
+                Some((sp, j)) if *j == i && sp.1 == a => sp.1 = b,
+                _ => out.push(((a, b), i)),
+            }
+        }
+    }
+    out
 }
 
 /// Turn a list of events (any order) into credited intervals.
@@ -190,46 +339,11 @@ pub fn credit(
     cfg: &AttentionConfig,
     now: DateTime<Utc>,
 ) -> Vec<CreditedInterval> {
-    let n = cfg.window.num_milliseconds().max(1);
-    let now_ms = now.timestamp_millis();
-
-    let mut sorted: Vec<&Event> = events.iter().collect();
-    sorted.sort_by_key(|e| (e.ts.timestamp_millis(), rank(e.kind)));
-
-    // --- human signals -> H and W -------------------------------------------------
-    let signals: Vec<(i64, &Option<String>)> = sorted
-        .iter()
-        .filter(|e| e.kind.is_human_signal())
-        .map(|e| (e.ts.timestamp_millis(), &e.project))
-        .collect();
-
-    let window: Vec<Span> = merge(signals.iter().map(|&(t, _)| (t, t + n)).collect());
-
-    let mut human_segs: Segs = Vec::new();
-    for pair in signals.windows(2) {
-        let ((a, pa), (b, pb)) = (pair[0], pair[1]);
-        let gap = b - a;
-        if gap > 0 && gap <= n {
-            human_segs.push(((a, b), pb.clone().or_else(|| pa.clone())));
-        }
-    }
-    let human_set = merge(human_segs.iter().map(|(s, _)| *s).collect());
-
-    // --- agent runs -----------------------------------------------------------------
-    let runs = collect_runs(&sorted, n, now_ms);
-
-    // --- AI-assisted = (A ∩ W) − H, without double counting between runs -----------
-    let mut covered = human_set;
-    let mut ai_segs: Segs = Vec::new();
-    for ((s, e), project) in runs {
-        let inside = intersect(&[(s, e)], &window);
-        let fresh = subtract(&inside, &covered);
-        if fresh.is_empty() {
-            continue;
-        }
-        covered = merge(covered.into_iter().chain(fresh.iter().copied()).collect());
-        ai_segs.extend(fresh.into_iter().map(|sp| (sp, project.clone())));
-    }
+    let Analysis {
+        human: human_segs,
+        ai: ai_segs,
+        ..
+    } = analyze(events, cfg, now);
 
     // --- assemble, sort, merge touching neighbours ------------------------------------
     let mut all: Vec<CreditedInterval> = human_segs
@@ -274,39 +388,21 @@ pub struct UnattendedRun {
     pub project: Option<String>,
 }
 
-/// Agent time outside every attention window: `A − W`.
+/// Agent time nobody was watching: run time outside every attention window, plus time
+/// a run spent overlapping the agent you *were* watching.
 ///
-/// Together with [`credit`] this splits all agent run time into counted (inside `W`) and
-/// not counted (outside `W`), so people can see how much of the agent's work happened
-/// while they were away. Spans from parallel sessions may overlap; callers that sum them
-/// should take the union.
+/// Together with [`credit`] this splits all agent run time into counted and not counted,
+/// so people can see how much of the agent's work happened while they were away or
+/// looking at another agent. Spans from parallel sessions may overlap; callers that sum
+/// them should take the union.
 pub fn unattended_runs(
     events: &[Event],
     cfg: &AttentionConfig,
     now: DateTime<Utc>,
 ) -> Vec<UnattendedRun> {
-    let n = cfg.window.num_milliseconds().max(1);
-    let mut sorted: Vec<&Event> = events.iter().collect();
-    sorted.sort_by_key(|e| (e.ts.timestamp_millis(), rank(e.kind)));
-
-    let window: Vec<Span> = merge(
-        sorted
-            .iter()
-            .filter(|e| e.kind.is_human_signal())
-            .map(|e| {
-                let t = e.ts.timestamp_millis();
-                (t, t + n)
-            })
-            .collect(),
-    );
-
-    collect_runs(&sorted, n, now.timestamp_millis())
+    analyze(events, cfg, now)
+        .unattended
         .into_iter()
-        .flat_map(|(span, project)| {
-            subtract(&[span], &window)
-                .into_iter()
-                .map(move |sp| (sp, project.clone()))
-        })
         .filter(|((s, e), _)| e > s)
         .map(|((s, e), project)| UnattendedRun {
             start: from_ms(s),
@@ -316,10 +412,11 @@ pub fn unattended_runs(
         .collect()
 }
 
-/// Build agent runs from time-sorted events. `n` is the window in ms.
-fn collect_runs(sorted: &[&Event], n: i64, now_ms: i64) -> Segs {
+/// Build agent runs from time-sorted events, sorted by start.
+fn collect_runs(sorted: &[&Event], now_ms: i64) -> Vec<RunSeg> {
+    let n = RUN_IDLE_TIMEOUT_SECS * 1000;
     let mut open: HashMap<Option<String>, Run> = HashMap::new();
-    let mut runs: Segs = Vec::new();
+    let mut runs: Vec<RunSeg> = Vec::new();
 
     for e in sorted {
         let t = e.ts.timestamp_millis();
@@ -328,7 +425,7 @@ fn collect_runs(sorted: &[&Event], n: i64, now_ms: i64) -> Segs {
             EventKind::AgentRunStarted => {
                 if let Some(prev) = open.remove(&key) {
                     let end = (prev.last + n).min(t);
-                    close_run(prev, end, &mut runs);
+                    close_run(prev, end, key.clone(), &mut runs);
                 }
                 open.insert(
                     key,
@@ -352,24 +449,24 @@ fn collect_runs(sorted: &[&Event], n: i64, now_ms: i64) -> Segs {
             }
             EventKind::AgentRunFinished => {
                 if let Some(run) = open.remove(&key) {
-                    close_run(run, t, &mut runs);
+                    close_run(run, t, key, &mut runs);
                 }
             }
             EventKind::PromptSubmitted => {
                 // A new prompt while a run is open means Stop never fired.
                 if let Some(prev) = open.remove(&key) {
                     let end = (prev.last + n).min(t);
-                    close_run(prev, end, &mut runs);
+                    close_run(prev, end, key, &mut runs);
                 }
             }
             _ => {}
         }
     }
-    for (_, run) in open {
+    for (key, run) in open {
         let end = (run.last + n).min(now_ms);
-        close_run(run, end, &mut runs);
+        close_run(run, end, key, &mut runs);
     }
-    runs.sort_by_key(|((s, e), _)| (*s, *e));
+    runs.sort_by(|a, b| a.span.cmp(&b.span).then_with(|| a.session.cmp(&b.session)));
     runs
 }
 
@@ -435,8 +532,13 @@ mod tests {
 
     const FAR: i64 = 1_000_000;
 
+    /// Most tests use a round 300s window so the arithmetic stays readable.
+    fn cfg() -> AttentionConfig {
+        AttentionConfig::with_seconds(300)
+    }
+
     fn unattended(events: &[Event]) -> Vec<(i64, i64)> {
-        unattended_runs(events, &AttentionConfig::default(), ts(FAR))
+        unattended_runs(events, &cfg(), ts(FAR))
             .into_iter()
             .map(|r| (r.start.timestamp(), r.end.timestamp()))
             .collect()
@@ -473,7 +575,7 @@ mod tests {
             ev(EditorActivity, 120),
             ev(AgentRunFinished, 1000),
         ];
-        let cfg = AttentionConfig::default();
+        let cfg = cfg();
         let credited: i64 = credit(&events, &cfg, ts(FAR))
             .iter()
             .filter(|i| i.kind == Ai)
@@ -500,12 +602,19 @@ mod tests {
         ev(kind, secs).with_project(Some(project.to_string()))
     }
     fn evs(kind: EventKind, secs: i64, session: &str) -> Event {
-        let mut e = ev(kind, secs);
-        e.meta.session_hash = Some(session.to_string());
-        e
+        ev(kind, secs).with_session(session)
+    }
+    trait WithSession {
+        fn with_session(self, session: &str) -> Self;
+    }
+    impl WithSession for Event {
+        fn with_session(mut self, session: &str) -> Self {
+            self.meta.session_hash = Some(session.to_string());
+            self
+        }
     }
     fn run(events: &[Event]) -> Vec<(CreditKind, i64, i64)> {
-        run_with(events, &AttentionConfig::default(), FAR)
+        run_with(events, &cfg(), FAR)
     }
     fn run_with(
         events: &[Event],
@@ -662,7 +771,7 @@ mod tests {
             ev(AgentRunStarted, 0),
             ev(ToolUsed, 100),
         ];
-        let out = run_with(&events, &AttentionConfig::default(), 150);
+        let out = run_with(&events, &cfg(), 150);
         assert_eq!(out, vec![(Ai, 0, 150)]);
     }
 
@@ -724,7 +833,7 @@ mod tests {
             evp(EditorActivity, 60, "a"),
             evp(EditorActivity, 120, "b"),
         ];
-        let out = credit(&events, &AttentionConfig::default(), ts(FAR));
+        let out = credit(&events, &cfg(), ts(FAR));
         let got: Vec<_> = out
             .iter()
             .map(|i| (i.project.clone(), i.start.timestamp(), i.end.timestamp()))
@@ -742,7 +851,7 @@ mod tests {
             evp(AgentRunStarted, 0, "proj"),
             evp(AgentRunFinished, 100, "proj"),
         ];
-        let out = credit(&events, &AttentionConfig::default(), ts(FAR));
+        let out = credit(&events, &cfg(), ts(FAR));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].project.as_deref(), Some("proj"));
         assert_eq!(out[0].kind, Ai);
@@ -779,16 +888,146 @@ mod tests {
             ev(AgentRunStarted, 0),
             ev(AgentRunFinished, 2_000),
         ];
-        let out = run_with(&events, &AttentionConfig::with_minutes(10), FAR);
+        let out = run_with(&events, &AttentionConfig::with_seconds(600), FAR);
         assert_eq!(out, vec![(Ai, 0, 600)]);
     }
 
     #[test]
-    fn adaptive_window_is_clamped() {
-        assert_eq!(AttentionConfig::adaptive(3).window, Duration::minutes(5));
-        assert_eq!(AttentionConfig::adaptive(7).window, Duration::minutes(7));
-        assert_eq!(AttentionConfig::adaptive(30).window, Duration::minutes(10));
-        assert_eq!(AttentionConfig::default().window, Duration::minutes(5));
+    fn default_window_is_ninety_seconds() {
+        assert_eq!(AttentionConfig::default().window, Duration::seconds(90));
+        assert_eq!(
+            AttentionConfig::with_seconds(0).window,
+            Duration::seconds(1)
+        );
+    }
+
+    #[test]
+    fn with_the_default_window_a_quiet_minute_and_a_half_ends_credit() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(UserActive, 60),
+            ev(UserActive, 200), // 140s of silence: not counted as human time
+            ev(AgentRunFinished, 1_000),
+        ];
+        let out = run_with(&events, &AttentionConfig::default(), FAR);
+        // H = [0,60]; W = [0,150] U [200,290].
+        assert_eq!(out, vec![(H, 0, 60), (Ai, 60, 150), (Ai, 200, 290)]);
+    }
+
+    // --- focus -----------------------------------------------------------------------
+
+    #[test]
+    fn losing_focus_closes_the_window_immediately() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(UserActive, 30),
+            ev(FocusLost, 40),
+            ev(AgentRunFinished, 1_000),
+        ];
+        // W = [0,40] instead of [0,330].
+        assert_eq!(run(&events), vec![(H, 0, 30), (Ai, 30, 40)]);
+        assert_eq!(unattended(&events), [(40, 1_000)]);
+    }
+
+    #[test]
+    fn human_time_does_not_bridge_a_focus_loss() {
+        // Away in another app between 50 and 100: the gap is short, but you weren't here.
+        let events = [
+            ev(UserActive, 0),
+            ev(UserActive, 30),
+            ev(FocusLost, 50),
+            ev(UserActive, 100),
+            ev(UserActive, 130),
+        ];
+        assert_eq!(run(&events), vec![(H, 0, 30), (H, 100, 130)]);
+    }
+
+    #[test]
+    fn coming_back_reopens_the_window() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(FocusLost, 10),
+            ev(UserActive, 500),
+            ev(AgentRunFinished, 600),
+        ];
+        assert_eq!(run(&events), vec![(Ai, 0, 10), (Ai, 500, 600)]);
+    }
+
+    #[test]
+    fn focus_loss_is_not_a_human_signal() {
+        assert!(!FocusLost.is_human_signal());
+        assert!(run(&[ev(FocusLost, 0), ev(FocusLost, 10)]).is_empty());
+    }
+
+    // --- one agent at a time -----------------------------------------------------------
+
+    #[test]
+    fn the_overlap_goes_to_the_most_recently_prompted_session() {
+        let events = [
+            evp(PromptSubmitted, 0, "a").with_session("s1"),
+            evp(AgentRunStarted, 0, "a").with_session("s1"),
+            evp(PromptSubmitted, 100, "b").with_session("s2"),
+            evp(AgentRunStarted, 100, "b").with_session("s2"),
+            evp(AgentRunFinished, 250, "a").with_session("s1"),
+            evp(AgentRunFinished, 250, "b").with_session("s2"),
+        ];
+        let out = credit(&events, &cfg(), ts(FAR));
+        let got: Vec<_> = out
+            .iter()
+            .map(|i| {
+                (
+                    i.kind,
+                    i.project.as_deref(),
+                    i.start.timestamp(),
+                    i.end.timestamp(),
+                )
+            })
+            .collect();
+        // Human 0..100 (the two prompts), then s2 was prompted last, so 100..250 is s2's.
+        assert_eq!(got, vec![(H, Some("b"), 0, 100), (Ai, Some("b"), 100, 250)]);
+
+        // s1 kept running from 100 to 250 while you watched s2: nobody saw that.
+        let away: Vec<_> = unattended_runs(&events, &cfg(), ts(FAR))
+            .into_iter()
+            .map(|r| (r.project, r.start.timestamp(), r.end.timestamp()))
+            .collect();
+        assert_eq!(away, vec![(Some("a".into()), 100, 250)]);
+    }
+
+    #[test]
+    fn when_the_watched_agent_finishes_the_other_one_takes_over() {
+        let events = [
+            evs(PromptSubmitted, 0, "s1"),
+            evs(AgentRunStarted, 0, "s1"),
+            evs(PromptSubmitted, 10, "s2"),
+            evs(AgentRunStarted, 10, "s2"),
+            evs(AgentRunFinished, 100, "s2"),
+            evs(UserActive, 150, "s1"),
+            evs(AgentRunFinished, 200, "s1"),
+        ];
+        // H = [0,10] U [10,150]; s2 owns 10..100, then only s1 is left (100..200).
+        let out = run(&events);
+        assert_eq!(out, vec![(H, 0, 150), (Ai, 150, 200)]);
+        // s1's 10..100 overlapped s2, which you were watching.
+        assert_eq!(unattended(&events), [(10, 100)]);
+    }
+
+    #[test]
+    fn two_agents_never_add_up_to_more_than_the_clock() {
+        let mut events = vec![
+            evs(PromptSubmitted, 0, "s1"),
+            evs(AgentRunStarted, 0, "s1"),
+            evs(PromptSubmitted, 5, "s2"),
+            evs(AgentRunStarted, 5, "s2"),
+            evs(AgentRunFinished, 600, "s1"),
+            evs(AgentRunFinished, 600, "s2"),
+        ];
+        events.extend((30..=600).step_by(30).map(|t| ev(UserActive, t)));
+        let counted: i64 = run(&events).iter().map(|(_, s, e)| e - s).sum();
+        assert_eq!(counted, 600);
     }
 
     #[test]
@@ -845,7 +1084,7 @@ mod tests {
             ev(CheckinAnswered, 20),
             ev(CheckinAnswered, 70),
         ];
-        let b = build_buckets(&events, &AttentionConfig::default(), ts(FAR));
+        let b = build_buckets(&events, &cfg(), ts(FAR));
         let got: Vec<_> = b.iter().map(|b| (b.minute, b.checkins)).collect();
         assert_eq!(got, vec![(0, 2), (60, 1)]);
     }
@@ -857,7 +1096,7 @@ mod tests {
             ev(AgentRunStarted, 0),
             ev(AgentRunFinished, 90),
         ];
-        let b = build_buckets(&events, &AttentionConfig::default(), ts(FAR));
+        let b = build_buckets(&events, &cfg(), ts(FAR));
         let ai: u32 = b.iter().map(|b| b.ai_s).sum();
         assert_eq!(ai, 90);
     }

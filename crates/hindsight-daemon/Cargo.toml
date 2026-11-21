@@ -34,4 +34,5 @@ workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+active-win-pos-rs = "0.11.0"
 user-idle = "0.6.0"

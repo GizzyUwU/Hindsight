@@ -12,11 +12,16 @@ Licensed under the [GNU AGPLv3](LICENSE).
 ## How time is counted
 
 Every *human signal* (a prompt, editor activity, a diff review, answering Byte, browser
-research, a commit, or any keyboard/mouse input at the computer) opens or extends an **attention window** of N minutes (default 5; it will
-adapt between 5 and 10 per user later).
+research, a commit, or keyboard/mouse input while your agent's app is the focused window)
+opens or extends an **attention window** of 90 seconds. Switching to another app or
+minimizing the agent closes the window immediately.
 
-- **Human time**: the time between consecutive human signals, as long as the gap is within the window.
+- **Human time**: the time between consecutive human signals, as long as the gap is within
+  the window and you didn't switch away in between.
 - **AI-assisted time**: agent run time that falls *inside* an open window.
+- **One agent at a time**: nobody reviews two agents at once. When runs overlap, only the
+  session you prompted most recently is credited; the other one's overlap counts as
+  agent time with no attention.
 - **Effort** is human time plus AI-assisted time. **Agent running with no attention** is the rest
   of the agent's run time, and **total time** is the two added together.
 - Agent time outside any window earns nothing. A run that never reports "finished" (for
@@ -34,10 +39,13 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 - **Raw events never leave your computer.** The daemon syncs only per-minute totals and the
   latest hash-chain head to the server.
 - **No screen capture.** "Add snapshot" is a manual marker, nothing more.
-- **Presence is a timer, not a keylogger.** Every 30 seconds the daemon asks the OS how long
-  it has been since the last keyboard or mouse input (Windows and macOS). That duration is the
-  only thing read: not which keys, which app or which window. It is what lets reading the
-  agent's output count as effort. Set `HINDSIGHT_PRESENCE=off` to turn it off.
+- **Presence is a timer, not a keylogger.** Every 5 seconds the daemon asks the OS how long
+  it has been since the last keyboard or mouse input, and whether the focused app is one of
+  your agent apps (terminals, editors, Claude; Windows and macOS). The app name is compared
+  against that list and thrown away. Only the yes/no answer and the idle duration are used,
+  never which keys or what is on screen. It is what lets reading the agent's output count as
+  effort. Set `HINDSIGHT_AGENT_APPS=code,windowsterminal,...` to replace the app list, or
+  `HINDSIGHT_PRESENCE=off` to turn presence off.
 - Events are sealed into a blake3 hash chain (`blake3(prev_hash || canonical_json(events))`),
   so the server can tell whether history was rewritten after the fact.
 
@@ -135,5 +143,5 @@ cargo test --workspace      # set DATABASE_URL to also run the Postgres integrat
 This is the initial scaffold. Working: the event schema, hash chain, attention crediting, the
 daemon (collector, local API, WakaTime heartbeats, sync, login), the server (migrations, device
 login, sync, stats, WebSocket), the Claude Code hooks, and the tray/Byte/recap app. Still to do:
-evidence uploads and submissions, per-language and per-editor breakdowns in stats, the adaptive
-5 to 10 minute window, a real question bank for Byte, packaging and auto-start, and more adapters.
+evidence uploads and submissions, per-language and per-editor breakdowns in stats, focus
+tracking on Linux, a real question bank for Byte, packaging and auto-start, and more adapters.

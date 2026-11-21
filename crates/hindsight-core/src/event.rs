@@ -50,9 +50,12 @@ pub enum EventKind {
     CheckinAnswered,
     BrowserResearch,
     Commit,
-    /// The computer received keyboard or mouse input (from the OS idle timer). Carries no
-    /// detail about what the input was, only that someone was there.
+    /// Keyboard or mouse input while an agent app (terminal, editor, Claude) was the focused
+    /// window. Carries no detail about what the input was, only that someone was there.
     UserActive,
+    /// The agent app stopped being the focused window: the user switched to another app or
+    /// minimized it. Closes any open attention window at that moment.
+    FocusLost,
 }
 
 impl EventKind {

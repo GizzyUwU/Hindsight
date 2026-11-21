@@ -39,10 +39,12 @@ the directory name of your git root.
 
 ## How it counts
 
-A prompt is a *human signal* that opens an attention window (5 minutes by default). Agent
-time (`AgentRunStarted` .. `AgentRunFinished`, extended by tool use) is credited only while a
-window is open. Answering one of Byte's questions reopens the window. See
-`crates/hindsight-core/src/attention.rs` for the exact rules.
+A prompt is a *human signal* that opens an attention window (90 seconds by default). Input
+while your terminal or editor is the focused window keeps it open; switching to another app
+or minimizing closes it at once. Agent time (`AgentRunStarted` .. `AgentRunFinished`,
+extended by tool use) is credited only while a window is open, and with several sessions
+running only the one you prompted last is credited. Answering one of Byte's questions
+reopens the window. See `crates/hindsight-core/src/attention.rs` for the exact rules.
 
 ## Hook behaviour you can rely on
 
@@ -54,7 +56,7 @@ window is open. Answering one of Byte's questions reopens the window. See
   `hindsight-daemon run` is running.
 - Each hook has a 5 second timeout; a typical call takes a few milliseconds.
 - `Stop` does not fire when you interrupt Claude. Hindsight closes such dangling runs at the
-  next prompt, or at the last agent activity plus the attention window.
+  next prompt, or 5 minutes after the last agent activity.
 
 ## Troubleshooting
 

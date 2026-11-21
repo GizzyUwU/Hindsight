@@ -146,7 +146,7 @@ pub fn build_status(db: &Db, cfg: &Config, uptime_s: u64) -> anyhow::Result<Daem
         last_sync_at: db.last_sync_at()?,
         logged_in: Device::load(cfg).is_some(),
         snoozed_until: db.kv_get_ms("snoozed_until")?.filter(|s| *s > Utc::now()),
-        attention_window_min: cfg.attention_minutes,
+        attention_window_s: cfg.attention_seconds,
     })
 }
 
@@ -231,13 +231,13 @@ async fn get_recap(State(s): State<AppState>) -> ApiResult<Recap> {
 
 async fn byte_next(State(s): State<AppState>) -> ApiResult<ByteNextResponse> {
     let now = Utc::now();
-    let cfg = s.cfg.attention();
+    let window = byte::ask_window();
     let recent = s.db.events_since(now - Duration::hours(1))?;
     let ctx = byte::Context {
         now,
-        window: cfg.window,
+        window,
         last_human: byte::last_human_signal(&recent),
-        run_active: byte::run_active(&recent, now, cfg.window),
+        run_active: byte::run_active(&recent, now, window),
         snoozed_until: s.db.kv_get_ms("snoozed_until")?,
         last_asked: s.db.kv_get_ms("last_asked_at")?,
     };
@@ -281,7 +281,7 @@ mod tests {
             data_dir: std::env::temp_dir(),
             port: 0,
             server_url: "http://localhost".into(),
-            attention_minutes: 5,
+            attention_seconds: 90,
         };
         let db = Db::open_in_memory().unwrap();
         let router = router(AppState {
@@ -447,7 +447,7 @@ mod project_attribution_tests {
                 data_dir: std::env::temp_dir(),
                 port: 0,
                 server_url: "http://localhost".into(),
-                attention_minutes: 5,
+                attention_seconds: 90,
             }),
             started: Instant::now(),
         }
