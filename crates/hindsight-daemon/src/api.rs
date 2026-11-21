@@ -137,6 +137,7 @@ async fn status(State(s): State<AppState>) -> ApiResult<DaemonStatus> {
 }
 
 pub fn build_status(db: &Db, cfg: &Config, uptime_s: u64) -> anyhow::Result<DaemonStatus> {
+    let device = Device::load(cfg);
     Ok(DaemonStatus {
         version: env!("CARGO_PKG_VERSION").to_string(),
         uptime_s,
@@ -144,7 +145,9 @@ pub fn build_status(db: &Db, cfg: &Config, uptime_s: u64) -> anyhow::Result<Daem
         pending_events: db.pending_count()?,
         chain_head: db.chain_head()?,
         last_sync_at: db.last_sync_at()?,
-        logged_in: Device::load(cfg).is_some(),
+        logged_in: device.is_some(),
+        slack_id: device.as_ref().and_then(|d| d.slack_id.clone()),
+        username: device.map(|d| d.username),
         snoozed_until: db.kv_get_ms("snoozed_until")?.filter(|s| *s > Utc::now()),
         attention_window_s: cfg.attention_seconds,
     })

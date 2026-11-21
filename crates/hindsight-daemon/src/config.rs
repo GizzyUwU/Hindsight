@@ -77,6 +77,9 @@ pub struct Device {
     pub api_key: String,
     pub device_id: Uuid,
     pub username: String,
+    /// Missing in device files written before Slack IDs were shared.
+    #[serde(default)]
+    pub slack_id: Option<String>,
 }
 
 impl Device {
@@ -163,6 +166,7 @@ mod tests {
             api_key: "k".into(),
             device_id: Uuid::now_v7(),
             username: "u".into(),
+            slack_id: None,
         };
         d.save(&cfg).unwrap();
         assert_eq!(Device::load(&cfg).unwrap().api_key, "k");

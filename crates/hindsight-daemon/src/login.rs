@@ -69,6 +69,7 @@ pub async fn login(
                 api_key: tok.api_key,
                 device_id: tok.device_id,
                 username: tok.username.clone(),
+                slack_id: tok.slack_id.clone(),
             }
             .save(cfg)?;
             println!(

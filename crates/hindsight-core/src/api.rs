@@ -71,6 +71,9 @@ pub struct DeviceTokenResponse {
     pub api_key: String,
     pub device_id: Uuid,
     pub username: String,
+    /// The user's Slack ID from Hack Club Auth, for showing their Slack profile picture.
+    #[serde(default)]
+    pub slack_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +158,12 @@ pub struct DaemonStatus {
     pub chain_head: Option<ChainHead>,
     pub last_sync_at: Option<DateTime<Utc>>,
     pub logged_in: bool,
+    /// The Hindsight username this computer is signed in as.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Slack ID of the signed-in user, when Hack Club Auth shared it.
+    #[serde(default)]
+    pub slack_id: Option<String>,
     pub snoozed_until: Option<DateTime<Utc>>,
     /// Attention window length in seconds.
     pub attention_window_s: i64,

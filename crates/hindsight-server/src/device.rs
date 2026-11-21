@@ -195,15 +195,17 @@ async fn issue_token(
             .bind(hash_token(&api_key))
             .fetch_one(&mut *tx)
             .await?;
-            let (username,): (String,) = sqlx::query_as("SELECT username FROM users WHERE id = $1")
-                .bind(user_id)
-                .fetch_one(&mut *tx)
-                .await?;
+            let (username, slack_id): (String, Option<String>) =
+                sqlx::query_as("SELECT username, slack_id FROM users WHERE id = $1")
+                    .bind(user_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
             tx.commit().await?;
             Ok(Json(DeviceTokenResponse {
                 api_key,
                 device_id,
                 username,
+                slack_id,
             }))
         }
         _ => Err(fail(ExpiredToken)),
