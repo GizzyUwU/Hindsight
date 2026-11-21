@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# sqlx checksums migrations byte for byte: keep them LF on every OS.
+*.sql text eol=lf
