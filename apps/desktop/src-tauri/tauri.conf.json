@@ -32,10 +32,11 @@
         "label": "main",
         "title": "Hindsight",
         "url": "/",
-        "width": 1280,
+        "width": 1440,
         "height": 860,
         "minWidth": 380,
         "minHeight": 520,
+        "decorations": false,
         "center": true,
         "visible": true
       }

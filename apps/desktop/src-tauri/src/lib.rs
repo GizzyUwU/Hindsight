@@ -577,6 +577,14 @@ pub fn run() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // The dashboard draws its own title bar. On macOS keep the native traffic lights
+            // by bringing the frame back as a transparent overlay instead of going frameless.
+            #[cfg(target_os = "macos")]
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_decorations(true);
+                let _ = w.set_title_bar_style(tauri::TitleBarStyle::Overlay);
+                let _ = w.set_title("");
+            }
             build_tray(app.handle())?;
             spawn_poller(app.handle().clone());
             Ok(())

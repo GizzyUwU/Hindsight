@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { page } from '$app/state';
   import { live, startPolling } from '$lib/live.svelte';
+  import { inTauri } from '$lib/api';
+  import TitleBar from '$lib/components/TitleBar.svelte';
 
   let { children } = $props();
 
@@ -35,10 +37,16 @@
           : 'Not signed in'
   );
   const onSettings = $derived(page.url.pathname === '/settings');
+  // The app window has no native frame, so it draws its own title bar.
+  const framed = inTauri();
 
   onMount(() => startPolling());
 </script>
 
+<div class="frame" class:framed>
+{#if framed}
+  <TitleBar />
+{/if}
 <div class="shell">
   <aside class="side-col">
   <div class="side">
@@ -85,10 +93,28 @@
     </div>
   </main>
 </div>
+</div>
 
 <style>
+  .frame {
+    --titlebar-h: 0px;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .frame.framed {
+    --titlebar-h: 40px;
+  }
+
+  /* The shell scrolls, not the page, so the scrollbar starts below the title bar. */
   .shell {
-    min-height: 100vh;
+    /* Contains absolutely positioned descendants (e.g. .visually-hidden labels); without it
+       they resolve against the page and stretch it, giving the page a second scrollbar. */
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     display: grid;
     grid-template-columns: 240px minmax(0, 1fr);
   }
@@ -102,7 +128,7 @@
   .side {
     position: sticky;
     top: 0;
-    height: 100vh;
+    height: calc(100vh - var(--titlebar-h));
     padding: 28px 20px;
     display: flex;
     flex-direction: column;
@@ -257,6 +283,20 @@
   .main {
     min-width: 0;
     padding: 32px 40px 48px;
+  }
+
+  /* Under the title bar the strip itself gives the top breathing room. */
+  @media (min-width: 861px) {
+    .framed .side,
+    .framed .main {
+      padding-top: 12px;
+    }
+  }
+
+  @media (max-width: 860px) {
+    .framed .side {
+      padding-top: 4px;
+    }
   }
 
   .content {
