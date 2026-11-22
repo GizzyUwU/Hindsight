@@ -5,6 +5,7 @@
   import * as mock from '$lib/mock';
   import ActivityCalendar from '$lib/components/ActivityCalendar.svelte';
   import ProjectBars from '$lib/components/ProjectBars.svelte';
+  import Ranks from '$lib/components/Ranks.svelte';
   import TimeDonut from '$lib/components/TimeDonut.svelte';
 
   // Everything at once, for the selected range.
@@ -152,25 +153,11 @@
 
 <div class="duo duo--even">
   {#each [{ id: 'lang', title: 'Languages', rows: o.languages, none: 'Languages come from the files edited while time counts.' }, { id: 'tools', title: 'Tools', rows: o.tools, none: 'Nothing counted in this range.' }] as list (list.id)}
-    {@const peak = Math.max(...list.rows.map((r) => r.seconds), 1)}
     <section class="card" aria-labelledby="{list.id}-title">
       <div class="card-head">
         <h2 id="{list.id}-title" class="card-title card-title--sm">{list.title}</h2>
       </div>
-      {#if list.rows.length === 0}
-        <p class="card-sub">{list.none}</p>
-      {:else}
-        <ul class="ranks">
-          {#each list.rows as r, i (r.name)}
-            <li class:first={i === 0}>
-              <span class="r-name">{r.name}</span>
-              <span class="r-track"><span class="r-bar" style:width="{(r.seconds / peak) * 100}%"></span></span>
-              <span class="r-pct mono">{share(r.seconds)}%</span>
-              <span class="r-dur mono">{formatDuration(r.seconds)}</span>
-            </li>
-          {/each}
-        </ul>
-      {/if}
+      <Ranks rows={list.rows} total={o.counted} none={list.none} />
     </section>
   {/each}
 </div>
@@ -437,76 +424,6 @@
     align-self: flex-start;
     font-size: 14px;
     padding: 6px 0;
-  }
-
-  /* ---- languages and tools ---- */
-
-  .ranks {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    container-type: inline-size;
-  }
-
-  /* Narrow cards drop the duration column so the bars keep their length. */
-  @container (max-width: 400px) {
-    .ranks li {
-      grid-template-columns: minmax(72px, 100px) minmax(0, 1fr) 40px;
-    }
-
-    .r-dur {
-      display: none;
-    }
-  }
-
-  .ranks li {
-    display: grid;
-    grid-template-columns: minmax(80px, 116px) minmax(0, 1fr) 40px 64px;
-    align-items: center;
-    gap: 12px;
-    min-height: 40px;
-    font-size: 14px;
-  }
-
-  .ranks li + li {
-    border-top: 1px solid var(--line);
-  }
-
-  .r-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .first .r-name {
-    font-weight: 600;
-  }
-
-  .r-track {
-    display: flex;
-    height: 8px;
-    border-radius: 4px;
-    background: var(--raised);
-  }
-
-  .r-bar {
-    min-width: 4px;
-    border-radius: 4px;
-    background: var(--neutral);
-  }
-
-  .first .r-bar {
-    background: var(--ink);
-  }
-
-  .r-pct,
-  .r-dur {
-    font-size: 13px;
-    text-align: right;
-  }
-
-  .r-dur {
-    color: var(--muted);
   }
 
   /* ---- habits ---- */
