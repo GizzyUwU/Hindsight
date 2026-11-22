@@ -16,6 +16,7 @@ use hindsight_core::api::{
 };
 use hindsight_core::chain::{self, Batch, ChainError, Hash, GENESIS};
 use hindsight_core::event::{Event, Source};
+use hindsight_core::rollup::RECOMPUTE_DAYS;
 use hindsight_core::SCHEMA_VERSION;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -23,6 +24,7 @@ use uuid::Uuid;
 use crate::auth::DeviceAuth;
 use crate::credit;
 use crate::error::{AppError, AppResult};
+use crate::rollups;
 use crate::state::{AppState, SyncNotice};
 
 /// Events stamped further in the future than this are rejected (a clock that far off, or a
@@ -247,6 +249,12 @@ pub async fn upload(
     tx.commit().await?;
 
     let accepted_events: usize = fresh.iter().map(|b| b.events.len()).sum();
+    // Old events (an offline stretch, or a whole history re-uploaded after logging in again)
+    // can change days the rollup cache already holds as finished.
+    let oldest = fresh.iter().flat_map(|b| &b.events).map(|e| e.ts).min();
+    if oldest.is_some_and(|t| t < received_at - Duration::days(RECOMPUTE_DAYS)) {
+        rollups::forget_user(&s.pool, auth.user_id).await?;
+    }
     // Recompute around the new events, and the last few minutes even when nothing is new:
     // runs that went quiet close and pending Watching settles as time passes.
     let ranges = credit::affected_ranges(fresh.iter().flat_map(|b| &b.events), received_at);

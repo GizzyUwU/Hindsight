@@ -135,8 +135,15 @@ async fn load_events(
     to: DateTime<Utc>,
 ) -> AppResult<DeviceEvents> {
     let rows: Vec<(Uuid, SqlJson<Event>)> = sqlx::query_as(
-        "SELECT device_id, body FROM events
-         WHERE user_id = $1 AND ts >= $2 AND ts < $3 ORDER BY ts",
+        // An event two devices uploaded (a re-login re-uploads the whole history, a copied
+        // data folder uploads it again from another device) counts once, on the device that
+        // registered first.
+        "SELECT device_id, body FROM (
+             SELECT DISTINCT ON (id) device_id, body, ts FROM events
+             WHERE user_id = $1 AND ts >= $2 AND ts < $3
+             ORDER BY id, device_id
+         ) e
+         ORDER BY ts",
     )
     .bind(user_id)
     .bind(from)
@@ -264,12 +271,16 @@ async fn recompute_span(
     Ok(())
 }
 
-/// The rules stored minutes are credited with: the logic version and the configured windows.
-/// Any difference means stored minutes may be wrong.
+/// How the server picks the events it credits, on top of [`attention::RULES_VERSION`].
+/// 2: an event uploaded by two devices counts once.
+const SERVER_LOGIC_VERSION: u32 = 2;
+
+/// The rules stored minutes are credited with: the logic versions and the configured
+/// windows. Any difference means stored minutes may be wrong.
 pub fn rules_fingerprint(cfg: &AttentionConfig) -> String {
     let r = hindsight_core::api::CreditRules::from(*cfg);
     format!(
-        "v{} window={} confirm={} contribution={}",
+        "v{}.{SERVER_LOGIC_VERSION} window={} confirm={} contribution={}",
         attention::RULES_VERSION,
         r.window_s,
         r.confirm_s,

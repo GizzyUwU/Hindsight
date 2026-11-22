@@ -59,8 +59,12 @@ pub async fn list(
 ) -> AppResult<Json<CheckinsResponse>> {
     let (start, end) = resolve_range(&q, Utc::now()).map_err(AppError::bad_request)?;
     let rows: Vec<(SqlJson<Event>,)> = sqlx::query_as(
-        "SELECT body FROM events
-         WHERE user_id = $1 AND ts >= $2 AND ts < $3 AND body->>'kind' = 'checkin_answered'
+        // An event uploaded by two devices (a re-login, a copied data folder) is listed once.
+        "SELECT body FROM (
+             SELECT DISTINCT ON (id) body, ts FROM events
+             WHERE user_id = $1 AND ts >= $2 AND ts < $3 AND body->>'kind' = 'checkin_answered'
+             ORDER BY id, device_id
+         ) e
          ORDER BY ts",
     )
     .bind(auth.user_id)

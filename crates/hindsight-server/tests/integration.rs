@@ -718,6 +718,68 @@ async fn migrations_device_flow_uploads_and_stats() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
+    // Logging in again on the first computer registers a new device, which uploads the same
+    // history again. Every event still counts once.
+    let relogin_key = "hsd_relogin_device_key";
+    sqlx::query("INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, 'laptop', $2)")
+        .bind(user_id)
+        .bind(blake3::hash(relogin_key.as_bytes()).as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (st, resp) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(relogin_key),
+        Some(upload(&[&batch1, &batch2, &batch3])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    let (_, r) = rollups(second_key.to_string()).await;
+    let days = r["days"].as_array().unwrap();
+    let find = |d: &str| days.iter().find(|x| x["date"] == d).cloned().unwrap();
+    assert_eq!(
+        find(&date(t0))["prompts"],
+        1,
+        "the copy isn't counted again"
+    );
+    assert_eq!(
+        find(&date(old))["commits"],
+        1,
+        "old uploads drop the cached days (the 7 above)"
+    );
+    for key in [api_key.as_str(), relogin_key] {
+        let (_, r) = rollups(key.to_string()).await;
+        assert!(
+            r["days"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["prompts"] == 0 && d["commits"] == 0),
+            "a device never gets back copies of what it has itself: {r}"
+        );
+    }
+    let (_, list) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/checkins?start={start}"),
+        Some(&api_key),
+        None,
+    )
+    .await;
+    assert_eq!(list["checkins"].as_array().unwrap().len(), 1);
+    let (_, recap) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/recap?start={start}&date=today"),
+        Some(&api_key),
+        None,
+    )
+    .await;
+    assert_eq!(recap["checkins"], 1, "{recap}");
+    assert_eq!(recap["human_seconds"], 30);
+
     // --- stats --------------------------------------------------------------------------------
     // Private profile: indistinguishable from a missing user.
     let (st, _) = call(&app, "GET", "/api/v1/users/orpheus/stats", None, None).await;

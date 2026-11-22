@@ -3,9 +3,13 @@
 //! The daemon adds them to its own days, so a dashboard shows every computer's prompts,
 //! tokens, commits, languages, timeline and notes, not only its own.
 //!
-//! Each device is rolled up on its own, as its daemon would. Finished days are cached per
-//! device, time zone, rollup version and crediting rules; recent ones are recomputed on every
-//! request, since late events can still change them.
+//! Each device is rolled up on its own, as its daemon would. An event that reached the
+//! server from two devices (logging in again re-uploads everything under a new device; a
+//! copied data folder uploads it from another computer) counts once: never when the device
+//! asking has it too, since that one rolls it up itself, otherwise on the device that
+//! registered first. Finished days are cached per viewer, device, time zone, rollup version
+//! and crediting rules; recent ones are recomputed on every request, since late events can
+//! still change them.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,6 +17,7 @@ use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use hindsight_core::api::RollupsResponse;
+use hindsight_core::attention::AttentionConfig;
 use hindsight_core::rollup::{self, DayRollup, LOOKAHEAD, LOOKBEHIND, RECOMPUTE_DAYS};
 use hindsight_core::Event;
 use sqlx::types::Json as SqlJson;
@@ -35,6 +40,19 @@ pub struct Day {
 /// Whether a device whose events span `[first, last]` can have anything on `day`.
 pub fn touches(day: &Day, first: DateTime<Utc>, last: DateTime<Utc>) -> bool {
     day.end > first && day.start - LOOKBEHIND <= last
+}
+
+/// Drop every cached rollup of `user_id`'s devices: one of them uploaded old events, which
+/// can change finished days (and, if they are copies, what other devices' days hold).
+pub async fn forget_user(pool: &sqlx::PgPool, user_id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM device_day_rollups
+         WHERE device_id IN (SELECT id FROM devices WHERE user_id = $1)",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Whether `day` is old enough that its rollup won't change any more.
@@ -77,17 +95,25 @@ async fn days(
         .collect())
 }
 
+/// Who is asking, and how days are rolled up for them.
+struct Ctx<'a> {
+    pool: &'a sqlx::PgPool,
+    user_id: Uuid,
+    viewer: Uuid,
+    tz: &'a str,
+    cfg: AttentionConfig,
+    rules: String,
+    now: DateTime<Utc>,
+}
+
 /// One device's rollup of each of `days` it has anything on, cached where finished.
 async fn device_days(
-    pool: &sqlx::PgPool,
+    c: &Ctx<'_>,
     device: Uuid,
     (first, last): (DateTime<Utc>, DateTime<Utc>),
     days: &[Day],
-    tz: &str,
-    cfg: &hindsight_core::attention::AttentionConfig,
-    now: DateTime<Utc>,
 ) -> AppResult<Vec<DayRollup>> {
-    let rules = credit::rules_fingerprint(cfg);
+    let (pool, tz, cfg, rules, now) = (c.pool, c.tz, &c.cfg, &c.rules, c.now);
     let wanted: Vec<&Day> = days.iter().filter(|d| touches(d, first, last)).collect();
     if wanted.is_empty() {
         return Ok(Vec::new());
@@ -95,12 +121,13 @@ async fn device_days(
 
     let cached: HashMap<String, DayRollup> = sqlx::query_as::<_, (String, SqlJson<DayRollup>)>(
         "SELECT to_char(day, 'YYYY-MM-DD'), body FROM device_day_rollups
-         WHERE device_id = $1 AND tz = $2 AND version = $3 AND rules = $4",
+         WHERE viewer_id = $5 AND device_id = $1 AND tz = $2 AND version = $3 AND rules = $4",
     )
     .bind(device)
     .bind(tz)
     .bind(rollup::VERSION)
-    .bind(&rules)
+    .bind(rules)
+    .bind(c.viewer)
     .fetch_all(pool)
     .await?
     .into_iter()
@@ -115,12 +142,19 @@ async fn device_days(
     let mut computed: HashMap<String, DayRollup> = HashMap::new();
     if let (Some(lo), Some(hi)) = (missing.first(), missing.last()) {
         let events: Vec<Event> = sqlx::query_as::<_, (SqlJson<Event>,)>(
-            "SELECT body FROM events WHERE device_id = $1 AND ts >= $2 AND ts < $3
-             ORDER BY ts, batch_seq, idx",
+            "SELECT e.body FROM events e
+             WHERE e.user_id = $4 AND e.device_id = $1 AND e.ts >= $2 AND e.ts < $3
+               AND NOT EXISTS (
+                   SELECT 1 FROM events o
+                   WHERE o.user_id = $4 AND o.id = e.id AND o.device_id <> e.device_id
+                     AND (o.device_id = $5 OR o.device_id < e.device_id))
+             ORDER BY e.ts, e.batch_seq, e.idx",
         )
         .bind(device)
         .bind(lo.start - LOOKBEHIND)
         .bind(hi.end + LOOKAHEAD)
+        .bind(c.user_id)
+        .bind(c.viewer)
         .fetch_all(pool)
         .await?
         .into_iter()
@@ -137,19 +171,21 @@ async fn device_days(
         }
         if !dates.is_empty() {
             sqlx::query(
-                "INSERT INTO device_day_rollups (device_id, tz, day, version, rules, body)
-                 SELECT $1, $2, t.d::date, $3, $4, t.b
+                "INSERT INTO device_day_rollups
+                     (viewer_id, device_id, tz, day, version, rules, body)
+                 SELECT $7, $1, $2, t.d::date, $3, $4, t.b
                  FROM UNNEST($5::text[], $6::jsonb[]) AS t(d, b)
-                 ON CONFLICT (device_id, tz, day) DO UPDATE
+                 ON CONFLICT (viewer_id, device_id, tz, day) DO UPDATE
                  SET version = EXCLUDED.version, rules = EXCLUDED.rules, body = EXCLUDED.body,
                      computed_at = now()",
             )
             .bind(device)
             .bind(tz)
             .bind(rollup::VERSION)
-            .bind(&rules)
+            .bind(rules)
             .bind(&dates)
             .bind(&bodies)
+            .bind(c.viewer)
             .execute(pool)
             .await?;
         }
@@ -190,9 +226,18 @@ pub async fn get_rollups(
 
     let days = days(&s.pool, &q.tz, start, end).await?;
     let cfg = s.cfg.attention();
+    let ctx = Ctx {
+        pool: &s.pool,
+        user_id: auth.user_id,
+        viewer: auth.device_id,
+        tz: &q.tz,
+        rules: credit::rules_fingerprint(&cfg),
+        cfg,
+        now,
+    };
     let mut merged: BTreeMap<String, DayRollup> = BTreeMap::new();
     for (device, first, last) in devices {
-        for day in device_days(&s.pool, device, (first, last), &days, &q.tz, &cfg, now).await? {
+        for day in device_days(&ctx, device, (first, last), &days).await? {
             match merged.get_mut(&day.date) {
                 Some(m) => m.merge(&day),
                 None => {
