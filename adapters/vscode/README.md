@@ -1,0 +1,77 @@
+# Hindsight for VS Code
+
+Counts your hand coding and diff reviews in [Hindsight](../../README.md). It talks only to
+the Hindsight daemon on your own computer.
+
+## What it sends
+
+Two kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
+
+- **edit**: you typed in a file. Edits are batched per file and sent every 15 seconds while
+  you type, on save, and when VS Code loses focus. Each report says how many **keystrokes**
+  changed the file and how many characters changed some other way (pastes, completions,
+  formatting, undo, or the agent rewriting the file you have open). A file where you typed
+  nothing isn't reported at all. The daemon judges an edit like a prompt: fewer than 20
+  keystrokes only count for a minute either side.
+- **review**: a diff (Source Control, or one the agent opened) was on screen for 15
+  seconds with VS Code focused, and you scrolled or clicked in it. Each diff counts once;
+  if the agent changes the file, the new diff counts again.
+
+Nothing else: no cursor moves, no opening files, no scrolling elsewhere (the daemon's
+presence check already sees you're at the computer). Only the file you're looking at
+counts, and only while VS Code is focused, so the agent editing other open files isn't
+mistaken for you. A held-down key counts 3 times, not 30 times a second.
+
+## Privacy
+
+- **No file contents, ever.** Only counts leave the editor.
+- **The file path goes to the daemon, which never stores it.** It works out the project
+  (the git repo's folder name, or the workspace folder's) and the language from it, and
+  stores only a keyed hash of the path. Nothing leaves your computer that a WakaTime
+  heartbeat wouldn't carry; less, in fact.
+- To tell diffs apart, the extension hashes both sides locally. That hash is never sent.
+
+## Install
+
+```sh
+cd adapters/vscode
+npm install
+npm run compile
+npx @vscode/vsce package      # makes hindsight-0.1.0.vsix
+code --install-extension hindsight-0.1.0.vsix
+```
+
+For development, open `adapters/vscode` in VS Code and press F5.
+
+The daemon must have run once (`hindsight-daemon run`) so its `local-token` exists. The
+extension finds it where the daemon keeps it:
+
+| OS      | Data directory                                         |
+| ------- | ------------------------------------------------------ |
+| Windows | `%LOCALAPPDATA%\hackclub\hindsight\data`               |
+| macOS   | `~/Library/Application Support/org.hackclub.hindsight` |
+| Linux   | `$XDG_DATA_HOME/hindsight` (`~/.local/share/hindsight`) |
+
+`HINDSIGHT_DATA_DIR` and `HINDSIGHT_PORT` are respected, as are the `hindsight.dataDir` and
+`hindsight.port` settings. With VS Code Remote (SSH, WSL, containers), the extension runs on
+your side, next to the daemon.
+
+## Status bar
+
+The eye in the status bar shows your effort today (Hands-on + Watching) on the project you're
+in: the git repo of the file you have open, else the workspace folder. Point at it for the
+effort ring, drawn like the dashboard's in your theme's colours. Click it to refresh. A
+closed eye means it can't reach the daemon; edits made meanwhile are kept and sent for up to
+9 minutes.
+
+**Hindsight: Show Log** says what the extension is connected to. Turn the eye off with
+`hindsight.statusBar`, or the whole extension with `hindsight.enabled`.
+
+The ring uses [Geist](https://github.com/vercel/geist-font), like the dashboard, under the
+SIL Open Font License (`media/GEIST-LICENSE.txt`).
+
+## Tests
+
+```sh
+npm test
+```

@@ -1,5 +1,7 @@
 //! WakaTime-compatible heartbeat endpoints, so existing WakaTime / Hackatime editor
-//! plugins can point at the daemon:
+//! plugins can point at the daemon. Legacy: the Hindsight editor extension (`editor`)
+//! reports what was typed, which heartbeats can't, and doesn't take over the user's real
+//! WakaTime tracking.
 //!
 //! ```ini
 //! # ~/.wakatime.cfg
@@ -8,8 +10,11 @@
 //! api_key = <contents of the daemon's local-token file>
 //! ```
 //!
-//! Heartbeats become `EditorActivity` events. The entity (file path / domain) is hashed;
-//! the raw path is never stored.
+//! A heartbeat for an edit (a save, or lines you changed) becomes an `EditorActivity` event,
+//! which is a contribution. Plugins also send heartbeats when you only open a file or move
+//! the cursor: those become `UserActive`, presence like scrolling, so clicking through files
+//! doesn't earn time on its own. Heartbeats for the editor's AI writing code are dropped.
+//! The entity (file path / domain) is hashed; the raw path is never stored.
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -35,6 +40,19 @@ pub struct Heartbeat {
     pub project: Option<String>,
     pub language: Option<String>,
     pub category: Option<String>,
+    /// The file was saved.
+    pub is_write: Option<bool>,
+    /// Lines a person changed since the last heartbeat (newer plugins, which tell them
+    /// apart from lines an AI changed).
+    pub human_line_changes: Option<i64>,
+}
+
+impl Heartbeat {
+    /// Whether this heartbeat is for an edit, rather than opening a file or moving around
+    /// in it.
+    fn is_edit(&self) -> bool {
+        self.is_write == Some(true) || self.human_line_changes.is_some_and(|n| n != 0)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,12 +72,13 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-/// Map a heartbeat to an event, or explain why it was rejected.
+/// Map a heartbeat to an event (`None`: accepted, but not worth storing), or explain why it
+/// was rejected.
 pub fn to_event(
     hb: &Heartbeat,
     now: DateTime<Utc>,
     hasher: &hindsight_core::privacy::Hasher,
-) -> Result<Event, &'static str> {
+) -> Result<Option<Event>, &'static str> {
     let ts = match hb.time {
         Some(t) if t.is_finite() => {
             let ms = (t * 1000.0) as i64;
@@ -78,14 +97,20 @@ pub fn to_event(
     }
 
     let category = hb.category.as_deref().unwrap_or("coding");
+    if category == "ai coding" {
+        // The editor's AI wrote it: not a sign of a person at all.
+        return Ok(None);
+    }
     let kind = if hb.kind.as_deref() == Some("domain")
         || matches!(category, "browsing" | "researching" | "learning")
     {
         EventKind::BrowserResearch
     } else if category == "code reviewing" {
         EventKind::DiffReviewed
-    } else {
+    } else if hb.is_edit() {
         EventKind::EditorActivity
+    } else {
+        EventKind::UserActive
     };
 
     let mut meta = EventMeta::default();
@@ -101,9 +126,22 @@ pub fn to_event(
     } else {
         Source::Editor
     };
-    Ok(Event::new(ts, source, kind)
-        .with_project(hb.project.clone())
-        .with_meta(meta))
+    Ok(Some(
+        Event::new(ts, source, kind)
+            .with_project(hb.project.clone())
+            .with_meta(meta),
+    ))
+}
+
+/// Store `event` (if any) and return the id to report: plugins expect one either way.
+fn store(s: &AppState, event: Option<Event>) -> Result<Uuid, ApiError> {
+    match event {
+        Some(event) => {
+            s.db.insert_event(&event)?;
+            Ok(event.id)
+        }
+        None => Ok(Uuid::now_v7()),
+    }
 }
 
 fn accepted_body(hb: &Heartbeat, id: Uuid) -> Value {
@@ -126,8 +164,8 @@ async fn single(
     match body {
         OneOrMany::One(hb) => {
             let event = to_event(&hb, now, &hasher).map_err(ApiError::bad_request)?;
-            s.db.insert_event(&event)?;
-            Ok((StatusCode::CREATED, Json(accepted_body(&hb, event.id))))
+            let id = store(&s, event)?;
+            Ok((StatusCode::CREATED, Json(accepted_body(&hb, id))))
         }
         OneOrMany::Many(list) => bulk_inner(&s, &list, now, &hasher),
     }
@@ -154,8 +192,8 @@ fn bulk_inner(
     for hb in list {
         match to_event(hb, now, hasher) {
             Ok(event) => {
-                s.db.insert_event(&event)?;
-                responses.push(json!([accepted_body(hb, event.id), 201]));
+                let id = store(s, event)?;
+                responses.push(json!([accepted_body(hb, id), 201]));
             }
             Err(msg) => responses.push(json!([{ "error": msg }, 400])),
         }
@@ -212,6 +250,7 @@ mod tests {
             now,
             &hasher(),
         )
+        .unwrap()
         .unwrap();
         assert_eq!(e.kind, EventKind::EditorActivity);
         assert_eq!(e.source, Source::Editor);
@@ -221,6 +260,49 @@ mod tests {
         assert!(!json.contains("lib.rs") && !json.contains("/home/me"));
     }
 
+    /// The kind a heartbeat becomes, if it is stored at all.
+    fn kind_of(v: Value) -> Option<EventKind> {
+        to_event(&hb(v), Utc::now(), &hasher())
+            .unwrap()
+            .map(|e| e.kind)
+    }
+
+    #[test]
+    fn opening_a_file_or_moving_around_in_it_is_only_presence() {
+        let file = json!({"entity": "src/lib.rs", "type": "file", "lineno": 40});
+        assert_eq!(kind_of(file.clone()), Some(EventKind::UserActive));
+        let mut not_saved = file.clone();
+        not_saved["is_write"] = json!(false);
+        assert_eq!(kind_of(not_saved), Some(EventKind::UserActive));
+        let mut typed = file.clone();
+        typed["human_line_changes"] = json!(3);
+        assert_eq!(kind_of(typed), Some(EventKind::EditorActivity));
+        let mut untouched = file;
+        untouched["human_line_changes"] = json!(0);
+        assert_eq!(kind_of(untouched), Some(EventKind::UserActive));
+    }
+
+    #[test]
+    fn presence_from_the_editor_keeps_its_project_and_language() {
+        let e = to_event(
+            &hb(json!({"entity": "src/lib.rs", "type": "file", "project": "proj"})),
+            Utc::now(),
+            &hasher(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(e.source, Source::Editor);
+        assert_eq!(e.project.as_deref(), Some("proj"));
+        assert_eq!(e.meta.language.as_deref(), Some("Rust"));
+        assert!(!e.is_contribution());
+    }
+
+    #[test]
+    fn the_editors_ai_writing_code_is_not_stored() {
+        let ai = json!({"entity": "a.rs", "category": "ai coding", "is_write": true});
+        assert_eq!(kind_of(ai), None);
+    }
+
     #[test]
     fn domain_heartbeat_is_browser_research() {
         let e = to_event(
@@ -228,6 +310,7 @@ mod tests {
             Utc::now(),
             &hasher(),
         )
+        .unwrap()
         .unwrap();
         assert_eq!(e.kind, EventKind::BrowserResearch);
         assert!(!serde_json::to_string(&e).unwrap().contains("docs.rs"));
@@ -240,6 +323,7 @@ mod tests {
             Utc::now(),
             &hasher(),
         )
+        .unwrap()
         .unwrap();
         assert_eq!(e.kind, EventKind::DiffReviewed);
     }
@@ -256,7 +340,9 @@ mod tests {
     #[test]
     fn missing_time_defaults_to_now() {
         let now = Utc::now();
-        let e = to_event(&hb(json!({"entity": "a"})), now, &hasher()).unwrap();
+        let e = to_event(&hb(json!({"entity": "a"})), now, &hasher())
+            .unwrap()
+            .unwrap();
         assert_eq!(e.ts, now);
     }
 

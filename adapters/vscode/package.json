@@ -1,0 +1,85 @@
+{
+  "name": "hindsight",
+  "displayName": "Hindsight",
+  "description": "Counts your hand coding and diff reviews in Hindsight, the attention-based time tracker for Hack Club.",
+  "version": "0.2.0",
+  "publisher": "hackclub",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MIXIDtheSilly/Hindsight"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "time tracking",
+    "hack club",
+    "wakatime",
+    "claude code"
+  ],
+  "main": "./out/src/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "hindsight.showLog",
+        "title": "Hindsight: Show Log"
+      },
+      {
+        "command": "hindsight.refresh",
+        "title": "Hindsight: Reconnect to the Daemon"
+      }
+    ],
+    "configuration": {
+      "title": "Hindsight",
+      "properties": {
+        "hindsight.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Send your edits and diff reviews to the local Hindsight daemon."
+        },
+        "hindsight.statusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the effort on the current project today in the status bar."
+        },
+        "hindsight.dataDir": {
+          "type": "string",
+          "default": "",
+          "description": "The daemon's data directory (holds local-token). Empty: HINDSIGHT_DATA_DIR, or the daemon's default."
+        },
+        "hindsight.port": {
+          "type": "number",
+          "default": 0,
+          "description": "The daemon's local API port. 0: HINDSIGHT_PORT, or 5292."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "tsc -p . && node --test out/test/logic.test.js",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "20.17.6",
+    "@types/vscode": "1.85.0",
+    "typescript": "5.6.3"
+  }
+}

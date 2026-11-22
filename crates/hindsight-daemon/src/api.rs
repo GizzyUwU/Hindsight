@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::config::{Config, Device};
 use crate::db::Db;
 use crate::history::{self, HistoryPayload, Settings};
-use crate::{byte, git, recap, sync, wakatime};
+use crate::{byte, editor, git, recap, sync, wakatime};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -66,6 +66,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/status", get(status))
         .route("/v1/events", post(post_events))
+        .route("/v1/editor", post(editor::post))
         .route("/v1/checkins", post(post_checkin))
         .route("/v1/notes", post(post_note))
         .route("/v1/snapshot", post(post_snapshot))
@@ -327,8 +328,12 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
     let cc_seen =
         s.db.last_event_ts(&["prompt_submitted", "tool_used"], Some("claude_code"))?;
     let hooks = claude_hooks_installed();
-    let editor_seen =
-        s.db.last_event_ts(&["editor_activity", "diff_reviewed"], Some("editor"))?;
+    // From the Hindsight extension, or a WakaTime plugin (whose heartbeats that aren't
+    // edits are stored as presence, see `wakatime`).
+    let editor_seen = s.db.last_event_ts(
+        &["editor_activity", "diff_reviewed", "user_active"],
+        Some("editor"),
+    )?;
     let browser_seen = s.db.last_event_ts(&["browser_research"], None)?;
     let commit_seen = s.db.last_event_ts(&["commit"], None)?;
 
@@ -368,9 +373,9 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
             id: "editor",
             name: "Editor plugin",
             detail: if recent(editor_seen) {
-                "WakaTime-compatible heartbeats arriving".into()
+                "Editor activity arriving".into()
             } else {
-                "Point a WakaTime plugin at the daemon".into()
+                "Install the Hindsight extension for VS Code".into()
             },
             connected: recent(editor_seen),
             last_seen: editor_seen,

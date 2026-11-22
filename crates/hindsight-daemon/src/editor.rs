@@ -1,0 +1,245 @@
+//! `POST /v1/editor`: what the Hindsight editor extension saw, in its own terms.
+//!
+//! Unlike a WakaTime heartbeat, which fires when you open a file or move the cursor, the
+//! extension only reports two things, and says exactly how much happened:
+//!
+//! * `edit`: you changed a file. It counts the characters you typed (keystroke-sized
+//!   changes, key auto-repeat left out) apart from everything else (pastes, completions,
+//!   snippets, the agent rewriting an open file). The event carries the total as `text_len`
+//!   and the typed share as `typed_permille`, so an edit is judged like a prompt: a few
+//!   typed characters reach only a minute (see `hindsight_core::attention`).
+//! * `review`: you spent a while looking at a diff you hadn't looked at yet.
+//!
+//! The extension sends the file's path so the daemon can name the project and language and
+//! key-hash the path. The path itself is never stored.
+
+use std::path::Path;
+
+use axum::extract::State;
+use axum::Json;
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use hindsight_core::privacy::{typed_permille, Hasher};
+use hindsight_core::{Event, EventKind, EventMeta, Source};
+use serde::Deserialize;
+
+use crate::api::PROJECT_LOOKBACK_MIN;
+use crate::api::{ApiError, AppState};
+use crate::{git, hook};
+
+/// Most reports in one request.
+pub const MAX_REPORTS: usize = 200;
+/// How late a report may arrive: the extension batches edits for a few seconds, and holds
+/// them while the daemon is restarting.
+const MAX_AGE_MIN: i64 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKind {
+    Edit,
+    Review,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditorReport {
+    pub kind: ReportKind,
+    /// When it happened (for an edit, the last change in the batch), unix milliseconds.
+    /// Defaults to now.
+    pub ts: Option<i64>,
+    /// Absolute path of the file. Hashed, never stored.
+    pub file: Option<String>,
+    /// The editor's workspace folder holding the file, used to name the project when the
+    /// file isn't in a git repo. Never stored.
+    pub workspace: Option<String>,
+    /// Characters you typed.
+    #[serde(default)]
+    pub typed_chars: u32,
+    /// Characters changed some other way: pasted, completed, or rewritten from outside.
+    #[serde(default)]
+    pub other_chars: u32,
+}
+
+/// The project a report belongs to: the file's git repo, else its workspace folder, else
+/// the folder it's in.
+fn project(r: &EditorReport) -> Option<String> {
+    let dir = r.file.as_deref().map(Path::new).and_then(Path::parent);
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    if let Some(root) = dir.and_then(git::repo_root) {
+        return name(&root);
+    }
+    r.workspace
+        .as_deref()
+        .map(Path::new)
+        .and_then(name)
+        .or_else(|| dir.and_then(name))
+}
+
+/// Map a report to an event, or explain why it was rejected.
+pub fn to_event(
+    r: &EditorReport,
+    now: DateTime<Utc>,
+    hasher: &Hasher,
+) -> Result<Event, &'static str> {
+    let ts = match r.ts {
+        Some(ms) => Utc.timestamp_millis_opt(ms).single().ok_or("invalid ts")?,
+        None => now,
+    };
+    if ts > now + Duration::minutes(1) {
+        return Err("ts is in the future");
+    }
+    if ts < now - Duration::minutes(MAX_AGE_MIN) {
+        return Err("ts is too old");
+    }
+
+    let mut meta = EventMeta::default();
+    let kind = match r.kind {
+        ReportKind::Edit => {
+            let total = r.typed_chars.saturating_add(r.other_chars);
+            if total == 0 {
+                return Err("an edit must change something");
+            }
+            meta.text_len = Some(total);
+            meta.typed_permille = typed_permille(r.typed_chars, total);
+            EventKind::EditorActivity
+        }
+        ReportKind::Review => {
+            if r.typed_chars != 0 || r.other_chars != 0 {
+                return Err("a review has no character counts");
+            }
+            EventKind::DiffReviewed
+        }
+    };
+    if let Some(file) = r.file.as_deref() {
+        meta.entity_hash = Some(hasher.hash(file));
+        meta.language = hook::language_from_path(file).map(str::to_string);
+    }
+    Ok(Event::new(ts, Source::Editor, kind)
+        .with_project(project(r))
+        .with_meta(meta))
+}
+
+pub async fn post(
+    State(s): State<AppState>,
+    Json(reports): Json<Vec<EditorReport>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if reports.len() > MAX_REPORTS {
+        return Err(ApiError::bad_request(format!(
+            "too many reports in one request (max {MAX_REPORTS})"
+        )));
+    }
+    let hasher = s.db.hasher()?;
+    let now = Utc::now();
+    // All or nothing, like `/v1/events`: the extension retries the whole batch.
+    let mut events = reports
+        .iter()
+        .map(|r| to_event(r, now, &hasher))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ApiError::bad_request)?;
+    // An untitled buffer, or a file outside any folder: the project you were last in.
+    if events.iter().any(|e| e.project.is_none()) {
+        let recent =
+            s.db.recent_project(now - Duration::minutes(PROJECT_LOOKBACK_MIN))?;
+        for e in events.iter_mut().filter(|e| e.project.is_none()) {
+            e.project = recent.clone();
+        }
+    }
+    for e in &events {
+        s.db.insert_event(e)?;
+    }
+    Ok(Json(serde_json::json!({ "accepted": events.len() })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn hasher() -> Hasher {
+        Hasher::new([5; 32])
+    }
+
+    fn report(v: Value) -> EditorReport {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn event(v: Value) -> Result<Event, &'static str> {
+        to_event(&report(v), Utc::now(), &hasher())
+    }
+
+    #[test]
+    fn an_edit_says_how_much_was_typed() {
+        let e = event(json!({
+            "kind": "edit", "file": "/home/me/notes/src/lib.rs",
+            "typed_chars": 30, "other_chars": 90
+        }))
+        .unwrap();
+        assert_eq!(e.kind, EventKind::EditorActivity);
+        assert_eq!(e.source, Source::Editor);
+        assert_eq!(e.meta.text_len, Some(120));
+        assert_eq!(e.meta.typed_permille, Some(250));
+        assert_eq!(e.meta.language.as_deref(), Some("Rust"));
+        assert!(e.meta.entity_hash.is_some());
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(!json.contains("lib.rs") && !json.contains("/home/me"));
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_is_rejected() {
+        assert!(event(json!({"kind": "edit", "file": "a.rs"})).is_err());
+    }
+
+    #[test]
+    fn a_review_is_diff_reviewed_without_counts() {
+        let e = event(json!({"kind": "review", "file": "a.rs"})).unwrap();
+        assert_eq!(e.kind, EventKind::DiffReviewed);
+        assert_eq!(e.meta.text_len, None);
+        assert!(event(json!({"kind": "review", "typed_chars": 5})).is_err());
+    }
+
+    #[test]
+    fn the_project_is_the_workspace_folder_outside_a_repo() {
+        let dir = std::env::temp_dir().join(format!("hs-editor-{}", uuid::Uuid::now_v7()));
+        let file = dir.join("deep").join("x.py");
+        let r = report(json!({
+            "kind": "edit", "typed_chars": 1,
+            "file": file.to_string_lossy(), "workspace": dir.to_string_lossy()
+        }));
+        assert_eq!(
+            project(&r),
+            dir.file_name().map(|n| n.to_string_lossy().into_owned())
+        );
+        let bare =
+            report(json!({"kind": "edit", "typed_chars": 1, "file": file.to_string_lossy()}));
+        assert_eq!(project(&bare).as_deref(), Some("deep"));
+    }
+
+    #[test]
+    fn the_project_is_the_repo_when_there_is_one() {
+        let dir = std::env::temp_dir().join(format!("hs-editor-{}", uuid::Uuid::now_v7()));
+        let repo = dir.join("myrepo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let r = report(json!({
+            "kind": "edit", "typed_chars": 1,
+            "file": repo.join("src").join("a.rs").to_string_lossy(),
+            "workspace": dir.to_string_lossy()
+        }));
+        assert_eq!(project(&r).as_deref(), Some("myrepo"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_odd_times() {
+        assert!(serde_json::from_value::<EditorReport>(
+            json!({"kind": "edit", "typed_chars": 1, "text": "fn main() {}"})
+        )
+        .is_err());
+        let now = Utc::now();
+        let late = (now - Duration::minutes(30)).timestamp_millis();
+        let soon = (now + Duration::minutes(5)).timestamp_millis();
+        assert!(event(json!({"kind": "edit", "typed_chars": 1, "ts": late})).is_err());
+        assert!(event(json!({"kind": "edit", "typed_chars": 1, "ts": soon})).is_err());
+        let recent = (now - Duration::seconds(20)).timestamp_millis();
+        let e = event(json!({"kind": "edit", "typed_chars": 1, "ts": recent})).unwrap();
+        assert_eq!(e.ts.timestamp_millis(), recent);
+    }
+}

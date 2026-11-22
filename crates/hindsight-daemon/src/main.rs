@@ -15,6 +15,7 @@ mod api;
 mod byte;
 mod config;
 mod db;
+mod editor;
 mod git;
 mod history;
 mod hook;
