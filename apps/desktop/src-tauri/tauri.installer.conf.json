@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": ["binaries/hindsight-daemon"],
+    "resources": {
+      "binaries/hindsight-vscode.vsix": "hindsight-vscode.vsix"
+    },
+    "macOS": {
+      "signingIdentity": "-"
+    }
+  }
+}

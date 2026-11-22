@@ -2,6 +2,9 @@
 //!
 //! The app is a thin client of the local daemon (`hindsight-daemon run`). It reads the
 //! daemon's token file and talks to `127.0.0.1` itself, so the webview never sees the token.
+//! An installed app also keeps the daemon running and starts at login (see `supervisor`).
+
+mod supervisor;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -12,12 +15,19 @@ use hindsight_core::api::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
 use uuid::Uuid;
 
-const DEFAULT_PORT: u16 = 5292;
+use crate::supervisor::Supervisor;
+
+/// The name the app starts at login under (Windows' `Run` key). The uninstaller removes the
+/// value of this name, so it must stay the product name.
+const LOGIN_NAME: &str = "Hindsight";
+/// Passed when the app starts at login: it goes straight to the tray.
+const AUTOSTART_ARG: &str = "--autostart";
 const POLL_INTERVAL: Duration = Duration::from_secs(20);
 const WINDOW_MARGIN: i32 = 16;
 
@@ -74,6 +84,7 @@ struct AppState {
     slow_client: reqwest::Client,
     /// The last Slack profile looked up, so Cachet is asked once per session.
     slack: Mutex<Option<SlackProfile>>,
+    supervisor: Supervisor,
 }
 
 impl AppState {
@@ -89,6 +100,7 @@ impl AppState {
         Self {
             prompt: Mutex::new(None),
             slack: Mutex::new(None),
+            supervisor: Supervisor::new(data_dir()),
             client,
             slow_client,
         }
@@ -128,12 +140,8 @@ impl Daemon {
         let dir = data_dir().ok_or("no home directory")?;
         let token = std::fs::read_to_string(dir.join("local-token"))
             .map_err(|_| "the Hindsight daemon has not run yet (start `hindsight-daemon run`)")?;
-        let port = std::env::var("HINDSIGHT_PORT")
-            .ok()
-            .and_then(|p| p.trim().parse().ok())
-            .unwrap_or(DEFAULT_PORT);
         Ok(Self {
-            base: format!("http://127.0.0.1:{port}"),
+            base: format!("http://127.0.0.1:{}", supervisor::port()),
             token: token.trim().to_string(),
         })
     }
@@ -391,6 +399,29 @@ async fn get_status(state: State<'_, AppState>) -> Result<DaemonStatus, String> 
     get_json(&state.client, "/v1/status").await
 }
 
+/// Mirrors `DaemonInfo` in `src/lib/api.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonInfo {
+    /// The app keeps the daemon running (an installed app).
+    pub managed: bool,
+    /// How to run the daemon in a terminal, e.g. for `login`.
+    pub command: String,
+}
+
+#[tauri::command]
+fn daemon_info(state: State<'_, AppState>) -> DaemonInfo {
+    DaemonInfo {
+        managed: state.supervisor.manages(),
+        command: supervisor::cli_command(),
+    }
+}
+
+/// Start the daemon now if the app manages it and it isn't running. True if it was started.
+#[tauri::command]
+fn start_daemon(state: State<'_, AppState>) -> Result<bool, String> {
+    state.supervisor.ensure_running()
+}
+
 /// Open Byte in note mode (the dashboard's "Write a note").
 #[tauri::command]
 fn open_note(app: AppHandle) {
@@ -467,7 +498,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Hindsight", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &sep, &snapshot, &note, &snooze, &sep2, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &sep, &snapshot, &note, &snooze, &sep2])?;
+    // Only an installed app starts at login; a development build would register target/debug.
+    if supervisor::installed() {
+        let on = app.autolaunch().is_enabled().unwrap_or(false);
+        let login =
+            CheckMenuItem::with_id(app, "autostart", "Start at login", true, on, None::<&str>)?;
+        menu.append(&login)?;
+        app.manage(LoginItem(login));
+    }
+    menu.append(&quit)?;
 
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("Hindsight")
@@ -490,6 +530,7 @@ fn handle_menu(app: &AppHandle, event: MenuEvent) {
         }
         "note" => show_byte(app, BytePrompt::note()),
         "open" => show_main(app),
+        "autostart" => toggle_start_at_login(app),
         "quit" => app.exit(0),
         other => {
             let Some(minutes) = other
@@ -500,6 +541,45 @@ fn handle_menu(app: &AppHandle, event: MenuEvent) {
             };
             let app = app.clone();
             tauri::async_runtime::spawn(async move { snooze(&app, minutes).await });
+        }
+    }
+}
+
+/// The tray's "Start at login" item.
+struct LoginItem(CheckMenuItem<tauri::Wry>);
+
+fn toggle_start_at_login(app: &AppHandle) {
+    let autolaunch = app.autolaunch();
+    let on = !autolaunch.is_enabled().unwrap_or(false);
+    let result = if on {
+        autolaunch.enable()
+    } else {
+        autolaunch.disable()
+    };
+    if result.is_ok() {
+        if let Some(dir) = data_dir() {
+            supervisor::remember_login_choice(&dir, on);
+        }
+    }
+    // Show the real state, whether or not the change worked.
+    if let Some(item) = app.try_state::<LoginItem>() {
+        let _ = item.0.set_checked(autolaunch.is_enabled().unwrap_or(false));
+    }
+}
+
+/// An installed app starts at login unless the user turned that off.
+fn ensure_start_at_login(app: &AppHandle) {
+    if !supervisor::installed() {
+        return;
+    }
+    let Some(dir) = data_dir() else { return };
+    if supervisor::login_disabled_by_user(&dir) {
+        return;
+    }
+    let autolaunch = app.autolaunch();
+    if !supervisor::login_registered(LOGIN_NAME, || autolaunch.is_enabled().unwrap_or(false)) {
+        if let Err(e) = autolaunch.enable() {
+            eprintln!("hindsight-desktop: could not start at login: {e}");
         }
     }
 }
@@ -533,6 +613,10 @@ fn spawn_poller(app: AppHandle) {
                 }
                 Ok(_) => warned = false,
                 Err(e) => {
+                    // An installed app restarts a daemon that stopped.
+                    if let Err(e) = state.supervisor.ensure_running() {
+                        eprintln!("hindsight-desktop: {e}");
+                    }
                     if !warned {
                         eprintln!("hindsight-desktop: daemon not reachable yet: {e}");
                         warned = true;
@@ -548,6 +632,17 @@ fn spawn_poller(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Opening Hindsight again (Start menu, a shortcut) shows the running one's dashboard
+        // instead of starting a second tray icon.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app);
+        }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name(LOGIN_NAME)
+                .arg(AUTOSTART_ARG)
+                .build(),
+        )
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             get_byte_prompt,
@@ -562,7 +657,9 @@ pub fn run() {
             get_slack_profile,
             open_note,
             take_snapshot,
-            snooze_byte
+            snooze_byte,
+            daemon_info,
+            start_daemon
         ])
         // Closing a window only hides it: the app lives in the tray until "Quit".
         .on_window_event(|window, event| {
@@ -585,6 +682,21 @@ pub fn run() {
                 let _ = w.set_title_bar_style(tauri::TitleBarStyle::Overlay);
                 let _ = w.set_title("");
             }
+            // Started at login: stay in the tray. Opened by hand: show the dashboard.
+            if !std::env::args().any(|a| a == AUTOSTART_ARG) {
+                show_main(app.handle());
+            }
+            ensure_start_at_login(app.handle());
+            let state = app.state::<AppState>();
+            if let Err(e) = state.supervisor.ensure_running() {
+                eprintln!("hindsight-desktop: {e}");
+            }
+            let vsix = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|d| d.join("hindsight-vscode.vsix"));
+            state.supervisor.connect_tools(vsix);
             build_tray(app.handle())?;
             spawn_poller(app.handle().clone());
             Ok(())

@@ -33,6 +33,9 @@ mistaken for you. A held-down key counts 3 times, not 30 times a second.
 
 ## Install
 
+The Hindsight installer installs the extension into VS Code and Cursor for you (see
+[INSTALL.md](../../INSTALL.md)). By hand:
+
 ```sh
 cd adapters/vscode
 npm install

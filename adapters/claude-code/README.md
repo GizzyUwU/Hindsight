@@ -7,6 +7,10 @@ records a privacy-safe event in the local database.
 
 ## Install
 
+The Hindsight installer does this for you (see [INSTALL.md](../../INSTALL.md)), and so does
+`hindsight-daemon connect` with a daemon you built yourself: it merges these hooks into
+`~/.claude/settings.json` with the daemon's full path. By hand:
+
 1. Install `hindsight-daemon` and make sure it is on your `PATH`
    (`cargo install --path crates/hindsight-daemon` from the repo root).
 2. Merge [`hooks.json`](hooks.json) into your Claude Code settings:

@@ -7,6 +7,8 @@
 //! * `login`  – link this device to your Hindsight account (device-code flow)
 //! * `git-hook` – record the commit just made (run by the `post-commit` hook)
 //! * `install-git-hook` – add that hook to a repo
+//! * `connect` / `disconnect` – hook this daemon into Claude Code, OpenCode and VS Code, or
+//!   take it out again (run by the installer and the desktop app)
 //!
 //! Designed for old laptops: single-threaded runtime, a small SQLite cache, no screen
 //! capture, and no work at all between events.
@@ -14,6 +16,7 @@
 mod api;
 mod byte;
 mod config;
+mod connect;
 mod db;
 mod editor;
 mod git;
@@ -87,6 +90,17 @@ enum Command {
     /// Print what presence sees every second (focused app, idle time) without recording
     /// anything, to check it works on this desktop. Ctrl+C stops it.
     Presence,
+    /// Hook this daemon into the tools you have installed: Claude Code's hooks, the OpenCode
+    /// plugin, and the VS Code / Cursor extension. Safe to run again; changes only what's
+    /// missing or points at another copy of the daemon.
+    Connect {
+        /// The extension package (`.vsix`) to install into VS Code and Cursor.
+        #[arg(long)]
+        vscode_extension: Option<std::path::PathBuf>,
+    },
+    /// Remove what `connect` added. Commit hooks in your repos stay; they do nothing once
+    /// the daemon is gone.
+    Disconnect,
 }
 
 fn main() {
@@ -166,6 +180,19 @@ fn real_main(cli: Cli) -> Result<()> {
             }
             if let Some(project) = hook::project_from_cwd(&root.to_string_lossy()) {
                 Db::open(&cfg.db_path())?.upsert_repo(&project, &root.to_string_lossy())?;
+            }
+            Ok(())
+        }
+        Command::Connect { vscode_extension } => {
+            let exe = std::env::current_exe().context("finding this binary")?;
+            if !connect::connect(&exe, vscode_extension.as_deref())? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Disconnect => {
+            if !connect::disconnect()? {
+                std::process::exit(1);
             }
             Ok(())
         }

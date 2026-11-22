@@ -1,0 +1,826 @@
+//! `hindsight-daemon connect` / `disconnect`: hook this daemon into the tools it records.
+//!
+//! The installer runs `connect` after installing and the desktop app runs it at every start,
+//! so a tool installed later is picked up; the uninstaller runs `disconnect`. Only tools that
+//! are installed are touched, and `connect` writes nothing when a tool is already connected.
+//!
+//! * **Claude Code**: the hooks from `adapters/claude-code/hooks.json`, merged into
+//!   `~/.claude/settings.json` with this binary's full path (so nothing has to be on `PATH`).
+//! * **OpenCode**: the plugin from `adapters/opencode`, written to its global plugins
+//!   directory, with a `daemon-path` file naming this binary.
+//! * **VS Code and Cursor**: the extension package given with `--vscode-extension`, through
+//!   the editor's own `--install-extension`.
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use serde_json::{Map, Value};
+
+/// What happened to one tool.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Connected(String),
+    AlreadyConnected,
+    Disconnected(String),
+    NotConnected,
+    NotInstalled,
+    /// Installed, but left alone; says why.
+    Skipped(String),
+}
+
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Outcome::Connected(how) => write!(f, "connected: {how}"),
+            Outcome::AlreadyConnected => f.write_str("already connected"),
+            Outcome::Disconnected(how) => write!(f, "disconnected: {how}"),
+            Outcome::NotConnected => f.write_str("not connected"),
+            Outcome::NotInstalled => f.write_str("not installed"),
+            Outcome::Skipped(why) => write!(f, "skipped: {why}"),
+        }
+    }
+}
+
+/// Where each tool keeps its configuration.
+struct Places {
+    home: PathBuf,
+    claude: PathBuf,
+    opencode: PathBuf,
+}
+
+impl Places {
+    fn detect() -> Result<Self> {
+        let home = directories::BaseDirs::new()
+            .context("could not determine a home directory")?
+            .home_dir()
+            .to_path_buf();
+        let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".claude"));
+        // OpenCode follows XDG on every OS, Windows included.
+        let opencode = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"))
+            .join("opencode");
+        Ok(Places {
+            home,
+            claude,
+            opencode,
+        })
+    }
+}
+
+/// `hindsight-daemon connect`. Returns false when a tool failed.
+pub fn connect(exe: &Path, vsix: Option<&Path>) -> Result<bool> {
+    let places = Places::detect()?;
+    let mut steps = vec![
+        ("Claude Code", connect_claude(&places.claude, exe)),
+        ("OpenCode", connect_opencode(&places.opencode, exe)),
+    ];
+    for editor in &EDITORS {
+        steps.push((editor.name, connect_editor(editor, &places.home, vsix)));
+    }
+    Ok(report(&steps))
+}
+
+/// `hindsight-daemon disconnect`. Returns false when a tool failed.
+pub fn disconnect() -> Result<bool> {
+    let places = Places::detect()?;
+    let mut steps = vec![
+        ("Claude Code", disconnect_claude(&places.claude)),
+        ("OpenCode", disconnect_opencode(&places.opencode)),
+    ];
+    for editor in &EDITORS {
+        steps.push((editor.name, disconnect_editor(editor, &places.home)));
+    }
+    Ok(report(&steps))
+}
+
+fn report(steps: &[(&str, Result<Outcome>)]) -> bool {
+    let mut ok = true;
+    for (tool, result) in steps {
+        match result {
+            Ok(outcome) => println!("{tool:<12} {outcome}"),
+            Err(e) => {
+                ok = false;
+                println!("{tool:<12} failed: {e:#}");
+            }
+        }
+    }
+    ok
+}
+
+/// Replace `path` in one step, so a crash never leaves half a file.
+fn write_atomic(path: &Path, contents: &str) -> Result<()> {
+    let tmp = path.with_extension("hindsight-tmp");
+    std::fs::write(&tmp, contents).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+fn read_optional(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+// ---- Claude Code --------------------------------------------------------------------------
+
+const CLAUDE_HOOKS: &str = include_str!("../../../adapters/claude-code/hooks.json");
+
+/// The hook command for this binary. Claude Code runs hooks in a POSIX shell (Git Bash on
+/// Windows), where forward slashes work and backslashes would need escaping.
+pub fn hook_command(exe: &Path) -> String {
+    let exe = exe.to_string_lossy().replace('\\', "/");
+    format!("\"{exe}\" emit --source claude-code")
+}
+
+/// A hook that runs some `hindsight-daemon emit`: ours, from this binary, an older install or
+/// a hand-written `hindsight-daemon emit` on `PATH`. Connecting replaces them all, so no
+/// prompt is ever recorded twice.
+fn is_our_hook(hook: &Value) -> bool {
+    hook.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.contains("hindsight-daemon") && c.contains(" emit"))
+}
+
+/// Remove our hooks, and the groups and events they leave empty. True if any were removed.
+fn strip_claude_hooks(settings: &mut Map<String, Value>) -> bool {
+    let Some(Value::Object(hooks)) = settings.get_mut("hooks") else {
+        return false;
+    };
+    let mut removed = false;
+    hooks.retain(|_, groups| {
+        let Value::Array(groups) = groups else {
+            return true;
+        };
+        let had = groups.len();
+        groups.retain_mut(|group| {
+            let Some(Value::Array(list)) = group.get_mut("hooks") else {
+                return true;
+            };
+            let before = list.len();
+            list.retain(|h| !is_our_hook(h));
+            removed |= list.len() != before;
+            !(before > 0 && list.is_empty())
+        });
+        !(had > 0 && groups.is_empty())
+    });
+    if removed && hooks.is_empty() {
+        settings.remove("hooks");
+    }
+    removed
+}
+
+fn add_claude_hooks(settings: &mut Map<String, Value>, command: &str) -> Result<()> {
+    let template: Value = serde_json::from_str(CLAUDE_HOOKS).context("hooks.json")?;
+    let Some(events) = template.get("hooks").and_then(Value::as_object) else {
+        bail!("hooks.json has no hooks");
+    };
+    let hooks = settings
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(hooks) = hooks else {
+        bail!("\"hooks\" in settings.json is not an object; left it alone");
+    };
+    for (event, groups) in events {
+        let list = hooks
+            .entry(event.clone())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Value::Array(list) = list else {
+            bail!("hooks.{event} in settings.json is not a list; left it alone");
+        };
+        for group in groups.as_array().into_iter().flatten() {
+            let mut group = group.clone();
+            if let Some(Value::Array(inner)) = group.get_mut("hooks") {
+                for hook in inner {
+                    hook["command"] = Value::String(command.to_string());
+                }
+            }
+            list.push(group);
+        }
+    }
+    Ok(())
+}
+
+fn parse_settings(raw: &str, path: &Path) -> Result<Map<String, Value>> {
+    // Editors on Windows sometimes save a byte order mark; JSON parsers reject it.
+    let raw = raw.trim_start_matches('\u{feff}');
+    if raw.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    match serde_json::from_str(raw) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => bail!("{} is not a JSON object; left it alone", path.display()),
+        Err(e) => bail!("{} is not valid JSON ({e}); left it alone", path.display()),
+    }
+}
+
+fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<()> {
+    let mut out = serde_json::to_string_pretty(settings)?;
+    out.push('\n');
+    write_atomic(path, &out)
+}
+
+fn connect_claude(dir: &Path, exe: &Path) -> Result<Outcome> {
+    if !dir.is_dir() {
+        return Ok(Outcome::NotInstalled);
+    }
+    let path = dir.join("settings.json");
+    let original = read_optional(&path)?;
+    let mut settings = match &original {
+        Some(raw) => parse_settings(raw, &path)?,
+        None => Map::new(),
+    };
+    let before = settings.clone();
+    strip_claude_hooks(&mut settings);
+    add_claude_hooks(&mut settings, &hook_command(exe))?;
+    if settings == before {
+        return Ok(Outcome::AlreadyConnected);
+    }
+    // Keep the file as it was before Hindsight first touched it.
+    if let Some(raw) = &original {
+        let backup = dir.join("settings.json.before-hindsight");
+        if !backup.exists() {
+            std::fs::write(&backup, raw)
+                .with_context(|| format!("writing {}", backup.display()))?;
+        }
+    }
+    write_settings(&path, &settings)?;
+    Ok(Outcome::Connected(format!(
+        "hooks added to {}",
+        path.display()
+    )))
+}
+
+fn disconnect_claude(dir: &Path) -> Result<Outcome> {
+    let path = dir.join("settings.json");
+    let Some(raw) = read_optional(&path)? else {
+        return Ok(if dir.is_dir() {
+            Outcome::NotConnected
+        } else {
+            Outcome::NotInstalled
+        });
+    };
+    let mut settings = parse_settings(&raw, &path)?;
+    if !strip_claude_hooks(&mut settings) {
+        return Ok(Outcome::NotConnected);
+    }
+    write_settings(&path, &settings)?;
+    Ok(Outcome::Disconnected(format!(
+        "hooks removed from {}",
+        path.display()
+    )))
+}
+
+// ---- OpenCode -----------------------------------------------------------------------------
+
+const OPENCODE_PLUGIN_NAME: &str = "opencode-hindsight";
+
+/// The plugin's files, as `adapters/opencode` has them. OpenCode runs the TypeScript itself.
+const OPENCODE_FILES: [(&str, &str); 5] = [
+    (
+        "package.json",
+        include_str!("../../../adapters/opencode/package.json"),
+    ),
+    (
+        "src/index.ts",
+        include_str!("../../../adapters/opencode/src/index.ts"),
+    ),
+    (
+        "src/emit.ts",
+        include_str!("../../../adapters/opencode/src/emit.ts"),
+    ),
+    (
+        "src/payload.ts",
+        include_str!("../../../adapters/opencode/src/payload.ts"),
+    ),
+    (
+        "src/opencode.ts",
+        include_str!("../../../adapters/opencode/src/opencode.ts"),
+    ),
+];
+
+/// Read by the plugin (`src/index.ts`) to find this binary.
+const OPENCODE_DAEMON_PATH: &str = "daemon-path";
+
+fn is_our_plugin(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("package.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .is_some_and(|v| v["name"] == OPENCODE_PLUGIN_NAME)
+}
+
+/// A link someone made by hand (the development setup in `adapters/opencode/README.md`).
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn connect_opencode(config: &Path, exe: &Path) -> Result<Outcome> {
+    if !config.is_dir() {
+        return Ok(Outcome::NotInstalled);
+    }
+    let dir = config.join("plugins").join("hindsight");
+    if is_link(&dir) {
+        return Ok(Outcome::Skipped(format!(
+            "{} is a link you made; left it alone",
+            dir.display()
+        )));
+    }
+    if dir.exists() && !is_our_plugin(&dir) {
+        return Ok(Outcome::Skipped(format!(
+            "{} holds another plugin; left it alone",
+            dir.display()
+        )));
+    }
+    let exe = exe.to_string_lossy().into_owned();
+    let files = OPENCODE_FILES
+        .iter()
+        .map(|(name, contents)| (*name, *contents))
+        .chain([(OPENCODE_DAEMON_PATH, exe.as_str())]);
+    let mut changed = false;
+    for (name, contents) in files {
+        let path = dir.join(name);
+        if read_optional(&path)?.as_deref() == Some(contents) {
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        write_atomic(&path, contents)?;
+        changed = true;
+    }
+    Ok(if changed {
+        Outcome::Connected(format!("plugin written to {}", dir.display()))
+    } else {
+        Outcome::AlreadyConnected
+    })
+}
+
+fn disconnect_opencode(config: &Path) -> Result<Outcome> {
+    let dir = config.join("plugins").join("hindsight");
+    if !config.is_dir() {
+        return Ok(Outcome::NotInstalled);
+    }
+    if is_link(&dir) || !is_our_plugin(&dir) {
+        return Ok(Outcome::NotConnected);
+    }
+    std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+    Ok(Outcome::Disconnected(format!("removed {}", dir.display())))
+}
+
+// ---- VS Code and Cursor -------------------------------------------------------------------
+
+const VSCODE_PACKAGE: &str = include_str!("../../../adapters/vscode/package.json");
+
+/// Editors that run the VS Code extension.
+struct Editor {
+    name: &'static str,
+    /// In the home directory; exists once the editor has run.
+    data_dir: &'static str,
+    /// Its command-line tool.
+    cli: &'static str,
+}
+
+const EDITORS: [Editor; 2] = [
+    Editor {
+        name: "VS Code",
+        data_dir: ".vscode",
+        cli: "code",
+    },
+    Editor {
+        name: "Cursor",
+        data_dir: ".cursor",
+        cli: "cursor",
+    },
+];
+
+/// `("hackclub.hindsight", "0.2.0")`: the id and version of the extension this daemon was
+/// built with. The installer packages the extension from the same sources.
+fn extension_id_version() -> Result<(String, String)> {
+    let v: Value = serde_json::from_str(VSCODE_PACKAGE).context("vscode package.json")?;
+    match (
+        v["publisher"].as_str(),
+        v["name"].as_str(),
+        v["version"].as_str(),
+    ) {
+        (Some(p), Some(n), Some(ver)) => Ok((format!("{p}.{n}"), ver.to_string())),
+        _ => bail!("vscode package.json lacks publisher, name or version"),
+    }
+}
+
+/// The version of `id` in `--list-extensions --show-versions` output, if installed.
+fn installed_version(listing: &str, id: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let (name, version) = line.trim().split_once('@')?;
+        name.eq_ignore_ascii_case(id).then(|| version.to_string())
+    })
+}
+
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+/// Where the editors put their command-line tool when it isn't on `PATH` (an app started at
+/// login, especially on macOS, doesn't see the shell's `PATH`).
+fn cli_fallbacks(cli: &str, home: &Path) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        let program_files = std::env::var_os("ProgramFiles")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+        match cli {
+            "code" => vec![
+                local.join(r"Programs\Microsoft VS Code\bin\code.cmd"),
+                program_files.join(r"Microsoft VS Code\bin\code.cmd"),
+            ],
+            "cursor" => vec![local.join(r"Programs\cursor\resources\app\bin\cursor.cmd")],
+            _ => Vec::new(),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let app = match cli {
+            "code" => "Visual Studio Code.app",
+            "cursor" => "Cursor.app",
+            _ => return Vec::new(),
+        };
+        let bin = format!("{app}/Contents/Resources/app/bin/{cli}");
+        vec![
+            Path::new("/Applications").join(&bin),
+            home.join("Applications").join(&bin),
+            PathBuf::from("/usr/local/bin").join(cli),
+            PathBuf::from("/opt/homebrew/bin").join(cli),
+        ]
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = home;
+        vec![
+            PathBuf::from("/usr/bin").join(cli),
+            PathBuf::from("/snap/bin").join(cli),
+            PathBuf::from("/usr/local/bin").join(cli),
+        ]
+    }
+}
+
+fn find_cli(cli: &str, home: &Path) -> Option<PathBuf> {
+    let file = if cfg!(windows) {
+        format!("{cli}.cmd")
+    } else {
+        cli.to_string()
+    };
+    on_path(&file).or_else(|| cli_fallbacks(cli, home).into_iter().find(|p| p.is_file()))
+}
+
+/// Run an editor's CLI and return what it printed. Gives up after two minutes.
+fn run_cli(cli: &Path, args: &[&OsStr]) -> Result<String> {
+    let mut child = Command::new(cli)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("running {}", cli.display()))?;
+    let mut stdout = child.stdout.take().context("no stdout")?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = stdout.read_to_string(&mut out);
+        out
+    });
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let out = reader.join().unwrap_or_default();
+            if !status.success() {
+                bail!("{} exited with {status}", cli.display());
+            }
+            return Ok(out);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            bail!("{} did not finish in time", cli.display());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn connect_editor(editor: &Editor, home: &Path, vsix: Option<&Path>) -> Result<Outcome> {
+    if !home.join(editor.data_dir).is_dir() {
+        return Ok(Outcome::NotInstalled);
+    }
+    let Some(vsix) = vsix else {
+        return Ok(Outcome::Skipped(
+            "pass --vscode-extension <file.vsix> to install the extension".into(),
+        ));
+    };
+    if !vsix.is_file() {
+        bail!("no extension package at {}", vsix.display());
+    }
+    let Some(cli) = find_cli(editor.cli, home) else {
+        return Ok(Outcome::Skipped(format!(
+            "can't find its `{}` command",
+            editor.cli
+        )));
+    };
+    let (id, version) = extension_id_version()?;
+    let listing = run_cli(
+        &cli,
+        &[
+            OsStr::new("--list-extensions"),
+            OsStr::new("--show-versions"),
+        ],
+    )?;
+    if installed_version(&listing, &id).as_deref() == Some(version.as_str()) {
+        return Ok(Outcome::AlreadyConnected);
+    }
+    run_cli(
+        &cli,
+        &[
+            OsStr::new("--install-extension"),
+            vsix.as_os_str(),
+            OsStr::new("--force"),
+        ],
+    )?;
+    Ok(Outcome::Connected(format!(
+        "extension {id} {version} installed"
+    )))
+}
+
+fn disconnect_editor(editor: &Editor, home: &Path) -> Result<Outcome> {
+    if !home.join(editor.data_dir).is_dir() {
+        return Ok(Outcome::NotInstalled);
+    }
+    let Some(cli) = find_cli(editor.cli, home) else {
+        return Ok(Outcome::Skipped(format!(
+            "can't find its `{}` command",
+            editor.cli
+        )));
+    };
+    let (id, _) = extension_id_version()?;
+    let listing = run_cli(
+        &cli,
+        &[
+            OsStr::new("--list-extensions"),
+            OsStr::new("--show-versions"),
+        ],
+    )?;
+    if installed_version(&listing, &id).is_none() {
+        return Ok(Outcome::NotConnected);
+    }
+    run_cli(
+        &cli,
+        &[OsStr::new("--uninstall-extension"), OsStr::new(&id)],
+    )?;
+    Ok(Outcome::Disconnected(format!("extension {id} removed")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("hindsight-connect-{name}-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn exe() -> PathBuf {
+        PathBuf::from(r"C:\Users\Some One\AppData\Local\Hindsight\hindsight-daemon.exe")
+    }
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// Every hook command in the settings, by event.
+    fn commands(settings: &Value) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (event, groups) in settings["hooks"].as_object().into_iter().flatten() {
+            for group in groups.as_array().unwrap() {
+                for hook in group["hooks"].as_array().unwrap() {
+                    out.push((event.clone(), hook["command"].as_str().unwrap().to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn hook_command_quotes_and_uses_forward_slashes() {
+        assert_eq!(
+            hook_command(&exe()),
+            "\"C:/Users/Some One/AppData/Local/Hindsight/hindsight-daemon.exe\" emit --source claude-code"
+        );
+        assert!(is_our_hook(
+            &serde_json::json!({ "command": hook_command(&exe()) })
+        ));
+        assert!(is_our_hook(
+            &serde_json::json!({ "command": "hindsight-daemon emit --source claude-code" })
+        ));
+        assert!(!is_our_hook(
+            &serde_json::json!({ "command": "npx prettier --write" })
+        ));
+    }
+
+    #[test]
+    fn claude_hooks_are_merged_replaced_and_removed() {
+        let dir = temp_dir("claude");
+        let path = dir.join("settings.json");
+        // Someone's settings: their own options, their own hook on an event we also use, and
+        // the hand-installed `hindsight-daemon` hooks from the adapter README.
+        let original = serde_json::json!({
+            "model": "opus",
+            "hooks": {
+                "PostToolUse": [
+                    { "matcher": "Edit", "hooks": [{ "type": "command", "command": "npx prettier --write" }] },
+                    { "matcher": "*", "hooks": [{ "type": "command", "command": "hindsight-daemon emit --source claude-code", "timeout": 5 }] }
+                ],
+                "Stop": [
+                    { "hooks": [{ "type": "command", "command": "hindsight-daemon emit --source claude-code", "timeout": 5 }] }
+                ]
+            }
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+
+        let outcome = connect_claude(&dir, &exe()).unwrap();
+        assert!(matches!(outcome, Outcome::Connected(_)), "{outcome:?}");
+        let settings = read_json(&path);
+        assert_eq!(settings["model"], "opus");
+        let cmds = commands(&settings);
+        let ours = hook_command(&exe());
+        for event in ["UserPromptSubmit", "PostToolUse", "Stop", "SessionStart"] {
+            let n = cmds
+                .iter()
+                .filter(|(e, c)| e == event && *c == ours)
+                .count();
+            assert_eq!(n, 1, "{event}: {cmds:?}");
+        }
+        assert!(cmds
+            .iter()
+            .any(|(e, c)| e == "PostToolUse" && c == "npx prettier --write"));
+        assert!(!cmds.iter().any(|(_, c)| c.starts_with("hindsight-daemon")));
+        // The file as it was is kept once.
+        let backup = dir.join("settings.json.before-hindsight");
+        assert_eq!(read_json(&backup), original);
+
+        assert_eq!(
+            connect_claude(&dir, &exe()).unwrap(),
+            Outcome::AlreadyConnected
+        );
+
+        let outcome = disconnect_claude(&dir).unwrap();
+        assert!(matches!(outcome, Outcome::Disconnected(_)), "{outcome:?}");
+        let settings = read_json(&path);
+        assert_eq!(
+            settings,
+            serde_json::json!({
+                "model": "opus",
+                "hooks": {
+                    "PostToolUse": [
+                        { "matcher": "Edit", "hooks": [{ "type": "command", "command": "npx prettier --write" }] }
+                    ]
+                }
+            })
+        );
+        assert_eq!(disconnect_claude(&dir).unwrap(), Outcome::NotConnected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_without_settings_gets_a_new_file_and_loses_it_cleanly() {
+        let dir = temp_dir("claude-empty");
+        assert!(matches!(
+            connect_claude(&dir, &exe()).unwrap(),
+            Outcome::Connected(_)
+        ));
+        assert!(!dir.join("settings.json.before-hindsight").exists());
+        disconnect_claude(&dir).unwrap();
+        assert_eq!(read_json(&dir.join("settings.json")), serde_json::json!({}));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_is_left_alone_when_missing_or_unreadable() {
+        let dir = temp_dir("claude-bad");
+        let missing = dir.join("nope");
+        assert_eq!(
+            connect_claude(&missing, &exe()).unwrap(),
+            Outcome::NotInstalled
+        );
+        assert_eq!(disconnect_claude(&missing).unwrap(), Outcome::NotInstalled);
+
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{ \"model\": \"opus\", // a comment\n }").unwrap();
+        assert!(connect_claude(&dir, &exe()).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{ \"model\": \"opus\", // a comment\n }"
+        );
+
+        // A byte order mark is fine.
+        std::fs::write(&path, "\u{feff}{\"model\": \"opus\"}").unwrap();
+        assert!(matches!(
+            connect_claude(&dir, &exe()).unwrap(),
+            Outcome::Connected(_)
+        ));
+        assert_eq!(read_json(&path)["model"], "opus");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_plugin_is_written_once_and_removed() {
+        let config = temp_dir("opencode");
+        assert!(matches!(
+            connect_opencode(&config, &exe()).unwrap(),
+            Outcome::Connected(_)
+        ));
+        let dir = config.join("plugins").join("hindsight");
+        assert!(is_our_plugin(&dir));
+        assert!(dir.join("src").join("index.ts").is_file());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(OPENCODE_DAEMON_PATH)).unwrap(),
+            exe().to_string_lossy()
+        );
+        assert_eq!(
+            connect_opencode(&config, &exe()).unwrap(),
+            Outcome::AlreadyConnected
+        );
+        // A new install location is picked up.
+        let moved = PathBuf::from("/opt/hindsight/hindsight-daemon");
+        assert!(matches!(
+            connect_opencode(&config, &moved).unwrap(),
+            Outcome::Connected(_)
+        ));
+
+        assert!(matches!(
+            disconnect_opencode(&config).unwrap(),
+            Outcome::Disconnected(_)
+        ));
+        assert!(!dir.exists());
+        assert_eq!(disconnect_opencode(&config).unwrap(), Outcome::NotConnected);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn opencode_leaves_other_plugins_and_missing_installs_alone() {
+        let config = temp_dir("opencode-other");
+        assert_eq!(
+            connect_opencode(&config.join("nope"), &exe()).unwrap(),
+            Outcome::NotInstalled
+        );
+        let dir = config.join("plugins").join("hindsight");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"name":"someone-else"}"#).unwrap();
+        assert!(matches!(
+            connect_opencode(&config, &exe()).unwrap(),
+            Outcome::Skipped(_)
+        ));
+        assert_eq!(disconnect_opencode(&config).unwrap(), Outcome::NotConnected);
+        assert!(dir.join("package.json").exists());
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn extension_version_comes_from_its_package_and_listing() {
+        let (id, version) = extension_id_version().unwrap();
+        assert_eq!(id, "hackclub.hindsight");
+        assert!(!version.is_empty());
+        let listing = "ms-python.python@2026.1.0\nHackClub.Hindsight@0.2.0\n";
+        assert_eq!(
+            installed_version(listing, "hackclub.hindsight").as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(installed_version("ms-python.python@1.0\n", &id), None);
+    }
+
+    #[test]
+    fn editors_that_never_ran_are_not_touched() {
+        let home = temp_dir("editors");
+        for editor in &EDITORS {
+            assert_eq!(
+                connect_editor(editor, &home, Some(Path::new("x.vsix"))).unwrap(),
+                Outcome::NotInstalled
+            );
+            assert_eq!(
+                disconnect_editor(editor, &home).unwrap(),
+                Outcome::NotInstalled
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

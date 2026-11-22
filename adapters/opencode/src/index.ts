@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { makeSender } from "./emit.ts";
 import type { Plugin } from "./opencode.ts";
@@ -8,9 +9,23 @@ import { EVENT_TYPES, TOOL_HOLD_MS, Tracker } from "./payload.ts";
 
 const EXE = process.platform === "win32" ? "hindsight-daemon.exe" : "hindsight-daemon";
 
+/** The daemon that installed this copy of the plugin (`hindsight-daemon connect` writes
+ * `daemon-path` next to `package.json`). */
+function installedDaemon(): string | undefined {
+  try {
+    const file = fileURLToPath(new URL("../daemon-path", import.meta.url));
+    const path = readFileSync(file, "utf8").trim();
+    return path && existsSync(path) ? path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** An app started from the dock or a launcher doesn't see the shell's PATH, so also look
- * where `cargo install` puts the daemon. */
+ * where the installer and `cargo install` put the daemon. */
 function defaultCommand(): string {
+  const installed = installedDaemon();
+  if (installed) return installed;
   const cargo = join(homedir(), ".cargo", "bin", EXE);
   return existsSync(cargo) ? cargo : "hindsight-daemon";
 }

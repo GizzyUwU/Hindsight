@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ago, formatDuration, getConnections, setSettings, snoozeByte, type Connection } from '$lib/api';
+  import { ago, daemonInfo, formatDuration, getConnections, setSettings, snoozeByte, type Connection } from '$lib/api';
   import { live, loadHistory, refresh } from '$lib/live.svelte';
   import * as mock from '$lib/mock';
 
@@ -19,6 +19,8 @@
 
   // ---- connections ----
   let connections = $state<Connection[] | null>(null);
+  /** How to run the daemon in a terminal (the installed one isn't on PATH). */
+  let daemonCommand = $state('hindsight-daemon');
   onMount(() => {
     if (!live.inApp) {
       connections = mock.connections.map((c) => ({ id: c.name, ...c, last_seen: null }));
@@ -27,6 +29,9 @@
     getConnections()
       .then((c) => (connections = c))
       .catch(() => (connections = []));
+    daemonInfo()
+      .then((i) => (daemonCommand = i.command))
+      .catch(() => {});
   });
 
   // ---- plan price and summaries ----
@@ -194,7 +199,7 @@
       <div><dt>Daemon up for</dt><dd class="mono">{status ? formatDuration(status.uptime_s) : live.inApp ? '—' : formatDuration(15120)}</dd></div>
     </dl>
     {#if status && !status.logged_in}
-      <p class="hint">Sign in with <code>hindsight-daemon login</code> so your time syncs to the server.</p>
+      <p class="hint">Sign in with <code>{daemonCommand} login</code> in a terminal so your time syncs to the server.</p>
     {/if}
   </section>
 

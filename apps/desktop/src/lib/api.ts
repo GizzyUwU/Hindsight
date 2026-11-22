@@ -165,6 +165,14 @@ export interface Connection {
   last_seen: string | null;
 }
 
+/** Mirrors `DaemonInfo` in src-tauri/src/lib.rs. */
+export interface DaemonInfo {
+  /** The app keeps the daemon running (an installed app). */
+  managed: boolean;
+  /** How to run the daemon in a terminal: the installed one's full path, or `hindsight-daemon`. */
+  command: string;
+}
+
 export interface SlackProfile {
   slack_id: string;
   display_name: string | null;
@@ -191,6 +199,9 @@ export const openNote = () => invoke<void>('open_note');
 /** Records a snapshot; Byte confirms (or explains the failure) in its popup. */
 export const takeSnapshot = () => invoke<void>('take_snapshot');
 export const snoozeByte = (minutes: number) => invoke<void>('snooze_byte', { minutes });
+export const daemonInfo = () => invoke<DaemonInfo>('daemon_info');
+/** Starts the installed daemon if it isn't running; true if it was started. */
+export const startDaemon = () => invoke<boolean>('start_daemon');
 
 export const onBytePrompt = (cb: (p: BytePrompt) => void): Promise<UnlistenFn> =>
   listen<BytePrompt>('byte:prompt', (e) => cb(e.payload));
