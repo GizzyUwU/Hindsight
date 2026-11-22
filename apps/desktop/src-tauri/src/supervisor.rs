@@ -59,15 +59,53 @@ fn bundled_daemon() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// How to run the daemon from a terminal, for the hints in the dashboard: the full path of
-/// the installed one (the installer doesn't change `PATH`), else whatever is on `PATH`.
-pub fn cli_command() -> String {
-    match bundled_daemon().filter(|_| installed()) {
-        // PowerShell, the default Windows terminal, needs `&` to run a quoted path.
-        Some(p) if cfg!(windows) => format!("& \"{}\"", p.display()),
-        Some(p) => format!("\"{}\"", p.display()),
-        None => "hindsight-daemon".into(),
+fn is_appimage() -> bool {
+    matches!(
+        tauri::utils::platform::bundle_type(),
+        Some(tauri::utils::config::BundleType::AppImage)
+    )
+}
+
+/// The daemon an installed app runs and connects the tools to; None in a development build.
+///
+/// An AppImage runs from a new `/tmp/.mount_*` directory each time, and the daemon writes
+/// its own path into the Claude Code hooks, the OpenCode plugin and each repo's
+/// `post-commit` hook. So an AppImage runs a copy of its daemon kept in the data directory,
+/// whose path stays the same across restarts and upgrades.
+fn installed_daemon(data_dir: Option<&Path>) -> Option<PathBuf> {
+    let bundled = bundled_daemon().filter(|_| installed())?;
+    if !is_appimage() {
+        return Some(bundled);
     }
+    let dir = data_dir?.join("bin");
+    match stable_copy(&bundled, &dir) {
+        Ok(path) => Some(path),
+        Err(e) => {
+            // Running it from the mount would leave the hooks pointing at a path that is
+            // gone after the next restart; better not to manage the daemon at all.
+            eprintln!(
+                "hindsight-desktop: could not copy the daemon to {}: {e}",
+                dir.display()
+            );
+            None
+        }
+    }
+}
+
+/// `dir/hindsight-daemon`, replaced by `bundled` when it differs (a new version). The new file
+/// is renamed into place, so a daemon still running the old one keeps going.
+fn stable_copy(bundled: &Path, dir: &Path) -> std::io::Result<PathBuf> {
+    let path = dir.join(EXE);
+    let new = std::fs::read(bundled)?;
+    if std::fs::read(&path).is_ok_and(|old| old == new) {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("{EXE}.new"));
+    // `copy` keeps the executable bit.
+    std::fs::copy(bundled, &tmp)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
 }
 
 /// Starts the installed daemon when nothing is listening on its port.
@@ -81,7 +119,7 @@ pub struct Supervisor {
 impl Supervisor {
     pub fn new(data_dir: Option<PathBuf>) -> Self {
         Self {
-            exe: bundled_daemon().filter(|_| installed()),
+            exe: installed_daemon(data_dir.as_deref()),
             data_dir,
             last_start: Mutex::new(None),
         }
@@ -90,6 +128,17 @@ impl Supervisor {
     /// The app keeps the daemon running (it is installed).
     pub fn manages(&self) -> bool {
         self.exe.is_some()
+    }
+
+    /// How to run the daemon from a terminal, for the hints in the dashboard: the full path
+    /// of the installed one (the installer doesn't change `PATH`), else whatever is on `PATH`.
+    pub fn cli_command(&self) -> String {
+        match &self.exe {
+            // PowerShell, the default Windows terminal, needs `&` to run a quoted path.
+            Some(p) if cfg!(windows) => format!("& \"{}\"", p.display()),
+            Some(p) => format!("\"{}\"", p.display()),
+            None => "hindsight-daemon".into(),
+        }
     }
 
     /// Start the daemon unless it is running or was started moments ago. True if started.
@@ -216,4 +265,56 @@ pub fn login_registered(name: &str, _enabled: impl FnOnce() -> bool) -> bool {
 #[cfg(not(windows))]
 pub fn login_registered(_name: &str, enabled: impl FnOnce() -> bool) -> bool {
     enabled()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hindsight-supervisor-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn stable_copy_is_made_kept_and_replaced_by_a_new_version() {
+        let dir = temp_dir("copy");
+        let bundled = dir.join("mount").join(EXE);
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"v1").unwrap();
+        let bin = dir.join("data").join("bin");
+
+        let path = stable_copy(&bundled, &bin).unwrap();
+        assert_eq!(path, bin.join(EXE));
+        assert_eq!(std::fs::read(&path).unwrap(), b"v1");
+
+        // The same version: left alone.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        stable_copy(&bundled, &bin).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+
+        std::fs::write(&bundled, b"v2").unwrap();
+        stable_copy(&bundled, &bin).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"v2");
+        assert!(!bin.join(format!("{EXE}.new")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stable_copy_stays_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("exec");
+        let bundled = dir.join(EXE);
+        std::fs::write(&bundled, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = stable_copy(&bundled, &dir.join("bin")).unwrap();
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o111, 0o111);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

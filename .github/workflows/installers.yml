@@ -1,6 +1,6 @@
 name: Installers
 
-# Builds the Hindsight installer for Windows (NSIS .exe), macOS (.dmg) and Linux (.deb) with
+# Builds the Hindsight installer for Windows (NSIS .exe), macOS (.dmg) and Linux (.AppImage) with
 # scripts/build-installer.mjs, and keeps each as a run artifact. Run it by hand from the
 # Actions tab, or push a `v*` tag.
 
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest supported Ubuntu, so the .deb runs on older glibc too.
+        # The oldest supported Ubuntu, so the AppImage runs on older glibc too.
         os: [windows-latest, macos-latest, ubuntu-22.04]
     steps:
       - uses: actions/checkout@v4
@@ -56,5 +56,5 @@ jobs:
           path: |
             target/release/bundle/nsis/*.exe
             target/release/bundle/dmg/*.dmg
-            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
           if-no-files-found: error

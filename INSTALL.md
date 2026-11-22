@@ -12,7 +12,11 @@ SmartScreen may warn you: click **More info**, then **Run anyway**.
 **macOS**: open the `.dmg` and drag Hindsight into Applications. The app isn't notarized
 yet: the first time, right-click it in Applications and choose **Open**.
 
-**Linux** (Debian, Ubuntu): `sudo apt install ./Hindsight_<version>_amd64.deb`.
+**Linux** (any distribution): put `Hindsight_<version>_amd64.AppImage` where it will stay,
+for example `~/Applications`, make it executable (`chmod +x`) and run it. No root needed.
+Hindsight starts from that file at every login, so move it before the first run, not after.
+The tray icon needs your desktop's AppIndicator support: KDE has it; on GNOME, add the
+*AppIndicator and KStatusNotifierItem Support* extension.
 
 When it's done, Hindsight opens its dashboard and puts Byte the cat in your tray (the menu
 bar on macOS). Closing the window keeps it running in the tray.
@@ -29,6 +33,8 @@ bar on macOS). Closing the window keeps it running in the tray.
     is kept next to it as `settings.json.before-hindsight`.
   - **OpenCode**: the plugin is put in `~/.config/opencode/plugins/hindsight`.
   - **VS Code and Cursor**: the Hindsight extension is installed.
+  - **Zed**: the daemon's path is saved where the Hindsight Zed extension looks for it. The
+    extension isn't in Zed's store yet; see [adapters/zed](adapters/zed/README.md) to add it.
 
   The app checks again at every start, so a tool you install later gets connected then
   (restart Hindsight, or log out and back in). Restart Claude Code, OpenCode or your editor
@@ -51,7 +57,7 @@ run the daemon's `login` with the server address you were given:
 # macOS
 /Applications/Hindsight.app/Contents/MacOS/hindsight-daemon login --server https://<server>
 # Linux
-hindsight-daemon login --server https://<server>
+~/.local/share/hindsight/bin/hindsight-daemon login --server https://<server>
 ```
 
 A browser opens to approve the device. After that the daemon syncs every minute.
@@ -79,7 +85,9 @@ unless you tick **Delete the application data**.
 
 **macOS and Linux**: first run the daemon's `disconnect` (same path as `login` above), so
 Claude Code isn't left calling a daemon that's gone. Then turn off **Start at login** in the
-tray, quit Hindsight, and delete the app (macOS) or `sudo apt remove hindsight` (Linux).
+tray, quit Hindsight, and delete the app (macOS) or the AppImage (Linux). On Linux the daemon
+keeps running until you log out, from its copy in `~/.local/share/hindsight/bin`; delete
+`~/.local/share/hindsight` after that to remove it and your history.
 
 Each repo Hindsight saw you commit in has a small `post-commit` hook. It does nothing once
 Hindsight is gone; delete `.git/hooks/post-commit` to remove it.
@@ -97,9 +105,11 @@ node scripts/build-installer.mjs
 
 It builds the daemon and the VS Code extension, then the app and its installer for this OS:
 `target/release/bundle/nsis/*.exe` on Windows, `bundle/dmg/*.dmg` on macOS,
-`bundle/deb/*.deb` on Linux. Anything you add is passed to `tauri build` (for example
-`--bundles msi`). Linux has no AppImage: it runs from a different temporary path each
-time, which would break the tool hooks.
+`bundle/appimage/*.AppImage` on Linux. Anything you add is passed to `tauri build` (for
+example `--bundles msi`, or `--bundles deb` / `--bundles rpm` for a Linux package). On
+Fedora the libraries are `webkit2gtk4.1-devel libayatana-appindicator-gtk3-devel
+librsvg2-devel patchelf`. Build the AppImage on the oldest distribution it should run on
+(CI uses Ubuntu 22.04): it needs at least the glibc it was built with.
 
 The **Installers** workflow in GitHub Actions builds all three. Run it from the Actions
 tab, or push a `v*` tag, and download them from the run's artifacts.
@@ -116,6 +126,9 @@ How the pieces fit:
 - `apps/desktop/src-tauri/src/supervisor.rs` runs the daemon in the background, sets up
   start at login, and runs `connect` at every start. It does this only in an installed
   build, so `tauri dev` never registers `target/debug` or rewrites your Claude Code hooks.
+  An AppImage mounts at a new `/tmp/.mount_*` path each run, and the daemon writes its own
+  path into the tool hooks, so there the app runs a copy of the daemon kept in
+  `~/.local/share/hindsight/bin` (updated when a newer AppImage starts).
 - `hindsight-daemon connect` / `disconnect` are in
   `crates/hindsight-daemon/src/connect.rs`. You can run them yourself with a `cargo
   install`ed daemon too.

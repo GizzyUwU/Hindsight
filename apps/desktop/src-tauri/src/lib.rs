@@ -412,7 +412,7 @@ pub struct DaemonInfo {
 fn daemon_info(state: State<'_, AppState>) -> DaemonInfo {
     DaemonInfo {
         managed: state.supervisor.manages(),
-        command: supervisor::cli_command(),
+        command: state.supervisor.cli_command(),
     }
 }
 
