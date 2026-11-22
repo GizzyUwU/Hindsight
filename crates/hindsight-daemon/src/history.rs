@@ -574,6 +574,8 @@ mod tests {
                     checkins: 2,
                 }],
             }],
+            kept: None,
+            summaries: vec![],
         };
         apply_official(&mut days, &resp, "2026-11-21");
         // Nothing on the server for a past day: no credited time.

@@ -398,11 +398,84 @@ pub struct HistoryDay {
     pub projects: Vec<HistoryProject>,
 }
 
+/// Agent-written lines from one local day and project that were checked a week later, and
+/// how many were still in the repo. All devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptDay {
+    pub date: String,
+    pub project: Option<String>,
+    pub lines: u64,
+    pub kept: u64,
+}
+
 /// `GET /api/v1/history?start=<ms>&end=<ms>&tz=<IANA name>`: days with any credited time,
 /// oldest first. Days without time are left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryResponse {
     pub days: Vec<HistoryDay>,
+    /// Kept agent code per day and project. `None` from servers older than
+    /// `PUT /api/v1/extras`, which don't know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Vec<KeptDay>>,
+    /// Day summaries in the range, from whichever device wrote them first.
+    #[serde(default)]
+    pub summaries: Vec<DaySummary>,
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard extras (daemon -> server): what the dashboard shows that isn't in events
+// ---------------------------------------------------------------------------
+
+/// Longest day summary, in characters.
+pub const MAX_SUMMARY_CHARS: usize = 400;
+/// Most kept-code rows one device may hold on the server.
+pub const MAX_KEPT_ROWS: usize = 50_000;
+/// Most day summaries in one upload.
+pub const MAX_SUMMARIES: usize = 2_000;
+
+/// Agent-written lines from one hour on one project, checked a week later: how many, and
+/// how many were still in the repo. Counts only: the line hashes and the repo's location
+/// stay on the computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptHour {
+    pub project: Option<String>,
+    /// Start of the hour, serialized as unix milliseconds.
+    #[serde(with = "chrono::serde::ts_milliseconds")]
+    pub hour: DateTime<Utc>,
+    pub lines: u64,
+    pub kept: u64,
+}
+
+/// The one-line summary your own Claude wrote of a finished local day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaySummary {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub text: String,
+}
+
+/// The dashboard's settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardSettings {
+    /// What your Claude plan costs per month.
+    pub plan_monthly_usd: Option<f64>,
+    /// Whether your own Claude writes day summaries.
+    pub summaries: bool,
+    /// When they were last changed on this device (unix ms); `None` if never. The server
+    /// keeps the most recently changed settings across devices.
+    #[serde(default, with = "chrono::serde::ts_milliseconds_option")]
+    pub changed_at: Option<DateTime<Utc>>,
+}
+
+/// `PUT /api/v1/extras`: everything the dashboard shows that events don't carry. The
+/// daemon sends it whole whenever any of it changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtrasRequest {
+    /// Every checked hour this device has. Replaces what the server held for the device.
+    pub kept: Vec<KeptHour>,
+    /// Day summaries. A day the server already has a summary for keeps the one it has.
+    pub summaries: Vec<DaySummary>,
+    pub settings: DashboardSettings,
 }
 
 #[cfg(test)]

@@ -171,6 +171,30 @@ pub async fn recompute(
     Ok(())
 }
 
+/// The id of each of the user's projects named in `names` (already normalized with
+/// [`project_name`]), creating the ones that don't exist yet. Sorted names, so concurrent
+/// transactions lock rows in the same order.
+pub async fn project_ids(
+    tx: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    names: BTreeSet<String>,
+) -> AppResult<HashMap<String, Uuid>> {
+    let mut ids = HashMap::new();
+    for name in names {
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO projects (user_id, name) VALUES ($1, $2)
+             ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name
+             RETURNING id",
+        )
+        .bind(user_id)
+        .bind(&name)
+        .fetch_one(&mut *tx)
+        .await?;
+        ids.insert(name, id);
+    }
+    Ok(ids)
+}
+
 async fn recompute_span(
     pool: &PgPool,
     user_id: Uuid,
@@ -206,19 +230,8 @@ async fn recompute_span(
         return Ok(());
     }
 
-    let mut project_ids: HashMap<String, Uuid> = HashMap::new();
-    for name in rows.keys().map(|(p, _)| p.clone()).collect::<BTreeSet<_>>() {
-        let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO projects (user_id, name) VALUES ($1, $2)
-             ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name
-             RETURNING id",
-        )
-        .bind(user_id)
-        .bind(&name)
-        .fetch_one(&mut *tx)
-        .await?;
-        project_ids.insert(name, id);
-    }
+    let names = rows.keys().map(|(p, _)| p.clone()).collect::<BTreeSet<_>>();
+    let project_ids = project_ids(&mut tx, user_id, names).await?;
 
     let (mut pids, mut minutes) = (Vec::new(), Vec::new());
     let (mut hs, mut ws, mut us, mut cs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());

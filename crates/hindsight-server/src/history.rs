@@ -1,13 +1,16 @@
 //! `GET /api/v1/history`: the official credited time per local day and project, across all
 //! of a user's devices. Read straight from `credited_minutes`, grouped by calendar day in
 //! the time zone the daemon names, so a day means the user's own midnight to midnight.
+//! Kept agent code and day summaries uploaded with `PUT /api/v1/extras` come along.
 
 use std::collections::BTreeMap;
 
 use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use hindsight_core::api::{HistoryDay, HistoryProject, HistoryResponse, MAX_HISTORY_DAYS};
+use hindsight_core::api::{
+    DaySummary, HistoryDay, HistoryProject, HistoryResponse, KeptDay, MAX_HISTORY_DAYS,
+};
 use serde::Deserialize;
 
 use crate::auth::DeviceAuth;
@@ -111,7 +114,57 @@ pub async fn get_history(
     .bind(end)
     .fetch_all(&s.pool)
     .await?;
-    Ok(Json(HistoryResponse { days: group(rows) }))
+
+    let kept: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT to_char(k.hour AT TIME ZONE $2, 'YYYY-MM-DD') AS day,
+                p.name,
+                SUM(k.lines)::bigint,
+                SUM(k.kept)::bigint
+         FROM kept_lines k
+         JOIN projects p ON p.id = k.project_id
+         WHERE k.user_id = $1 AND k.hour >= $3 AND k.hour < $4
+         GROUP BY 1, 2
+         ORDER BY 1, 2",
+    )
+    .bind(auth.user_id)
+    .bind(&q.tz)
+    .bind(start)
+    .bind(end)
+    .fetch_all(&s.pool)
+    .await?;
+
+    // Local days that start inside the range; `end` is the midnight after the last one.
+    let summaries: Vec<(String, String)> = sqlx::query_as(
+        "SELECT to_char(day, 'YYYY-MM-DD'), text
+         FROM day_summaries
+         WHERE user_id = $1
+           AND day >= ($3 AT TIME ZONE $2)::date AND day < ($4 AT TIME ZONE $2)::date
+         ORDER BY day",
+    )
+    .bind(auth.user_id)
+    .bind(&q.tz)
+    .bind(start)
+    .bind(end)
+    .fetch_all(&s.pool)
+    .await?;
+
+    Ok(Json(HistoryResponse {
+        days: group(rows),
+        kept: Some(
+            kept.into_iter()
+                .map(|(date, name, lines, kept)| KeptDay {
+                    date,
+                    project: project(name),
+                    lines: lines.max(0) as u64,
+                    kept: kept.max(0) as u64,
+                })
+                .collect(),
+        ),
+        summaries: summaries
+            .into_iter()
+            .map(|(date, text)| DaySummary { date, text })
+            .collect(),
+    }))
 }
 
 #[cfg(test)]

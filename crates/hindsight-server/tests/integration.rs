@@ -532,6 +532,112 @@ async fn migrations_device_flow_uploads_and_stats() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
+    // --- dashboard extras: kept code, summaries, settings ----------------------------------------
+    let hour_ms = (Utc::now() - Duration::days(8)).timestamp_millis() / 3_600_000 * 3_600_000;
+    let day = chrono::DateTime::from_timestamp_millis(hour_ms)
+        .unwrap()
+        .format("%Y-%m-%d")
+        .to_string();
+    let extras = |kept: Value, summary: &str, plan: f64, changed_at: i64| {
+        json!({
+            "kept": kept,
+            "summaries": [{ "date": day, "text": summary }],
+            "settings": { "plan_monthly_usd": plan, "summaries": true, "changed_at": changed_at },
+        })
+    };
+    let put = |key: String, body: Value| {
+        let app = app.clone();
+        async move { call(&app, "PUT", "/api/v1/extras", Some(&key), Some(body)).await }
+    };
+    let changed = Utc::now().timestamp_millis();
+    let (st, body) = put(
+        api_key.clone(),
+        extras(
+            json!([{ "project": "hindsight", "hour": hour_ms, "lines": 10, "kept": 8 }]),
+            "You fixed the sync loop.",
+            20.0,
+            changed,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{body}");
+    // The other computer: its kept code adds up, but the first summary and the newer
+    // settings stay.
+    let (st, body) = put(
+        second_key.to_string(),
+        extras(
+            json!([{ "project": " hindsight ", "hour": hour_ms, "lines": 5, "kept": 1 }]),
+            "Another take on the day.",
+            200.0,
+            changed - 60_000,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{body}");
+
+    let history = |key: String| {
+        let app = app.clone();
+        let (start, end) = (hour_ms - 86_400_000, hour_ms + 86_400_000);
+        async move {
+            call(
+                &app,
+                "GET",
+                &format!("/api/v1/history?start={start}&end={end}&tz=UTC"),
+                Some(&key),
+                None,
+            )
+            .await
+        }
+    };
+    let (st, h) = history(second_key.to_string()).await;
+    assert_eq!(st, StatusCode::OK, "{h}");
+    assert_eq!(
+        h["kept"],
+        json!([{ "date": day, "project": "hindsight", "lines": 15, "kept": 9 }])
+    );
+    assert_eq!(
+        h["summaries"],
+        json!([{ "date": day, "text": "You fixed the sync loop." }])
+    );
+    let (plan,): (Option<f64>,) =
+        sqlx::query_as("SELECT plan_monthly_usd FROM user_settings WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        plan,
+        Some(20.0),
+        "older settings don't overwrite newer ones"
+    );
+
+    // A device's upload replaces its own kept rows, not the other device's.
+    let (st, _) = put(api_key.clone(), extras(json!([]), "x", 20.0, changed)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, h) = history(api_key.clone()).await;
+    assert_eq!(h["kept"][0]["lines"], 5);
+
+    let (st, _) = put(
+        api_key.clone(),
+        extras(
+            json!([{ "project": "p", "hour": hour_ms, "lines": 1, "kept": 2 }]),
+            "x",
+            20.0,
+            changed,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/extras",
+        None,
+        Some(extras(json!([]), "x", 20.0, changed)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
     // --- stats --------------------------------------------------------------------------------
     // Private profile: indistinguishable from a missing user.
     let (st, _) = call(&app, "GET", "/api/v1/users/orpheus/stats", None, None).await;
