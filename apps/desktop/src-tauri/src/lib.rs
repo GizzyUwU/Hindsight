@@ -672,6 +672,20 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // The main window is made here rather than from tauri.conf.json so that it can be
+            // transparent on Linux only: the frame is off, and nothing there rounds a frameless
+            // window's corners, so the page rounds itself (`.frame.rounded`). Windows and
+            // macOS round it already.
+            let mut main = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .ok_or("no main window in tauri.conf.json")?;
+            main.transparent = cfg!(target_os = "linux");
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &main)?.build()?;
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             // The dashboard draws its own title bar. On macOS keep the native traffic lights

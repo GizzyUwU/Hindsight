@@ -40,6 +40,10 @@
   const onSettings = $derived(page.url.pathname === '/settings');
   // The app window has no native frame, so it draws its own title bar.
   const framed = inTauri();
+  // Linux leaves a frameless window's corners square, so the window there is transparent
+  // (lib.rs) and the frame rounds itself, except when maximized.
+  const rounded = framed && /Linux/i.test(navigator.userAgent);
+  let maximized = $state(false);
 
   // A section's own pages (a project under Projects) keep its nav item current.
   const current = (href: string) =>
@@ -51,12 +55,15 @@
     if (type !== 'popstate' && type !== 'enter') shell?.scrollTo({ top: 0 });
   });
 
-  onMount(() => startPolling());
+  onMount(() => {
+    if (rounded) document.documentElement.classList.add('transparent-window');
+    return startPolling();
+  });
 </script>
 
-<div class="frame" class:framed>
+<div class="frame" class:framed class:rounded={rounded && !maximized}>
 {#if framed}
-  <TitleBar />
+  <TitleBar bind:maximized />
 {/if}
 <div class="shell" bind:this={shell}>
   <aside class="side-col">
@@ -116,6 +123,24 @@
 
   .frame.framed {
     --titlebar-h: 40px;
+  }
+
+  .frame.rounded {
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--r-window);
+    background: var(--bg);
+  }
+
+  /* A hairline edge, so the window doesn't melt into a light desktop. */
+  .frame.rounded::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1000;
+    border: 1px solid var(--line-strong);
+    border-radius: inherit;
+    pointer-events: none;
   }
 
   /* The shell scrolls, not the page, so the scrollbar starts below the title bar. */

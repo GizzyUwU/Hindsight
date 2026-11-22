@@ -30,6 +30,7 @@
       },
       {
         "label": "main",
+        "create": false,
         "title": "Hindsight",
         "url": "/",
         "width": 1440,
