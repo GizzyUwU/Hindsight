@@ -35,8 +35,8 @@ minimizing the agent closes the window immediately.
   - A **quick reply** (a prompt or answer under 20 characters, like "continue" or "ok")
     only reaches 1 minute either side, so typing "continue" every few minutes doesn't keep
     the clock running.
-  - An **edit** means typing in a file, as the [VS Code extension](adapters/vscode/README.md)
-    counts it: keystrokes, not pastes, completions or a held-down key. Fewer than 20
+  - An **edit** means typing in a file, as the [VS Code](adapters/vscode/README.md) and
+    [Zed](adapters/zed/README.md) extensions count it: keystrokes, not pastes, completions or a held-down key. Fewer than 20
     keystrokes are a quick reply. Opening files or moving the cursor around only shows
     you're there, like scrolling.
   - A **diff review** counts once per diff, after 15 seconds on screen with some scrolling.
@@ -114,7 +114,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 - **The editor extension counts keystrokes, not keys.** It sends the daemon how many
   keystrokes changed a file and the file's path. The daemon names the project and language
   from the path, then keeps only a keyed hash of it. See
-  [`adapters/vscode`](adapters/vscode/README.md).
+  [`adapters/vscode`](adapters/vscode/README.md) and [`adapters/zed`](adapters/zed/README.md).
 - **Presence is a timer, not a keylogger.** Every 5 seconds the daemon asks the OS how long
   it has been since the last keyboard or mouse input, and whether the focused app is one of
   your agent apps (terminals, editors, Claude, OpenCode). The app name is compared
@@ -164,6 +164,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 | `adapters/claude-code`     | Hook config and install guide for Claude Code                              |
 | `adapters/opencode`        | Plugin and install guide for OpenCode                                      |
 | `adapters/vscode`          | VS Code extension: edits and diff reviews                                  |
+| `adapters/zed`             | Zed extension: edits, through the daemon's `lsp` language server           |
 
 ## Install
 
@@ -195,8 +196,8 @@ npm run tauri dev
 ```
 
 Then install the [Claude Code adapter](adapters/claude-code/README.md) (or the
-[OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon, and the [VS Code extension](adapters/vscode/README.md) so your own
-edits and diff reviews count.
+[OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon, and the [VS Code extension](adapters/vscode/README.md) or the
+[Zed extension](adapters/zed/README.md) so your own edits (and, in VS Code, diff reviews) count.
 
 ### Hack Club Auth
 
