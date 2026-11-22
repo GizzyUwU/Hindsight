@@ -101,13 +101,24 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 - **Day summaries use your own Claude.** Once a day the daemon can run `claude -p` (your
   Claude Code, your account) with a finished day's numbers, project names and your notes to
   get a one-line summary, stored locally. Turn it off in Settings. Those runs record nothing.
+- **The editor extension counts keystrokes, not keys.** It sends the daemon how many
+  keystrokes changed a file and the file's path. The daemon names the project and language
+  from the path, then keeps only a keyed hash of it. See
+  [`adapters/vscode`](adapters/vscode/README.md).
 - **Presence is a timer, not a keylogger.** Every 5 seconds the daemon asks the OS how long
   it has been since the last keyboard or mouse input, and whether the focused app is one of
-  your agent apps (terminals, editors, Claude; Windows and macOS). The app name is compared
+  your agent apps (terminals, editors, Claude). The app name is compared
   against that list and thrown away. Only the yes/no answer and the idle duration are used,
   never which keys or what is on screen. It is what lets reading the agent's output count as
   effort. Set `HINDSIGHT_AGENT_APPS=code,windowsterminal,...` to replace the app list, or
-  `HINDSIGHT_PRESENCE=off` to turn presence off.
+  `HINDSIGHT_PRESENCE=off` to turn presence off. Run `hindsight-daemon presence` to watch
+  what it sees, live, without recording anything.
+- **Presence on Linux** depends on the desktop. X11 sessions, KDE Plasma, Sway and Hyprland
+  report both the idle time and the focused app (on KDE under Wayland, through a small KWin
+  script the daemon loads). GNOME reports the idle time, but only tells apps which window
+  is focused after `gsettings set org.gnome.shell introspect true`; until then, input in any
+  app counts. Other Wayland desktops report the idle time if they support
+  `ext-idle-notify-v1`.
 - Events are sealed into a blake3 hash chain (`blake3(prev_hash || canonical_json(events))`).
   The server only accepts a batch that links onto the one before it and matches its hash,
   and stamps each with its own clock, so uploaded history can't be rewritten.
@@ -210,9 +221,10 @@ cargo test --workspace      # set DATABASE_URL to also run the Postgres integrat
 ## Status
 
 This is the initial scaffold. Working: the event schema, hash chain, attention crediting, the
-daemon (collector, local API, WakaTime heartbeats, sync, login), the server (migrations, device
-login, sync, stats, WebSocket), the Claude Code hooks, and the tray/Byte/dashboard app with
-history, languages, tools, steering, kept AI code, token cost, commits and day summaries.
+daemon (collector, local API, legacy WakaTime heartbeats, sync, login), the server
+(migrations, device login, sync, stats, WebSocket), the Claude Code hooks, the VS Code
+extension, and the tray/Byte/dashboard app with history, languages, tools, steering, kept AI
+code, token cost, commits and day summaries.
 Still to do:
-evidence uploads and submissions, per-language and per-editor breakdowns in public stats, focus
-tracking on Linux, a real question bank for Byte, packaging and auto-start, and more adapters.
+evidence uploads and submissions, per-language and per-editor breakdowns in public stats, a
+real question bank for Byte, packaging and auto-start, and more adapters.

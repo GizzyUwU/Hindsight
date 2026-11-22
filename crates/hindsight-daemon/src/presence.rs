@@ -18,8 +18,11 @@
 //! what is on screen never leave the OS, and the app name is never stored.
 //!
 //! Set `HINDSIGHT_PRESENCE=off` to disable it. `HINDSIGHT_AGENT_APPS` (comma separated
-//! executable or app names) replaces the default list. Only Windows and macOS are
-//! supported; elsewhere the sampler does nothing.
+//! executable or app names) replaces the default list.
+//!
+//! Windows and macOS answer both questions. On Linux it depends on the desktop (see
+//! `presence/linux/mod.rs`); where the focused app can't be known, any input counts, and
+//! where the idle time can't be known, nothing is recorded. Other systems record nothing.
 
 use std::time::Duration;
 
@@ -34,8 +37,9 @@ use crate::db::Db;
 pub const SAMPLE_SECS: u64 = 5;
 
 /// While you keep working in the agent app, write at most one `UserActive` per this many
-/// seconds (the newest input wins). Well under the attention window, so it never gaps.
-const RECORD_EVERY_SECS: i64 = 30;
+/// seconds (the newest input wins). Well under the attention window, so it never gaps:
+/// with sampling every [`SAMPLE_SECS`], two writes are at most 20s apart.
+const RECORD_EVERY_SECS: i64 = 15;
 
 /// Input older than this at sample time happened while the daemon was not running, so it
 /// is not recorded.
@@ -69,6 +73,16 @@ pub const DEFAULT_AGENT_APPS: &[&str] = &[
     "goland64",
     "clion",
     "clion64",
+    "zed-editor",
+    // JetBrains IDEs on Linux run as `java`; their window class names the IDE.
+    "jetbrains-idea",
+    "jetbrains-idea-ce",
+    "jetbrains-pycharm",
+    "jetbrains-pycharm-ce",
+    "jetbrains-webstorm",
+    "jetbrains-rustrover",
+    "jetbrains-goland",
+    "jetbrains-clion",
     // Terminals
     "windowsterminal",
     "openconsole",
@@ -87,6 +101,29 @@ pub const DEFAULT_AGENT_APPS: &[&str] = &[
     "ghostty",
     "terminal",
     "iterm2",
+    // Linux terminals. Reverse-DNS app ids (`org.gnome.Ptyxis`) match by their last part.
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "ptyxis",
+    "kgx",
+    "console",
+    "konsole",
+    "yakuake",
+    "xfce4-terminal",
+    "mate-terminal",
+    "lxterminal",
+    "qterminal",
+    "tilix",
+    "terminator",
+    "terminology",
+    "guake",
+    "xterm",
+    "uxterm",
+    "urxvt",
+    "foot",
+    "footclient",
+    "st",
+    "st-256color",
 ];
 
 pub fn enabled() -> bool {
@@ -98,7 +135,8 @@ pub fn enabled() -> bool {
 
 fn normalize(name: &str) -> String {
     let name = name.trim().to_lowercase();
-    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    name.strip_suffix(".desktop").unwrap_or(name).to_string()
 }
 
 /// The agent app list: `HINDSIGHT_AGENT_APPS` if set, otherwise [`DEFAULT_AGENT_APPS`].
@@ -127,53 +165,106 @@ pub enum Focus {
     /// Some other app is focused, or nothing is (locked screen, all minimized).
     Other,
     /// This platform can't tell. Any input counts, as before focus tracking existed.
+    Unknown,
+}
+
+/// What the OS reports about the focused window, before it is compared with the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Window {
+    /// A window is focused. These are the names its app goes by: executable, display name,
+    /// window class, app id... Any of them may be empty.
+    App(Vec<String>),
+    /// Nothing is focused: the screen is locked or everything is minimized.
+    Nothing,
+    /// This platform or desktop can't tell.
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     Unknown,
 }
 
-/// Whether the focused window belongs to one of `apps`, given its executable name and
-/// display name.
-fn classify(exe: &str, app_name: &str, apps: &[String]) -> Focus {
-    let (exe, app_name) = (normalize(exe), normalize(app_name));
-    if apps.iter().any(|a| *a == exe || *a == app_name) {
+/// Whether the focused window belongs to one of `apps`, given the names its app goes by.
+/// A reverse-DNS name (`org.gnome.Ptyxis`) also matches by its last part.
+fn classify<S: AsRef<str>>(names: &[S], apps: &[String]) -> Focus {
+    let matches = |name: &S| {
+        let name = normalize(name.as_ref());
+        let last = name.rsplit('.').next().unwrap_or_default();
+        !name.is_empty() && apps.iter().any(|a| *a == name || *a == last)
+    };
+    if names.iter().any(matches) {
         Focus::Agent
     } else {
         Focus::Other
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-fn current_focus(apps: &[String]) -> Focus {
-    match active_win_pos_rs::get_active_window() {
-        Ok(w) => {
-            let exe = w
-                .process_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            classify(&exe, &w.app_name, apps)
-        }
-        // No foreground window: the screen is locked or everything is minimized.
-        Err(()) => Focus::Other,
+fn focus_of(window: Window, apps: &[String]) -> Focus {
+    match window {
+        Window::App(names) => classify(&names, apps),
+        Window::Nothing => Focus::Other,
+        Window::Unknown => Focus::Unknown,
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-fn current_focus(_apps: &[String]) -> Focus {
-    Focus::Unknown
-}
-
 #[cfg(any(windows, target_os = "macos"))]
-fn idle_time() -> Option<Duration> {
-    let idle = user_idle::UserIdle::get_time().ok()?;
-    Some(Duration::from_millis(
-        u64::try_from(idle.as_milliseconds()).ok()?,
-    ))
+mod os {
+    use super::Window;
+    use std::time::Duration;
+
+    pub struct Probe;
+
+    impl Probe {
+        pub async fn new() -> Self {
+            Probe
+        }
+
+        pub async fn window(&mut self) -> Window {
+            match active_win_pos_rs::get_active_window() {
+                Ok(w) => {
+                    let exe = w
+                        .process_path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    Window::App(vec![exe, w.app_name])
+                }
+                // No foreground window: the screen is locked or everything is minimized.
+                Err(()) => Window::Nothing,
+            }
+        }
+
+        pub async fn idle(&mut self) -> Option<Duration> {
+            let idle = user_idle::UserIdle::get_time().ok()?;
+            Some(Duration::from_millis(
+                u64::try_from(idle.as_milliseconds()).ok()?,
+            ))
+        }
+    }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-fn idle_time() -> Option<Duration> {
-    None
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+mod os {
+    use super::Window;
+    use std::time::Duration;
+
+    pub struct Probe;
+
+    impl Probe {
+        pub async fn new() -> Self {
+            Probe
+        }
+
+        pub async fn window(&mut self) -> Window {
+            Window::Unknown
+        }
+
+        pub async fn idle(&mut self) -> Option<Duration> {
+            None
+        }
+    }
 }
 
 /// When the user last gave input, if it is newer than `seen` and recent enough.
@@ -278,13 +369,46 @@ pub async fn run_loop(db: Db) {
     let mut tick = tokio::time::interval(Duration::from_secs(SAMPLE_SECS));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sampler = Sampler::default();
+    let mut probe = os::Probe::new().await;
     loop {
         tick.tick().await;
+        // `now` is read right after the idle time, so `now - idle` is when the input was.
+        let idle = probe.idle().await;
         let now = Utc::now();
-        let events = sampler.step(now, idle_time(), current_focus(&apps));
+        let focus = focus_of(probe.window().await, &apps);
+        let events = sampler.step(now, idle, focus);
         if let Err(e) = write(&db, now, &events) {
             tracing::warn!(error = %e, "recording presence failed");
         }
+    }
+}
+
+/// `hindsight-daemon presence`: print what the OS reports every second, recording nothing.
+/// Unlike the daemon, this shows the app's names, so you can see why it does or doesn't
+/// count; they only go to your terminal.
+pub async fn check() -> Result<()> {
+    let apps = agent_apps();
+    let mut probe = os::Probe::new().await;
+    println!("Watching focus and input every second; Ctrl+C stops.");
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tick.tick().await;
+        let idle = match probe.idle().await {
+            Some(d) => format!("{:.1}s", d.as_secs_f64()),
+            None => "unknown".into(),
+        };
+        let window = probe.window().await;
+        let seen = match &window {
+            Window::App(names) => names.join(" / "),
+            Window::Nothing => "nothing focused".into(),
+            Window::Unknown => "unknown".into(),
+        };
+        let verdict = match focus_of(window, &apps) {
+            Focus::Agent => "agent app: input counts",
+            Focus::Other => "other app: input ignored",
+            Focus::Unknown => "can't tell: any input counts",
+        };
+        println!("idle {idle:>8}  |  {verdict}  |  {seen}");
     }
 }
 
@@ -330,19 +454,19 @@ mod tests {
     }
 
     #[test]
-    fn continuous_input_is_written_every_thirty_seconds_newest_first() {
+    fn continuous_input_is_written_every_fifteen_seconds_newest_first() {
         let mut s = Sampler::default();
         let mut out = Vec::new();
-        for t in (1000..=1065).step_by(5) {
+        for t in (1000..=1035).step_by(5) {
             out.extend(s.step(ts(t), secs(1), Agent));
         }
-        // First input right away, then the newest input once 30s have passed, twice.
+        // First input right away, then the newest input once 15s have passed, twice.
         assert_eq!(
             out,
             [
                 (ts(999), UserActive),
-                (ts(1029), UserActive),
-                (ts(1059), UserActive)
+                (ts(1014), UserActive),
+                (ts(1029), UserActive)
             ]
         );
     }
@@ -351,9 +475,9 @@ mod tests {
     fn a_held_back_input_is_written_once_its_turn_comes() {
         let mut s = Sampler::default();
         assert_eq!(s.step(ts(1000), secs(0), Agent).len(), 1);
-        assert!(s.step(ts(1010), secs(0), Agent).is_empty()); // input at 1010, held back
-        assert!(s.step(ts(1020), secs(10), Agent).is_empty()); // no new input
-        assert_eq!(s.step(ts(1030), secs(20), Agent), [(ts(1010), UserActive)]);
+        assert!(s.step(ts(1005), secs(0), Agent).is_empty()); // input at 1005, held back
+        assert!(s.step(ts(1010), secs(5), Agent).is_empty()); // no new input
+        assert_eq!(s.step(ts(1015), secs(10), Agent), [(ts(1005), UserActive)]);
     }
 
     #[test]
@@ -395,19 +519,44 @@ mod tests {
     #[test]
     fn agent_apps_are_matched_by_exe_or_display_name() {
         let apps = parse_agent_apps(None);
-        assert_eq!(classify("Code", "Visual Studio Code", &apps), Agent);
-        assert_eq!(classify("WindowsTerminal", "", &apps), Agent);
-        assert_eq!(classify("Electron", "iTerm2", &apps), Agent);
-        assert_eq!(classify("chrome", "Google Chrome", &apps), Other);
-        assert_eq!(classify("", "", &apps), Other);
+        assert_eq!(classify(&["Code", "Visual Studio Code"], &apps), Agent);
+        assert_eq!(classify(&["WindowsTerminal", ""], &apps), Agent);
+        assert_eq!(classify(&["Electron", "iTerm2"], &apps), Agent);
+        assert_eq!(classify(&["chrome", "Google Chrome"], &apps), Other);
+        assert_eq!(classify(&["", ""], &apps), Other);
+        assert_eq!(classify::<&str>(&[], &apps), Other);
+    }
+
+    #[test]
+    fn linux_app_ids_and_window_classes_match() {
+        let apps = parse_agent_apps(None);
+        // Wayland app ids and GNOME's desktop file ids are reverse-DNS.
+        assert_eq!(classify(&["org.gnome.Ptyxis"], &apps), Agent);
+        assert_eq!(classify(&["org.kde.konsole.desktop"], &apps), Agent);
+        assert_eq!(classify(&["com.mitchellh.ghostty"], &apps), Agent);
+        assert_eq!(classify(&["code.desktop"], &apps), Agent);
+        // JetBrains runs as java; the window class names the IDE.
+        assert_eq!(classify(&["java", "jetbrains-rustrover"], &apps), Agent);
+        assert_eq!(classify(&["firefox", "org.mozilla.firefox"], &apps), Other);
+        // A trailing dot leaves an empty last part, which matches nothing.
+        assert_eq!(classify(&["code."], &apps), Other);
+    }
+
+    #[test]
+    fn what_the_os_reports_becomes_a_focus() {
+        let apps = parse_agent_apps(None);
+        assert_eq!(focus_of(Window::App(vec!["kitty".into()]), &apps), Agent);
+        assert_eq!(focus_of(Window::App(vec!["slack".into()]), &apps), Other);
+        assert_eq!(focus_of(Window::Nothing, &apps), Other);
+        assert_eq!(focus_of(Window::Unknown, &apps), Unknown);
     }
 
     #[test]
     fn the_agent_app_list_can_be_replaced() {
         let apps = parse_agent_apps(Some(" Foo.exe , bar,, "));
         assert_eq!(apps, ["foo", "bar"]);
-        assert_eq!(classify("code", "", &apps), Other);
-        assert_eq!(classify("FOO", "", &apps), Agent);
+        assert_eq!(classify(&["code", ""], &apps), Other);
+        assert_eq!(classify(&["FOO", ""], &apps), Agent);
         assert_eq!(parse_agent_apps(Some("  ")), parse_agent_apps(None));
     }
 

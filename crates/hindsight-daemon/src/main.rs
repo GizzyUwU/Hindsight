@@ -85,6 +85,9 @@ enum Command {
         /// A directory inside the repo.
         path: Option<std::path::PathBuf>,
     },
+    /// Print what presence sees every second (focused app, idle time) without recording
+    /// anything, to check it works on this desktop. Ctrl+C stops it.
+    Presence,
 }
 
 fn main() {
@@ -133,6 +136,16 @@ fn real_main(cli: Cli) -> Result<()> {
             Ok(())
         }),
         Command::Status { verify } => status(&cfg, verify),
+        Command::Presence => {
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| "hindsight_daemon=info".into()),
+                )
+                .with_writer(std::io::stderr)
+                .init();
+            runtime()?.block_on(presence::check())
+        }
         Command::InstallGitHook { path } => {
             let dir = match path {
                 Some(p) => p,
