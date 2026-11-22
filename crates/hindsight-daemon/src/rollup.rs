@@ -15,7 +15,7 @@ use hindsight_core::{recap, Event, EventKind, Source};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
-pub const VERSION: i64 = 4;
+pub const VERSION: i64 = 5;
 
 /// Timeline spans closer than this merge into one block, so a day reads as a few sessions
 /// rather than a hundred slivers.

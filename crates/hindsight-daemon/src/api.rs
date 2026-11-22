@@ -425,8 +425,7 @@ async fn byte_next(State(s): State<AppState>) -> ApiResult<ByteNextResponse> {
     let recent = s.db.events_since(now - Duration::hours(1))?;
     let ctx = byte::Context {
         now,
-        window,
-        last_contribution: byte::last_contribution(&recent),
+        credit: byte::credit(&recent, window),
         run_active: byte::run_active(&recent, now, byte::ask_window()),
         snoozed_until: s.db.kv_get_ms("snoozed_until")?,
         last_asked: s.db.kv_get_ms("last_asked_at")?,

@@ -141,19 +141,19 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         // Noon today, so the test never straddles local midnight.
         let now = local_day_start(Utc::now()) + chrono::Duration::hours(12);
-        // Input in the agent app, then an edit 40s later: Hands-on under the default 45s
+        // Input in the agent app, then an edit 25s later: Hands-on under the default 35s
         // window, and near a contribution (the edit).
         let at = |secs| now - chrono::Duration::seconds(secs);
-        let input = Event::new(at(50), Source::Daemon, EventKind::UserActive);
+        let input = Event::new(at(35), Source::Daemon, EventKind::UserActive);
         let edit = Event::new(at(10), Source::Editor, EventKind::EditorActivity);
         db.insert_event(&input).unwrap();
         db.insert_event(&edit).unwrap();
         let r = estimate(&db, now).unwrap();
         assert!(r.estimated);
-        assert_eq!(r.human_seconds, 40);
+        assert_eq!(r.human_seconds, 25);
 
-        // A server that credits with a 30s window makes the same gap not count.
-        db.kv_set("credit_rules", r#"{"window_s":30,"confirm_s":30}"#)
+        // A server that credits with a 20s window makes the same gap not count.
+        db.kv_set("credit_rules", r#"{"window_s":20,"confirm_s":15}"#)
             .unwrap();
         assert_eq!(estimate(&db, now).unwrap().human_seconds, 0);
 

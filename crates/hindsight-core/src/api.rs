@@ -324,7 +324,7 @@ pub struct RecapProject {
     /// computer. (Field name kept for wire compatibility.)
     pub human_seconds: u64,
     /// Watching: an agent was working while you were there, hands off, and you reacted
-    /// within 30s afterwards. Counts toward effort. (Field name kept for wire compatibility.)
+    /// within 20s afterwards. Counts toward effort. (Field name kept for wire compatibility.)
     pub ai_assisted_seconds: u64,
     /// Unattended: an agent was running with no one there. Not effort.
     #[serde(default)]
@@ -460,7 +460,7 @@ mod tests {
         );
 
         // Rules saved before the contribution rule existed get the default.
-        let old: CreditRules = serde_json::from_str(r#"{"window_s":45,"confirm_s":30}"#).unwrap();
+        let old: CreditRules = serde_json::from_str(r#"{"window_s":35,"confirm_s":20}"#).unwrap();
         assert_eq!(old, rules);
         // 0 turns it off.
         let off = CreditRules {

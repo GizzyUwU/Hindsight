@@ -289,9 +289,9 @@ mod tests {
         assert_eq!(r.ai_assisted_seconds, 0);
         assert_eq!(r.unattended_seconds, 1000);
 
-        // Reacting 20s after the window closed confirms it.
+        // Reacting 10s after the window closed confirms it.
         let mut confirmed = events.to_vec();
-        confirmed.push(ev(EventKind::UserActive, 1320, "a"));
+        confirmed.push(ev(EventKind::UserActive, 1310, "a"));
         let r = run(&confirmed, &strict, 0);
         assert_eq!(r.ai_assisted_seconds, 300);
     }

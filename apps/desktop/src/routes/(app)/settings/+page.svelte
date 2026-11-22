@@ -5,9 +5,9 @@
   import * as mock from '$lib/mock';
 
   const status = $derived(live.inApp ? live.status : null);
-  const windowS = $derived(status?.attention_window_s ?? 45);
+  const windowS = $derived(status?.attention_window_s ?? 35);
   const windowLabel = $derived(windowS < 120 ? `${windowS} s` : `${Math.round(windowS / 60)} min`);
-  const confirmS = $derived(status?.confirm_window_s || 30);
+  const confirmS = $derived(status?.confirm_window_s || 20);
   const snoozedUntil = $derived.by(() => {
     const until = status?.snoozed_until ? new Date(status.snoozed_until) : null;
     return until && until.getTime() > Date.now()
@@ -77,7 +77,7 @@
   const credit = [
     ['Writing prompts', '100%'],
     ['Reviewing agent output', '100%'],
-    ['Watching the agent, if you react within 30s', '100%'],
+    ['Watching the agent, if you react within 20s', '100%'],
     ['Hand coding', '100%'],
     ['Answering Byte', '100%'],
     ['Dev research, allowlisted', '100%, capped'],

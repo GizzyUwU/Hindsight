@@ -3,7 +3,7 @@
 //! Hours only count while the human is paying attention. Every *human signal* (prompt,
 //! editor activity, diff review, check-in answer, browser research, commit, or keyboard and
 //! mouse input while an agent app is the focused window) opens or extends an attention
-//! window of `N` seconds (default 45). The window closes early at a `FocusLost` event,
+//! window of `N` seconds (default 35). The window closes early at a `FocusLost` event,
 //! when the agent app is no longer the focused window (another app, or minimized).
 //!
 //! # Model
@@ -36,6 +36,16 @@
 //!   prompt, an edit, a diff review, an answer to Byte, research, your own commit (see
 //!   [`Event::is_contribution`]). Agent time outside that is Unattended; presence outside it
 //!   simply isn't counted.
+//! * **Reach**: not every contribution is worth the same. A quick reply (a prompt or an
+//!   answer to Byte of fewer than [`SUBSTANTIAL_TEXT_CHARS`] typed characters: "ok",
+//!   "continue") only reaches [`QUICK_REPLY_SECS`] either side; otherwise you could keep
+//!   the clock running by typing "continue" every few minutes. An edit that says how much
+//!   was typed (from the Hindsight editor extension) is judged the same way, so tapping a
+//!   key now and then doesn't either. See [`contribution_reach`].
+//! * **Reading**: when an agent run finishes, reading its result counts for a while even
+//!   without a contribution, for as long as the result takes to read: its output tokens at
+//!   [`READ_TOKENS_PER_SEC`], at least [`MIN_READ_SECS`], at most the contribution reach.
+//!   Scrolling a two-line answer for ten minutes doesn't. See [`reading_time`].
 //! * **Effort** = Hands-on (`H`) + Watching. **Total** = Effort + Unattended.
 //!
 //! Output intervals are sorted, never overlap, and are merged when they touch.
@@ -46,28 +56,97 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::event::{Event, EventKind};
+use crate::event::{CheckinKind, Event, EventKind};
 
 /// Default attention window: how long after your last input a stretch still counts.
-pub const DEFAULT_WINDOW_SECS: i64 = 45;
+pub const DEFAULT_WINDOW_SECS: i64 = 35;
 
 /// An agent run with no `Stop` is considered over this long after its last activity.
 /// Independent of the attention window: it describes the agent, not the human.
 pub const RUN_IDLE_TIMEOUT_SECS: i64 = 5 * 60;
 
 /// How long after a stretch of Watching you have to do something for it to count.
-pub const CONFIRM_SECS: i64 = 30;
+pub const CONFIRM_SECS: i64 = 20;
 
 /// Time only counts this close to a contribution (before or after it). Long enough to read
 /// the agent's result, think and write the next prompt; Byte asks a question before it runs
 /// out while an agent is working, so someone actually following along keeps earning.
 pub const DEFAULT_CONTRIBUTION_SECS: i64 = 5 * 60;
 
+/// A prompt or Byte answer needs at least this many typed characters to reach the full
+/// contribution window. "continue", "yes do it" and "ok" fall short; "fix the flaky login
+/// test" doesn't.
+pub const SUBSTANTIAL_TEXT_CHARS: u64 = 20;
+
+/// How far a quick reply (shorter than [`SUBSTANTIAL_TEXT_CHARS`]) reaches, either side.
+pub const QUICK_REPLY_SECS: i64 = 60;
+
+/// How fast a finished run's output is assumed to be read, in tokens per second. Generous:
+/// prose reads faster, but diffs and code are read more slowly.
+pub const READ_TOKENS_PER_SEC: u64 = 4;
+
+/// Reading time after a finished run, however short its output (or if it isn't known).
+pub const MIN_READ_SECS: i64 = 30;
+
 /// Version of the crediting logic in this module. **Bump it whenever a change here can
 /// credit the same events differently.** The server stores the version (with its configured
 /// windows) and recomputes everyone's stored time when it changes, so no minute stays
 /// credited under rules that no longer apply.
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 4;
+
+/// How far either side of `e` credit may count, if `e` is a contribution: `full` (the
+/// configured contribution window), or at most [`QUICK_REPLY_SECS`] for a quick reply.
+pub fn contribution_reach(e: &Event, full: Duration) -> Option<Duration> {
+    if !e.is_contribution() {
+        return None;
+    }
+    Some(if is_quick_reply(e) {
+        full.min(Duration::seconds(QUICK_REPLY_SECS))
+    } else {
+        full
+    })
+}
+
+/// A prompt, an answer to Byte or an edit with too little typed text to show much thought.
+/// Text of unknown length gets the benefit of the doubt; a snapshot isn't text at all, and
+/// an edit is only judged when it says how much of it was typed (WakaTime heartbeats
+/// don't).
+fn is_quick_reply(e: &Event) -> bool {
+    let has_text = match e.kind {
+        EventKind::PromptSubmitted => true,
+        EventKind::EditorActivity => e.meta.typed_permille.is_some(),
+        EventKind::CheckinAnswered => matches!(
+            e.meta.checkin_kind,
+            Some(CheckinKind::Question | CheckinKind::Note)
+        ),
+        _ => false,
+    };
+    let len = e.meta.text_len.map(u64::from).or_else(|| {
+        let text = e.meta.checkin_text.as_ref()?;
+        Some(text.trim().chars().count() as u64)
+    });
+    let Some(len) = len.filter(|_| has_text) else {
+        return false;
+    };
+    let typed = match e.meta.typed_permille {
+        Some(p) => len * u64::from(p.min(1000)) / 1000,
+        None => len,
+    };
+    typed < SUBSTANTIAL_TEXT_CHARS
+}
+
+/// How long after `e` reading its result may count, if `e` is the end of an agent run: its
+/// output tokens at [`READ_TOKENS_PER_SEC`], between [`MIN_READ_SECS`] and `full`.
+pub fn reading_time(e: &Event, full: Duration) -> Option<Duration> {
+    if e.kind != EventKind::AgentRunFinished {
+        return None;
+    }
+    let secs = e.meta.output_tokens.unwrap_or(0) / READ_TOKENS_PER_SEC;
+    // Clamped before converting: `Duration::seconds` panics far below `i64::MAX`.
+    let cap = full.num_seconds().max(MIN_READ_SECS);
+    let secs = i64::try_from(secs).unwrap_or(cap).clamp(MIN_READ_SECS, cap);
+    Some(Duration::seconds(secs).min(full))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttentionConfig {
@@ -342,16 +421,22 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
         .collect();
 
     // --- contributions: credit only counts near one (before or after) ------------------
-    // Across devices: a prompt on your laptop shows you're working at your desktop too.
+    // Across devices: a prompt on your laptop shows you're working at your desktop too. A
+    // finished run's result also takes a while to read, which counts after it.
     let near_contribution: Option<Vec<Span>> = cfg.contribution_within.map(|c| {
-        let c = c.num_milliseconds().max(1);
+        let full = c.max(Duration::milliseconds(1));
         merge(
             tagged
                 .iter()
-                .filter(|(_, e)| e.is_contribution())
-                .map(|(_, e)| {
+                .filter_map(|(_, e)| {
                     let t = e.ts.timestamp_millis();
-                    (t.saturating_sub(c), t.saturating_add(c))
+                    if let Some(r) = contribution_reach(e, full) {
+                        let r = r.num_milliseconds().max(1);
+                        Some((t.saturating_sub(r), t.saturating_add(r)))
+                    } else {
+                        let r = reading_time(e, full)?.num_milliseconds();
+                        Some((t, t.saturating_add(r)))
+                    }
                 })
                 .collect(),
         )
@@ -1160,8 +1245,8 @@ mod tests {
     }
 
     #[test]
-    fn default_window_is_45_seconds() {
-        assert_eq!(AttentionConfig::default().window, Duration::seconds(45));
+    fn default_window_is_35_seconds() {
+        assert_eq!(AttentionConfig::default().window, Duration::seconds(35));
         assert_eq!(
             AttentionConfig::with_seconds(0).window,
             Duration::seconds(1)
@@ -1188,21 +1273,21 @@ mod tests {
     fn confirmation_is_on_by_default() {
         assert_eq!(
             AttentionConfig::default().confirm_within,
-            Some(Duration::seconds(30))
+            Some(Duration::seconds(20))
         );
     }
 
     #[test]
     fn reacting_soon_after_a_quiet_stretch_confirms_watching() {
-        // Hands off after the prompt; the window closes at 90 and you react at 110.
+        // Hands off after the prompt; the window closes at 90 and you react at 100.
         let events = [
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
-            ev(AgentRunFinished, 100),
-            ev(PromptSubmitted, 110),
+            ev(AgentRunFinished, 95),
+            ev(PromptSubmitted, 100),
         ];
         assert_eq!(run_confirmed(&events), vec![(Ai, 0, 90)]);
-        assert_eq!(unattended_confirmed(&events), [(90, 100)]);
+        assert_eq!(unattended_confirmed(&events), [(90, 95)]);
     }
 
     #[test]
@@ -1231,23 +1316,23 @@ mod tests {
     }
 
     #[test]
-    fn exactly_thirty_seconds_still_confirms() {
+    fn exactly_twenty_seconds_still_confirms() {
         let events = [
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
             ev(AgentRunFinished, 100),
-            ev(UserActive, 120), // window closed at 90
+            ev(UserActive, 110), // window closed at 90
         ];
         assert_eq!(run_confirmed(&events), vec![(Ai, 0, 90)]);
     }
 
     #[test]
-    fn thirty_one_seconds_is_too_late() {
+    fn twenty_one_seconds_is_too_late() {
         let events = [
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
             ev(AgentRunFinished, 100),
-            ev(UserActive, 121),
+            ev(UserActive, 111),
         ];
         assert!(run_confirmed(&events).is_empty());
     }
@@ -1265,17 +1350,17 @@ mod tests {
 
     #[test]
     fn scrolling_the_output_of_a_long_run_confirms_it() {
-        // The window runs out at 90 while the agent is still going; a scroll at 110 is
-        // within 30s of that, so 0..90 counts. 90..110 is outside the window either way.
+        // The window runs out at 90 while the agent is still going; a scroll at 100 is
+        // within 20s of that, so 0..90 counts. 90..100 is outside the window either way.
         let events = [
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
-            ev(UserActive, 110),
+            ev(UserActive, 100),
             ev(AgentRunFinished, 150),
             ev(PromptSubmitted, 160),
         ];
-        assert_eq!(run_confirmed(&events), vec![(Ai, 0, 90), (H, 110, 160)]);
-        assert_eq!(unattended_confirmed(&events), [(90, 110)]);
+        assert_eq!(run_confirmed(&events), vec![(Ai, 0, 90), (H, 100, 160)]);
+        assert_eq!(unattended_confirmed(&events), [(90, 100)]);
     }
 
     #[test]
@@ -1293,15 +1378,15 @@ mod tests {
 
     #[test]
     fn a_stretch_split_across_two_agents_is_judged_as_a_whole() {
-        // s1 finishes at 40 and s2 carries on to 80; you react at 100. The 0..40 piece is
-        // more than 30s before 100, but it belongs to the same hands-off stretch.
+        // s1 finishes at 40 and s2 carries on to 80; you react at 95. The 0..40 piece is
+        // more than 20s before 95, but it belongs to the same hands-off stretch.
         let events = [
             evs(PromptSubmitted, 0, "s1"),
             evs(AgentRunStarted, 0, "s1"),
             evs(AgentRunStarted, 0, "s2"),
             evs(AgentRunFinished, 40, "s1"),
             evs(AgentRunFinished, 80, "s2"),
-            evs(PromptSubmitted, 100, "s2"),
+            evs(PromptSubmitted, 95, "s2"),
         ];
         assert_eq!(total(&run_confirmed(&events), Ai), 80);
     }
@@ -1329,11 +1414,11 @@ mod tests {
             ev(AgentRunStarted, 0),
             ev(AgentRunFinished, 100),
         ];
-        // At 105 you still have until 120 to react: not counted yet.
-        assert!(run_with(&events, &ninety(), 105).is_empty());
+        // At 100 you still have until 110 to react: not counted yet.
+        assert!(run_with(&events, &ninety(), 100).is_empty());
         // Once the reaction arrives, it is.
         let mut later = events.to_vec();
-        later.push(ev(UserActive, 110));
+        later.push(ev(UserActive, 104));
         assert_eq!(run_with(&later, &ninety(), 130), vec![(Ai, 0, 90)]);
     }
 
@@ -1505,7 +1590,7 @@ mod tests {
 
     // --- contribution ------------------------------------------------------------------
 
-    /// The real 45s window with a 600s contribution rule, without confirmation.
+    /// A 45s window with a 600s contribution rule, without confirmation.
     fn contrib() -> AttentionConfig {
         AttentionConfig::with_seconds(45)
             .without_confirmation()
@@ -1579,6 +1664,120 @@ mod tests {
         let mine = Event::new(ts(1_500), Source::Git, Commit);
         assert!(mine.is_contribution());
         assert!(!ev(UserActive, 0).is_contribution());
+    }
+
+    /// `e` about a text of `len` characters (a prompt, or an answer to Byte).
+    fn text(mut e: Event, len: u32) -> Event {
+        e.meta.text_len = Some(len);
+        e
+    }
+
+    fn finished(secs: i64, output_tokens: Option<u64>) -> Event {
+        let mut e = ev(AgentRunFinished, secs);
+        e.meta.output_tokens = output_tokens;
+        e
+    }
+
+    #[test]
+    fn a_quick_reply_only_reaches_a_minute() {
+        // "continue", then 50 minutes of scrolling while the agent builds.
+        let mut events = vec![
+            text(ev(PromptSubmitted, 0), 8),
+            ev(AgentRunStarted, 0),
+            ev(AgentRunFinished, 3_000),
+        ];
+        events.extend(presence(30, 3_000));
+        assert_eq!(run_with(&events, &contrib(), FAR), vec![(H, 0, 60)]);
+        // A prompt with something in it reaches the whole window, as before.
+        events[0] = text(ev(PromptSubmitted, 0), 40);
+        assert_eq!(run_with(&events, &contrib(), FAR), vec![(H, 0, 600)]);
+    }
+
+    #[test]
+    fn a_quick_reply_only_counts_a_minute_of_reading_before_it() {
+        let mut events = presence(0, 1_500);
+        events.push(text(ev(PromptSubmitted, 1_500), 2));
+        assert_eq!(run_with(&events, &contrib(), FAR), vec![(H, 1_440, 1_500)]);
+    }
+
+    #[test]
+    fn a_short_answer_to_byte_is_a_quick_reply_but_a_snapshot_is_not() {
+        let checkin = |kind: CheckinKind, len: Option<u32>| {
+            let mut e = Event::new(ts(1_500), Source::Desktop, CheckinAnswered);
+            e.meta.checkin_kind = Some(kind);
+            e.meta.text_len = len;
+            e
+        };
+        let full = Duration::seconds(600);
+        let reach = |e: &Event| contribution_reach(e, full).map(|d| d.num_seconds());
+        assert_eq!(reach(&checkin(CheckinKind::Question, Some(3))), Some(60));
+        assert_eq!(reach(&checkin(CheckinKind::Note, Some(30))), Some(600));
+        assert_eq!(reach(&checkin(CheckinKind::Snapshot, Some(0))), Some(600));
+        // Only the text in the answer counts, even without a length.
+        let mut e = checkin(CheckinKind::Question, None);
+        e.meta.checkin_text = Some("  idk  ".into());
+        assert_eq!(reach(&e), Some(60));
+    }
+
+    #[test]
+    fn contribution_reach_by_kind() {
+        let full = Duration::seconds(600);
+        let reach = |e: &Event| contribution_reach(e, full).map(|d| d.num_seconds());
+        // A prompt of unknown length gets the benefit of the doubt.
+        assert_eq!(reach(&ev(PromptSubmitted, 0)), Some(600));
+        assert_eq!(reach(&text(ev(PromptSubmitted, 0), 19)), Some(60));
+        assert_eq!(reach(&text(ev(PromptSubmitted, 0), 20)), Some(600));
+        // Mostly pasted: only the typed part counts.
+        let mut pasted = text(ev(PromptSubmitted, 0), 400);
+        pasted.meta.typed_permille = Some(25);
+        assert_eq!(reach(&pasted), Some(60));
+        // An edit is judged by what was typed, when it says; presence is no contribution.
+        assert_eq!(reach(&text(ev(EditorActivity, 0), 1)), Some(600));
+        let mut typed = text(ev(EditorActivity, 0), 400);
+        typed.meta.typed_permille = Some(40);
+        assert_eq!(reach(&typed), Some(60));
+        typed.meta.typed_permille = Some(50);
+        assert_eq!(reach(&typed), Some(600));
+        assert_eq!(reach(&ev(UserActive, 0)), None);
+        // A window shorter than a quick reply's reach caps it.
+        let short = Duration::seconds(30);
+        let quick = text(ev(PromptSubmitted, 0), 2);
+        assert_eq!(contribution_reach(&quick, short), Some(short));
+    }
+
+    #[test]
+    fn reading_time_follows_the_output() {
+        let full = Duration::seconds(600);
+        let read = |e: &Event| reading_time(e, full).map(|d| d.num_seconds());
+        assert_eq!(read(&finished(0, Some(800))), Some(200));
+        assert_eq!(read(&finished(0, Some(10))), Some(MIN_READ_SECS));
+        assert_eq!(read(&finished(0, None)), Some(MIN_READ_SECS));
+        assert_eq!(read(&finished(0, Some(u64::MAX))), Some(600));
+        assert_eq!(read(&ev(PromptSubmitted, 0)), None);
+        // The configured window caps even the minimum.
+        let tiny = Duration::seconds(10);
+        assert_eq!(reading_time(&finished(0, None), tiny), Some(tiny));
+    }
+
+    #[test]
+    fn reading_a_finished_result_counts_for_as_long_as_it_takes_to_read() {
+        // Prompt, a 1000s run with 800 output tokens (200s of reading), then scrolling on.
+        let mut events = vec![
+            text(ev(PromptSubmitted, 0), 40),
+            ev(AgentRunStarted, 0),
+            finished(1_000, Some(800)),
+        ];
+        events.extend(presence(30, 2_000));
+        assert_eq!(
+            run_with(&events, &contrib(), FAR),
+            vec![(H, 0, 600), (H, 1_000, 1_200)]
+        );
+        // A two-line answer leaves only the minimum to read.
+        events[2] = finished(1_000, Some(20));
+        assert_eq!(
+            run_with(&events, &contrib(), FAR),
+            vec![(H, 0, 600), (H, 1_000, 1_000 + MIN_READ_SECS)]
+        );
     }
 
     #[test]

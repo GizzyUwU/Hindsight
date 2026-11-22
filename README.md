@@ -14,14 +14,14 @@ Licensed under the [GNU AGPLv3](LICENSE).
 
 Every *human signal* (a prompt, editor activity, a diff review, answering Byte, browser
 research, a commit, or keyboard/mouse input while your agent's app is the focused window)
-opens or extends an **attention window** of 45 seconds. Switching to another app or
+opens or extends an **attention window** of 35 seconds. Switching to another app or
 minimizing the agent closes the window immediately.
 
 - **Hands-on**: you were typing, clicking or prompting. It is the time between consecutive
   human signals, as long as the gap is within the window and you didn't switch away.
 - **Watching**: the agent was working and you were there, hands off. It is agent run time
   inside an open window that isn't already Hands-on, and it only counts if you **react
-  within 30 seconds** afterwards (answer the agent, scroll its output, review the diff).
+  within 20 seconds** afterwards (answer the agent, scroll its output, review the diff).
   Someone watching reacts quickly; someone on their phone comes back minutes later.
 - **Unattended**: the agent was working and nobody was there. It is shown, never counted.
 - **One agent at a time**: nobody reviews two agents at once. When runs overlap, only the
@@ -32,6 +32,16 @@ minimizing the agent closes the window immediately.
   research or your own commit. Scrolling while the agent one-shots a project earns 5 minutes,
   not the hour it took. Byte asks a question shortly before those 5 minutes run out while an
   agent is working, so if you are following along, answering keeps your time counting.
+  - A **quick reply** (a prompt or answer under 20 characters, like "continue" or "ok")
+    only reaches 1 minute either side, so typing "continue" every few minutes doesn't keep
+    the clock running.
+  - An **edit** means typing in a file, as the [VS Code extension](adapters/vscode/README.md)
+    counts it: keystrokes, not pastes, completions or a held-down key. Fewer than 20
+    keystrokes are a quick reply. Opening files or moving the cursor around only shows
+    you're there, like scrolling.
+  - A **diff review** counts once per diff, after 15 seconds on screen with some scrolling.
+  - **Reading** a finished result counts for as long as it takes to read, even without a
+    contribution: about 4 output tokens per second, from 30 seconds up to 5 minutes.
 - **Effort** is Hands-on plus Watching. **Total** is Effort plus Unattended.
 - A run that never reports "finished" (for example you interrupted Claude Code) is closed at
   your next prompt or shortly after the agent's last activity.

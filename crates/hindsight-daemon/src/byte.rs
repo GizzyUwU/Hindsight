@@ -5,12 +5,14 @@
 //! contribution (see `hindsight_core::attention`), so Byte asks shortly before that runs
 //! out: answering is a contribution, which is the whole point. Someone following the agent
 //! can say what it's doing; someone who isn't, can't. It never speaks while snoozed and asks
-//! at most once per quiet stretch.
+//! at most once per quiet stretch. A quick reply ("continue") only keeps time counting for a
+//! minute, so Byte asks soon after one.
 //!
 //! Byte's cadence is deliberately separate from the (much shorter) attention window, so it
 //! doesn't pop up every time you glance away from the agent.
 
 use chrono::{DateTime, Duration, Utc};
+use hindsight_core::attention::contribution_reach;
 use hindsight_core::{Event, EventKind};
 
 /// How long Byte waits after your last contribution when the server's rules don't limit
@@ -23,8 +25,7 @@ pub fn ask_window() -> Duration {
 #[derive(Debug, Clone)]
 pub struct Context {
     pub now: DateTime<Utc>,
-    pub window: Duration,
-    pub last_contribution: Option<DateTime<Utc>>,
+    pub credit: Option<Credit>,
     pub run_active: bool,
     pub snoozed_until: Option<DateTime<Utc>>,
     pub last_asked: Option<DateTime<Utc>>,
@@ -43,30 +44,56 @@ pub fn run_active(events: &[Event], now: DateTime<Utc>, window: Duration) -> boo
     }
 }
 
-/// When you last did something to the work. Scrolling or moving the mouse doesn't count.
-pub fn last_contribution(events: &[Event]) -> Option<DateTime<Utc>> {
-    events
-        .iter()
-        .filter(|e| e.is_contribution())
-        .map(|e| e.ts)
-        .max()
+/// How long your contributions keep time counting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Credit {
+    /// When you last did something to the work. Byte asks at most once after each.
+    pub last: DateTime<Utc>,
+    /// When time stops counting: the end of the contribution that reaches furthest.
+    pub until: DateTime<Utc>,
+    /// How far that contribution reaches.
+    pub reach: Duration,
 }
 
-/// Ask when the window has 2 minutes (or less) left but has not yet closed.
+/// Your credit from `events`, contributions reaching at most `window` (see
+/// [`contribution_reach`]). Scrolling or moving the mouse doesn't count.
+pub fn credit(events: &[Event], window: Duration) -> Option<Credit> {
+    let mut out: Option<Credit> = None;
+    for e in events {
+        let Some(reach) = contribution_reach(e, window) else {
+            continue;
+        };
+        let until = e.ts + reach;
+        let c = out.get_or_insert(Credit {
+            last: e.ts,
+            until,
+            reach,
+        });
+        c.last = c.last.max(e.ts);
+        if until > c.until {
+            c.until = until;
+            c.reach = reach;
+        }
+    }
+    out
+}
+
+/// Ask when time has 2 minutes (or half its reach, if less) left but hasn't stopped
+/// counting yet.
 pub fn should_ask(ctx: &Context) -> bool {
     if ctx.snoozed_until.is_some_and(|s| s > ctx.now) || !ctx.run_active {
         return false;
     }
-    let Some(last) = ctx.last_contribution else {
+    let Some(c) = ctx.credit else {
         return false;
     };
-    let since = ctx.now - last;
-    let lead = Duration::minutes(2).min(ctx.window / 2);
-    if since < ctx.window - lead || since >= ctx.window {
+    let left = c.until - ctx.now;
+    let lead = Duration::minutes(2).min(c.reach / 2);
+    if left <= Duration::zero() || left > lead {
         return false;
     }
-    // At most one question per window.
-    ctx.last_asked.is_none_or(|asked| asked < last)
+    // At most one question per contribution.
+    ctx.last_asked.is_none_or(|asked| asked < c.last)
 }
 
 const QUESTIONS: &[(&str, &str)] = &[
@@ -95,11 +122,18 @@ mod tests {
     fn ev(kind: EventKind, secs: i64) -> Event {
         Event::new(ts(secs), Source::ClaudeCode, kind)
     }
+    /// A contribution at `last` reaching the full 5 minutes.
+    fn full(last: i64) -> Credit {
+        Credit {
+            last: ts(last),
+            until: ts(last + 300),
+            reach: Duration::minutes(5),
+        }
+    }
     fn ctx(now: i64, last_contribution: Option<i64>) -> Context {
         Context {
             now: ts(now),
-            window: Duration::minutes(5),
-            last_contribution: last_contribution.map(ts),
+            credit: last_contribution.map(full),
             run_active: true,
             snoozed_until: None,
             last_asked: None,
@@ -137,7 +171,7 @@ mod tests {
         c.last_asked = Some(ts(200));
         assert!(!should_ask(&c));
         // A new contribution at t=240 starts a new window; asking at 450 is allowed again.
-        c.last_contribution = Some(ts(240));
+        c.credit = Some(full(240));
         c.now = ts(450);
         assert!(should_ask(&c));
     }
@@ -164,13 +198,53 @@ mod tests {
     }
 
     #[test]
-    fn last_contribution_ignores_agent_events_and_mere_presence() {
+    fn credit_ignores_agent_events_and_mere_presence() {
         let events = [
             ev(EventKind::PromptSubmitted, 5),
             ev(EventKind::ToolUsed, 99),
             ev(EventKind::UserActive, 120),
         ];
-        assert_eq!(last_contribution(&events), Some(ts(5)));
+        assert_eq!(credit(&events, Duration::minutes(5)), Some(full(5)));
+        assert_eq!(credit(&events[1..], Duration::minutes(5)), None);
+    }
+
+    fn prompt(secs: i64, len: u32) -> Event {
+        let mut e = ev(EventKind::PromptSubmitted, secs);
+        e.meta.text_len = Some(len);
+        e
+    }
+
+    #[test]
+    fn asks_soon_after_a_quick_reply() {
+        // "continue" at 0 keeps time counting for a minute: Byte asks in its last 30s.
+        let c = credit(&[prompt(0, 8)], Duration::minutes(5));
+        let at = |now: i64| {
+            should_ask(&Context {
+                now: ts(now),
+                credit: c,
+                ..ctx(0, None)
+            })
+        };
+        assert!(!at(20));
+        assert!(at(30));
+        assert!(at(59));
+        assert!(!at(60));
+    }
+
+    #[test]
+    fn a_quick_reply_does_not_cut_a_real_prompt_short() {
+        // A real prompt at 0 still counts until 300 after "ok" at 100; Byte asks before
+        // that, once, as the "ok" is the latest contribution.
+        let c = credit(&[prompt(0, 60), prompt(100, 2)], Duration::minutes(5)).unwrap();
+        assert_eq!((c.last, c.until), (ts(100), ts(300)));
+        let mut cx = Context {
+            now: ts(200),
+            credit: Some(c),
+            ..ctx(0, None)
+        };
+        assert!(should_ask(&cx));
+        cx.last_asked = Some(ts(190));
+        assert!(!should_ask(&cx));
     }
 
     #[test]
