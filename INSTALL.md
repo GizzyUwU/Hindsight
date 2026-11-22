@@ -107,7 +107,7 @@ It builds the daemon and the VS Code extension, then the app and its installer f
 `target/release/bundle/nsis/*.exe` on Windows, `bundle/dmg/*.dmg` on macOS,
 `bundle/appimage/*.AppImage` on Linux. Anything you add is passed to `tauri build` (for
 example `--bundles msi`, or `--bundles deb` / `--bundles rpm` for a Linux package). On
-Fedora the libraries are `webkit2gtk4.1-devel libayatana-appindicator-gtk3-devel
+Fedora the libraries are `webkit2gtk4.1-devel libayatana-appindicator-gtk3-devel gtk-layer-shell-devel
 librsvg2-devel patchelf`. Build the AppImage on the oldest distribution it should run on
 (CI uses Ubuntu 22.04): it needs at least the glibc it was built with.
 

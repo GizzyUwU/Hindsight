@@ -30,5 +30,10 @@ tokio = { version = "1.54.1", features = ["time"] }
 uuid = "1.26.1"
 
 # Reads whether the app is registered in the `Run` key (see `supervisor::login_registered`).
+# Byte's corner on Wayland, where a window can't place itself (lib.rs, `anchor_byte`).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18.2"
+gtk-layer-shell = { version = "0.8.2", features = ["v0_6"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6.1"
