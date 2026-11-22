@@ -6,7 +6,9 @@
 //! late events (editor heartbeats can arrive days later) still land.
 //!
 //! Two background jobs add to it: checking whether the agent's lines are still in the repo
-//! a week later, and asking your own Claude for a one-line summary of finished days.
+//! a week later, and asking your own Claude for a one-line summary of finished days. Both
+//! are uploaded with each sync (see `sync::sync_extras`), and the server's copies, from all
+//! devices, replace the local ones here too.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -15,7 +17,7 @@ use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
-use hindsight_core::api::{HistoryResponse, MAX_HISTORY_DAYS};
+use hindsight_core::api::{HistoryResponse, MAX_HISTORY_DAYS, MAX_SUMMARY_CHARS};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Device};
@@ -72,9 +74,13 @@ impl Settings {
             }
             _ => db.kv_set("plan_monthly_usd", "")?,
         }
-        db.kv_set("summaries", if self.summaries { "on" } else { "off" })
+        db.kv_set("summaries", if self.summaries { "on" } else { "off" })?;
+        db.kv_set_ms(SETTINGS_CHANGED_KEY, Utc::now())
     }
 }
+
+/// When [`Settings`] were last saved, so the server keeps the newest across devices.
+pub const SETTINGS_CHANGED_KEY: &str = "settings_changed_at";
 
 /// Local midnight at the start of `d`, in UTC (DST-safe).
 pub fn midnight(d: NaiveDate) -> DateTime<Utc> {
@@ -197,6 +203,42 @@ pub fn apply_official(days: &mut [DayRollup], resp: &HistoryResponse, today: &st
         day.projects
             .sort_by_key(|p| std::cmp::Reverse((p.hand + p.ai, p.last_ts)));
         day.official = true;
+    }
+    apply_server_extras(days, resp);
+}
+
+/// Kept agent code and day summaries as the server holds them, from all devices. A server
+/// too old to know kept code leaves the local numbers alone; a day the server has no
+/// summary for keeps the local one.
+fn apply_server_extras(days: &mut [DayRollup], resp: &HistoryResponse) {
+    let index: HashMap<String, usize> = days
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.date.clone(), i))
+        .collect();
+    if let Some(kept) = &resp.kept {
+        for day in days.iter_mut() {
+            (day.ai_lines_checked, day.ai_lines_kept) = (0, 0);
+            for p in &mut day.projects {
+                (p.ai_lines_checked, p.ai_lines_kept) = (0, 0);
+            }
+        }
+        for k in kept {
+            let Some(&i) = index.get(&k.date) else {
+                continue;
+            };
+            let day = &mut days[i];
+            day.ai_lines_checked += k.lines;
+            day.ai_lines_kept += k.kept;
+            let p = day.project_mut(&k.project);
+            p.ai_lines_checked += k.lines;
+            p.ai_lines_kept += k.kept;
+        }
+    }
+    for s in &resp.summaries {
+        if let Some(&i) = index.get(&s.date) {
+            days[i].summary = Some(s.text.clone());
+        }
     }
 }
 
@@ -344,7 +386,6 @@ const SUMMARY_DAYS: i64 = 14;
 /// Summaries written per run, so a first run doesn't call Claude a dozen times at once.
 const SUMMARIES_PER_RUN: usize = 3;
 const SUMMARY_TIMEOUT: StdDuration = StdDuration::from_secs(180);
-const MAX_SUMMARY_CHARS: usize = 400;
 
 fn hm(secs: u64) -> String {
     let m = secs / 60;
@@ -543,7 +584,7 @@ pub async fn run_loop(db: Db, cfg: Arc<Config>, history: Arc<History>) {
 mod tests {
     use super::*;
 
-    use hindsight_core::api::{HistoryDay, HistoryProject};
+    use hindsight_core::api::{DaySummary, HistoryDay, HistoryProject, KeptDay};
     use hindsight_core::{Event, EventKind, Source};
 
     fn day(date: &str, hand: u64) -> DayRollup {
@@ -588,6 +629,47 @@ mod tests {
         // Today isn't uploaded yet: the local number stays.
         assert_eq!(days[2].hand, 50);
         assert!(!days[2].official);
+    }
+
+    #[test]
+    fn server_kept_code_and_summaries_replace_local_ones() {
+        let mut days = vec![day("2026-11-19", 100), day("2026-11-20", 100)];
+        for d in &mut days {
+            d.ai_lines_checked = 10;
+            d.ai_lines_kept = 9;
+            d.summary = Some("local".into());
+        }
+        // An older server: kept code and summaries stay as counted here.
+        let mut resp = HistoryResponse {
+            days: vec![],
+            kept: None,
+            summaries: vec![],
+        };
+        apply_official(&mut days, &resp, "2026-11-21");
+        assert_eq!((days[0].ai_lines_checked, days[0].ai_lines_kept), (10, 9));
+        assert_eq!(days[0].summary.as_deref(), Some("local"));
+
+        resp.kept = Some(vec![KeptDay {
+            date: "2026-11-20".into(),
+            project: Some("hindsight".into()),
+            lines: 40,
+            kept: 30,
+        }]);
+        resp.summaries = vec![DaySummary {
+            date: "2026-11-20".into(),
+            text: "from the laptop".into(),
+        }];
+        apply_official(&mut days, &resp, "2026-11-21");
+        assert_eq!((days[0].ai_lines_checked, days[0].ai_lines_kept), (0, 0));
+        assert_eq!((days[1].ai_lines_checked, days[1].ai_lines_kept), (40, 30));
+        let p = days[1]
+            .projects
+            .iter()
+            .find(|p| p.project.as_deref() == Some("hindsight"))
+            .unwrap();
+        assert_eq!((p.ai_lines_checked, p.ai_lines_kept), (40, 30));
+        assert_eq!(days[0].summary.as_deref(), Some("local"));
+        assert_eq!(days[1].summary.as_deref(), Some("from the laptop"));
     }
 
     #[test]

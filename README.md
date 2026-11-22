@@ -95,12 +95,18 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   there.
 - **Tokens.** When a Claude Code run finishes, the daemon reads the session transcript for
   its token counts and model id only, to show what the agent would cost at API prices.
-- **Kept AI code stays on this computer.** Keyed hashes of the lines the agent adds are kept
+- **Kept AI code: only the counts travel.** Keyed hashes of the lines the agent adds are kept
   in a local-only table, with each project's repo location. A week later the daemon checks
-  whether those lines are still in the repo. None of this is uploaded.
+  whether those lines are still in the repo. The hashes and repo locations never leave your
+  computer; only the result does: per project and hour, how many lines were checked and how
+  many were kept.
 - **Day summaries use your own Claude.** Once a day the daemon can run `claude -p` (your
   Claude Code, your account) with a finished day's numbers, project names and your notes to
-  get a one-line summary, stored locally. Turn it off in Settings. Those runs record nothing.
+  get a one-line summary. Turn it off in Settings. Those runs record nothing.
+- **Everything on the dashboard is on the server.** Besides the events, each sync uploads
+  the kept-code counts, the day summaries and your dashboard settings (plan cost, summaries
+  on or off) when they change, so all your computers show the same numbers. Like your
+  check-ins, only your own devices can read them back.
 - **The editor extension counts keystrokes, not keys.** It sends the daemon how many
   keystrokes changed a file and the file's path. The daemon names the project and language
   from the path, then keeps only a keyed hash of it. See
@@ -137,6 +143,8 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
                     hindsight-server  (axum + Postgres)
                       ├─ Hack Club Auth login, device-code login for daemons
                       ├─ /api/v1/batches (verify chain, store events, compute time)
+                      ├─ /api/v1/extras (kept-code counts, day summaries, settings)
+                      ├─ /api/v1/history (per-day time, kept code, summaries)
                       ├─ /api/v1/recap, /api/v1/users/{name}/stats (WakaTime-shaped)
                       └─ /ws live dashboard updates
 ```

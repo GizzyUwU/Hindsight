@@ -4,13 +4,17 @@
 //! the batches the server doesn't have yet. The server checks that they link onto what it
 //! already holds and computes all credited time itself: the daemon never reports totals.
 //! Events contain no prompt text, code or file paths (see `hindsight_core::event`).
+//!
+//! After the events, the rest of what the dashboard shows goes up too when it changed
+//! ([`sync_extras`]): kept agent code as counts, day summaries and the dashboard settings.
 
 use std::time::Duration as StdDuration;
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use hindsight_core::api::{
-    CreditRules, ServerHead, UploadRequest, UploadResponse, WireBatch, MAX_UPLOAD_BATCHES,
+    CreditRules, DashboardSettings, DaySummary, ExtrasRequest, KeptHour, ServerHead, UploadRequest,
+    UploadResponse, WireBatch, MAX_KEPT_ROWS, MAX_SUMMARIES, MAX_UPLOAD_BATCHES,
     UPLOAD_CHUNK_EVENTS,
 };
 use hindsight_core::attention::AttentionConfig;
@@ -19,6 +23,7 @@ use serde::de::DeserializeOwned;
 
 use crate::config::{Config, Device};
 use crate::db::Db;
+use crate::history::{Settings, SETTINGS_CHANGED_KEY};
 
 /// Once a minute, so the server (and any page built on it) is never more than a minute behind.
 pub const SYNC_INTERVAL: StdDuration = StdDuration::from_secs(60);
@@ -160,7 +165,84 @@ pub async fn sync_once(
         }
     }
     db.kv_set_ms("last_sync_at", Utc::now())?;
+    // The events made it; extras failing (an older server, say) shouldn't fail the sync.
+    if let Err(e) = sync_extras(db, &device, client).await {
+        tracing::warn!("uploading dashboard extras failed (will retry): {e:#}");
+    }
     Ok(Some(outcome))
+}
+
+/// Where a fingerprint of the last extras the server accepted is kept.
+const EXTRAS_KEY: &str = "extras_synced";
+
+/// Everything the dashboard shows that events don't carry: kept agent code (counts only),
+/// day summaries and settings. Newest first when there's more than the server takes.
+pub fn extras(db: &Db) -> Result<ExtrasRequest> {
+    let mut kept: Vec<KeptHour> = db
+        .kept_by_hour()?
+        .into_iter()
+        .map(|(project, hour, lines, kept)| KeptHour {
+            project: Some(project),
+            hour,
+            lines,
+            kept,
+        })
+        .collect();
+    kept.sort_by(|a, b| (b.hour, &b.project).cmp(&(a.hour, &a.project)));
+    kept.truncate(MAX_KEPT_ROWS);
+    let mut summaries: Vec<DaySummary> = db
+        .summaries()?
+        .into_iter()
+        .map(|(date, text)| DaySummary { date, text })
+        .collect();
+    summaries.sort_by(|a, b| b.date.cmp(&a.date));
+    summaries.truncate(MAX_SUMMARIES);
+    let settings = Settings::load(db)?;
+    Ok(ExtrasRequest {
+        kept,
+        summaries,
+        settings: DashboardSettings {
+            plan_monthly_usd: settings.plan_monthly_usd,
+            summaries: settings.summaries,
+            changed_at: db.kv_get_ms(SETTINGS_CHANGED_KEY)?,
+        },
+    })
+}
+
+/// Upload [`extras`] when they changed since the server last took them (or the device
+/// logged in again). Returns whether anything was sent.
+pub async fn sync_extras(db: &Db, device: &Device, client: &reqwest::Client) -> Result<bool> {
+    let body = serde_json::to_vec(&extras(db)?)?;
+    let mut h = blake3::Hasher::new();
+    h.update(device.server_url.as_bytes());
+    h.update(&[0]);
+    h.update(device.api_key.as_bytes());
+    h.update(&[0]);
+    h.update(&body);
+    let fingerprint = h.finalize().to_hex().to_string();
+    if db.kv_get(EXTRAS_KEY)?.as_deref() == Some(fingerprint.as_str()) {
+        return Ok(false);
+    }
+    let resp = client
+        .put(format!("{}/api/v1/extras", device.server_url))
+        .bearer_auth(&device.api_key)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .context("contacting server")?;
+    let status = resp.status();
+    if !status.is_success() {
+        let msg = resp
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v["error"].as_str().map(String::from))
+            .unwrap_or_default();
+        bail!("server rejected dashboard extras: HTTP {status} {msg}");
+    }
+    db.kv_set(EXTRAS_KEY, &fingerprint)?;
+    Ok(true)
 }
 
 pub fn client() -> Result<reqwest::Client> {
@@ -197,5 +279,46 @@ pub async fn run_loop(db: Db, cfg: std::sync::Arc<Config>) {
             Ok(None) => {}
             Err(e) => tracing::warn!("sync failed (will retry): {e:#}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn extras_carry_counts_summaries_and_settings_but_no_hashes() {
+        let db = Db::open_in_memory().unwrap();
+        let t = Utc.with_ymd_and_hms(2026, 11, 10, 9, 30, 0).unwrap();
+        db.insert_ai_lines("hindsight", &["h1".into(), "h2".into()], t)
+            .unwrap();
+        db.set_kept("hindsight", &[("h1".into(), true), ("h2".into(), false)])
+            .unwrap();
+        db.set_summary("2026-11-10", "You wired up sync.").unwrap();
+        let before = extras(&db).unwrap();
+        assert_eq!(before.settings.changed_at, None);
+        Settings {
+            plan_monthly_usd: Some(20.0),
+            summaries: true,
+        }
+        .save(&db)
+        .unwrap();
+
+        let e = extras(&db).unwrap();
+        assert_eq!(
+            e.kept,
+            [KeptHour {
+                project: Some("hindsight".into()),
+                hour: Utc.with_ymd_and_hms(2026, 11, 10, 9, 0, 0).unwrap(),
+                lines: 2,
+                kept: 1,
+            }]
+        );
+        assert_eq!(e.summaries[0].text, "You wired up sync.");
+        assert_eq!(e.settings.plan_monthly_usd, Some(20.0));
+        assert!(e.settings.changed_at.is_some());
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(!json.contains("h1") && !json.contains("h2"));
     }
 }
