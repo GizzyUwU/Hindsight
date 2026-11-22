@@ -7,8 +7,9 @@
 //! * `login`  – link this device to your Hindsight account (device-code flow)
 //! * `git-hook` – record the commit just made (run by the `post-commit` hook)
 //! * `install-git-hook` – add that hook to a repo
-//! * `connect` / `disconnect` – hook this daemon into Claude Code, OpenCode and VS Code, or
-//!   take it out again (run by the installer and the desktop app)
+//! * `connect` / `disconnect` – hook this daemon into Claude Code, OpenCode, VS Code and Zed,
+//!   or take it out again (run by the installer and the desktop app)
+//! * `lsp`    – a language server Zed runs to count your typing (see `lsp.rs`)
 //!
 //! Designed for old laptops: single-threaded runtime, a small SQLite cache, no screen
 //! capture, and no work at all between events.
@@ -23,9 +24,11 @@ mod git;
 mod history;
 mod hook;
 mod login;
+mod lsp;
 mod presence;
 mod recap;
 mod sync;
+mod typing;
 mod wakatime;
 
 use std::io::Read;
@@ -98,6 +101,9 @@ enum Command {
         #[arg(long)]
         vscode_extension: Option<std::path::PathBuf>,
     },
+    /// Serve the Language Server Protocol on stdin/stdout, counting your typing. Zed's
+    /// Hindsight extension runs this; it offers no language features.
+    Lsp,
     /// Remove what `connect` added. Commit hooks in your repos stay; they do nothing once
     /// the daemon is gone.
     Disconnect,
@@ -190,6 +196,7 @@ fn real_main(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Lsp => lsp::run(cfg),
         Command::Disconnect => {
             if !connect::disconnect()? {
                 std::process::exit(1);
