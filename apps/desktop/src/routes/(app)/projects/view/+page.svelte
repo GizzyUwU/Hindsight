@@ -2,7 +2,7 @@
   import { page } from '$app/state';
   import { formatDuration, localDate } from '$lib/api';
   import { dashboard, historyMessage } from '$lib/live.svelte';
-  import { addDays, lastActive, pct, ratio, sumMaps, type ProjectDayRow } from '$lib/dashboard';
+  import { addDays, compactNumber, dollars, lastActive, pct, ratio, sumMaps, type ProjectDayRow } from '$lib/dashboard';
   import * as mock from '$lib/mock';
   import ActivityCalendar from '$lib/components/ActivityCalendar.svelte';
   import EffortColumns from '$lib/components/EffortColumns.svelte';
@@ -28,6 +28,8 @@
     const hand = sum(slice, (r) => r.hand);
     const ai = sum(slice, (r) => r.ai);
     const own = sum(slice, (r) => r.own_lines);
+    const cost = sum(slice, (r) => r.cost_usd ?? 0);
+    const allCost = sum(slice, (r) => r.dayCost);
     const agent = sum(slice, (r) => r.agent_lines);
     // Kept code is judged a week after it was written, as on Home.
     const keptRows = span
@@ -51,6 +53,16 @@
       own,
       agent,
       ownPct: pct(own, own + agent),
+      tokens: {
+        total: sum(slice, (r) => (r.tokens ? r.tokens.input + r.tokens.output + r.tokens.cache_read + r.tokens.cache_write : 0))
+      },
+      cost,
+      // The plan spread over the range's days (as on Home), times this project's share of
+      // what every project's tokens cost in it.
+      paid:
+        d.planMonthlyUsd === null || allCost <= 0
+          ? null
+          : ((d.planMonthlyUsd * slice.length) / 30.4) * (cost / allCost),
       languages: sumMaps(slice.map((r) => r.languages)).slice(0, 6),
       tools: sumMaps(slice.map((r) => r.tools)).slice(0, 6)
     };
@@ -216,7 +228,7 @@
     </section>
   </div>
 
-  <div class="duo duo--even">
+  <div class="trio">
     <section class="card" aria-labelledby="lang-title">
       <div class="card-head">
         <h2 id="lang-title" class="card-title card-title--sm">Languages</h2>
@@ -228,6 +240,29 @@
         <h2 id="tools-title" class="card-title card-title--sm">Tools</h2>
       </div>
       <Ranks rows={v.tools} total={v.counted} none="Nothing counted in this range." />
+    </section>
+    <section class="card tokens-card" aria-labelledby="tokens-title">
+      <div class="card-head">
+        <div>
+          <h2 id="tokens-title" class="card-title card-title--sm">Tokens and cost</h2>
+          <span class="card-sub">Claude Code, at API prices</span>
+        </div>
+      </div>
+      {#if v.tokens.total === 0}
+        <p class="card-sub">No agent tokens recorded on {p.name} in this range.</p>
+      {:else}
+        <div class="spend">
+          <span class="steer-value">{dollars(v.cost)}</span>
+          <span class="steer-label">for {compactNumber(v.tokens.total)} tokens</span>
+        </div>
+        <dl class="kv money">
+          <div><dt>Per active day</dt><dd class="mono">{dollars(v.activeDays ? v.cost / v.activeDays : 0)}</dd></div>
+          <div class="paid" title="Your plan over this range, by {p.name}’s share of what every project’s tokens cost">
+            <dt>What you paid</dt>
+            <dd class="mono">{#if v.paid !== null}{dollars(v.paid)}{:else}<a href="/settings">Set your plan</a>{/if}</dd>
+          </div>
+        </dl>
+      {/if}
     </section>
   </div>
 
@@ -450,8 +485,31 @@
     align-items: stretch;
   }
 
-  .duo--even {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .trio {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s-4);
+  }
+
+  /* ---- tokens ---- */
+
+  .spend {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .money dt {
+    color: var(--ink);
+  }
+
+  .money .paid dt {
+    font-weight: 600;
+  }
+
+  .money .paid dd {
+    color: var(--accent);
+    font-weight: 500;
   }
 
   .k-hand {
@@ -561,8 +619,16 @@
       gap: 28px;
     }
 
-    .duo:not(.duo--even) {
+    .duo {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    .trio {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .tokens-card {
+      grid-column: 1 / -1;
     }
 
     /* Stacked: the numbers come first, the log gets a window of its own. */
@@ -576,7 +642,7 @@
   }
 
   @media (max-width: 760px) {
-    .duo--even {
+    .trio {
       grid-template-columns: minmax(0, 1fr);
     }
 

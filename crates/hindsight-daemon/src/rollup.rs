@@ -15,7 +15,7 @@ use hindsight_core::{recap, Event, EventKind, Source};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 /// Timeline spans closer than this merge into one block, so a day reads as a few sessions
 /// rather than a hundred slivers.
@@ -56,6 +56,11 @@ pub struct ProjectDay {
     pub agent_lines: u64,
     #[serde(default)]
     pub own_lines: u64,
+    /// Tokens the agent used on this project, and what they'd cost at API prices.
+    #[serde(default)]
+    pub tokens: Tokens,
+    #[serde(default)]
+    pub cost_usd: f64,
 }
 
 /// A stretch of the timeline. Counted blocks are effort; the rest is an agent running
@@ -449,6 +454,8 @@ pub fn compute(
 
     // Counts, tokens, markers.
     let mut models: BTreeMap<String, Tokens> = BTreeMap::new();
+    // The same per project, so each project is priced model by model too.
+    let mut project_models: HashMap<Option<String>, BTreeMap<String, Tokens>> = HashMap::new();
     for e in &today {
         match e.kind {
             EventKind::DiffReviewed => day.diffs_reviewed += 1,
@@ -474,9 +481,14 @@ pub fn compute(
                     cache_write: e.meta.cache_write_tokens.unwrap_or(0),
                 };
                 if t.total() > 0 {
+                    let model = e.meta.model.clone().unwrap_or_default();
                     day.tokens.add(&t);
-                    models
-                        .entry(e.meta.model.clone().unwrap_or_default())
+                    day.project_mut(&e.project).tokens.add(&t);
+                    models.entry(model.clone()).or_default().add(&t);
+                    project_models
+                        .entry(e.project.clone())
+                        .or_default()
+                        .entry(model)
                         .or_default()
                         .add(&t);
                 }
@@ -498,10 +510,16 @@ pub fn compute(
         }
     }
     // `fold` rather than `sum`: an empty float sum is -0.0.
-    day.cost_usd = models
-        .iter()
-        .filter_map(|(m, t)| t.cost_usd(m))
-        .fold(0.0, |a, b| a + b);
+    let price = |models: &BTreeMap<String, Tokens>| {
+        models
+            .iter()
+            .filter_map(|(m, t)| t.cost_usd(m))
+            .fold(0.0, |a, b| a + b)
+    };
+    day.cost_usd = price(&models);
+    for (project, models) in &project_models {
+        day.project_mut(project).cost_usd = price(models);
+    }
 
     // Agent run time.
     let runs = agent_runs(&sorted);
@@ -733,6 +751,10 @@ mod tests {
         let d = day(&[fin, note, commit]);
         assert_eq!(d.tokens.output, 1_000_000);
         assert!((d.cost_usd - 20.0).abs() < 1e-9);
+        // The project the run belonged to carries the same tokens and price.
+        assert_eq!(d.projects[0].project.as_deref(), Some("a"));
+        assert_eq!(d.projects[0].tokens.output, 1_000_000);
+        assert!((d.projects[0].cost_usd - 20.0).abs() < 1e-9);
         assert_eq!(d.markers.len(), 2);
         assert_eq!(d.markers[0].kind, MarkerKind::Note);
         assert_eq!(d.markers[0].text.as_deref(), Some("switched to sqlx"));

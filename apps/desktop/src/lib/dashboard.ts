@@ -47,6 +47,8 @@ export interface ProjectDayRow extends ProjectDay {
   date: string;
   /** Check-ins answered for Byte about this project. */
   checkins: number;
+  /** What every project's tokens cost that day at API prices, for this one's share. */
+  dayCost: number;
 }
 
 /** Something that happened in a project, at a local `HH:MM`. */
@@ -182,7 +184,10 @@ export function emptyProjectDay(date: string, project: string | null): ProjectDa
     rework_rounds: 0,
     agent_lines: 0,
     own_lines: 0,
-    checkins: 0
+    tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+    cost_usd: 0,
+    checkins: 0,
+    dayCost: 0
   };
 }
 
@@ -363,7 +368,10 @@ export function fromHistory(h: History): Dashboard {
     const rows: ProjectDayRow[] = days.map((d) => {
       const p = d.projects.find(mine);
       const checkins = d.markers.filter((m) => m.kind === 'checkin' && mine(m)).length;
-      return p ? { ...p, date: d.date, checkins } : { ...emptyProjectDay(d.date, name), checkins };
+      const dayCost = d.cost_usd;
+      return p
+        ? { ...p, date: d.date, checkins, dayCost }
+        : { ...emptyProjectDay(d.date, name), checkins, dayCost };
     });
     const log: LogDay[] = [];
     for (let i = days.length - 1; i >= 0; i--) {

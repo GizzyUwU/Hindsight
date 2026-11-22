@@ -484,7 +484,10 @@ export function projectDetail(name: string, endIso: string): ProjectDetail | nul
       rework_rounds: 0,
       agent_lines: 0,
       own_lines: 0,
-      checkins: 0
+      tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+      cost_usd: 0,
+      checkins: 0,
+      dayCost: 0
     };
     if (minutes === 0) return base;
     const hand = Math.round((minutes * meta.handShare) / 100) * M;
@@ -493,6 +496,16 @@ export function projectDetail(name: string, endIso: string): ProjectDetail | nul
     const commits = Math.round(noise(seed + 2) * 2.4 + (minutes > 90 ? 1 : 0));
     const lines = commits * Math.round(30 + noise(seed + 3) * 140);
     const checked = Math.round((ai / 60) * 2.5);
+    // Tokens follow the time the agent worked; priced roughly like an Opus-class model.
+    const aiMin = ai / 60;
+    const tokens = {
+      input: Math.round(aiMin * 320),
+      output: Math.round(aiMin * 950),
+      cache_read: Math.round(aiMin * 24_000),
+      cache_write: Math.round(aiMin * 1_600)
+    };
+    const cost =
+      (tokens.input * 5 + tokens.output * 25 + tokens.cache_read * 0.5 + tokens.cache_write * 6.25) / 1e6;
     const shares = (mix: [string, number][]) =>
       Object.fromEntries(mix.map(([k, v]) => [k, Math.round((minutes * M * v) / 100)]));
     return {
@@ -512,7 +525,10 @@ export function projectDetail(name: string, endIso: string): ProjectDetail | nul
       rework_rounds: Math.round(tasks * meta.reprompts * 0.5),
       agent_lines: Math.round((lines * (100 - meta.handShare)) / 100),
       own_lines: Math.round((lines * meta.handShare) / 100),
-      checkins: ai ? Math.min(3, Math.round(noise(seed + 6) * 3)) : 0
+      tokens,
+      cost_usd: cost,
+      checkins: ai ? Math.min(3, Math.round(noise(seed + 6) * 3)) : 0,
+      dayCost: cost / Math.min(1, traits.weight * 1.4)
     };
   });
 

@@ -81,6 +81,10 @@ export interface ProjectDay {
   /** Lines this day's commits added to code files: written by the agent, and not. */
   agent_lines: number;
   own_lines: number;
+  /** Tokens the agent used on this project, and their price at API rates (daemons from
+   *  before per-project tokens leave these out). */
+  tokens?: Tokens;
+  cost_usd?: number;
 }
 
 export interface Block {
