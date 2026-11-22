@@ -1,6 +1,8 @@
 // Demo data for everything the daemon can't serve yet. Numbers and names are made up.
 // In the app, any card fed from here shows a "Sample" tag (see `live.ts`).
 
+import type { LogDay, LogEntry, ProjectDayRow, ProjectDetail } from './dashboard';
+
 const H = 3600;
 const M = 60;
 
@@ -395,3 +397,191 @@ export const recapToday = {
     { project: null, human_seconds: 0, ai_assisted_seconds: 10 * M, unattended_seconds: 0 }
   ]
 };
+
+// ---- one project ----------------------------------------------------------------------------
+
+/** Per project: share of a busy day it takes, languages and tools in %. */
+const projectTraits: Record<string, { weight: number; languages: [string, number][]; tools: [string, number][] }> = {
+  hindsight: {
+    weight: 0.5,
+    languages: [['Rust', 68], ['TypeScript', 17], ['Svelte', 15]],
+    tools: [['Claude Code', 66], ['VS Code', 29], ['Terminal', 5]]
+  },
+  'byte-sprites': {
+    weight: 0.18,
+    languages: [['Svelte', 64], ['TypeScript', 30], ['CSS', 6]],
+    tools: [['VS Code', 81], ['Claude Code', 19]]
+  },
+  'portfolio-site': {
+    weight: 0.16,
+    languages: [['Astro', 58], ['TypeScript', 24], ['CSS', 18]],
+    tools: [['Claude Code', 72], ['VS Code', 28]]
+  },
+  'arcade-bot': {
+    weight: 0.12,
+    languages: [['Python', 94], ['TOML', 6]],
+    tools: [['Claude Code', 58], ['Terminal', 30], ['VS Code', 12]]
+  },
+  dotfiles: {
+    weight: 0.05,
+    languages: [['Lua', 88], ['Shell', 12]],
+    tools: [['Neovim', 70], ['VS Code', 30]]
+  }
+};
+
+const sampleNotes = [
+  'Told it to keep the public API as it is and only touch the internals.',
+  'It reached for a new dependency. Asked it to use what we already have.',
+  'Tests pass, but the error messages need a second look.',
+  'Good run. Reviewed every diff before accepting.',
+  'Stopped it halfway: it was rewriting files it didn’t need to.'
+];
+
+const hex = (n: number) => Math.floor(noise(n) * 0xfffffff).toString(16).padStart(7, '0').slice(0, 7);
+const clock = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+function clockToMin(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function localDay(isoDate: string): number {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(y, m - 1, d).getTime();
+}
+
+/** A sample project's whole history, so its page can be designed without a daemon. */
+export function projectDetail(name: string, endIso: string): ProjectDetail | null {
+  const pi = projects.findIndex((p) => p.name === name);
+  const traits = projectTraits[name];
+  if (pi < 0 || !traits) return null;
+  const meta = projects[pi];
+  const all = activity(endIso);
+  const n = all.length;
+
+  const days: ProjectDayRow[] = all.map((d, i) => {
+    const back = n - 1 - i; // 0 = today
+    const seed = i * 31 + pi * 977;
+    let minutes = 0;
+    if (back < 7) minutes = meta.last7[6 - back];
+    else if (d.hand + d.ai > 0 && noise(seed) < traits.weight * 1.7)
+      minutes = Math.round(((d.hand + d.ai) / 60) * Math.min(1, traits.weight * (1.2 + noise(seed + 1))));
+    const base: ProjectDayRow = {
+      date: d.date,
+      project: name,
+      hand: 0,
+      ai: 0,
+      away: 0,
+      prompts: 0,
+      tasks: 0,
+      reprompts: 0,
+      commits: 0,
+      languages: {},
+      tools: {},
+      last_ts: null,
+      ai_lines_checked: 0,
+      ai_lines_kept: 0,
+      rework_rounds: 0,
+      agent_lines: 0,
+      own_lines: 0,
+      checkins: 0
+    };
+    if (minutes === 0) return base;
+    const hand = Math.round((minutes * meta.handShare) / 100) * M;
+    const ai = minutes * M - hand;
+    const tasks = ai ? Math.max(1, Math.round(ai / 60 / 35)) : 0;
+    const commits = Math.round(noise(seed + 2) * 2.4 + (minutes > 90 ? 1 : 0));
+    const lines = commits * Math.round(30 + noise(seed + 3) * 140);
+    const checked = Math.round((ai / 60) * 2.5);
+    const shares = (mix: [string, number][]) =>
+      Object.fromEntries(mix.map(([k, v]) => [k, Math.round((minutes * M * v) / 100)]));
+    return {
+      ...base,
+      hand,
+      ai,
+      away: Math.round(ai * noise(seed + 4) * 0.3),
+      prompts: tasks + Math.round(tasks * meta.reprompts),
+      tasks,
+      reprompts: Math.round(tasks * meta.reprompts),
+      commits,
+      languages: shares(traits.languages),
+      tools: shares(traits.tools),
+      last_ts: localDay(d.date) + (17 * 60 + Math.round(noise(seed + 5) * 90)) * 60_000,
+      ai_lines_checked: checked,
+      ai_lines_kept: Math.round((checked * meta.keptAi) / 100),
+      rework_rounds: Math.round(tasks * meta.reprompts * 0.5),
+      agent_lines: Math.round((lines * (100 - meta.handShare)) / 100),
+      own_lines: Math.round((lines * meta.handShare) / 100),
+      checkins: ai ? Math.min(3, Math.round(noise(seed + 6) * 3)) : 0
+    };
+  });
+
+  // Today follows the Today page's sample; earlier days are made up from the numbers above.
+  const log: LogDay[] = [];
+  for (let i = n - 1; i >= Math.max(0, n - 30); i--) {
+    const row = days[i];
+    const entries: LogEntry[] = [];
+    if (row.date === endIso) {
+      for (const s of today.sessions.filter((x) => x.project === name))
+        entries.push({
+          kind: 'session',
+          at: s.start,
+          end: s.end,
+          seconds: (clockToMin(s.end) - clockToMin(s.start)) * M,
+          counted: s.counted,
+          prompts: s.prompts
+        });
+      for (const m of today.markers) {
+        const owner = today.sessions.find((s) => s.start <= m.at && s.end >= m.at)?.project;
+        if (owner !== name) continue;
+        if (m.kind === 'commit')
+          entries.push({ kind: 'commit', at: m.at, commit: hex(clockToMin(m.at)), byAgent: true, added: 84, removed: 21 });
+        else entries.push({ kind: 'checkin', at: m.at, text: byte.notes.find((x) => x.at === m.at)?.text ?? null });
+      }
+    } else if (row.hand + row.ai > 0) {
+      const seed = i * 53 + pi * 389;
+      const total = Math.round((row.hand + row.ai) / 60);
+      let t = 9 * 60 + Math.round(noise(seed) * 5) * 30;
+      let left = total;
+      const parts = left > 150 ? 3 : left > 60 ? 2 : 1;
+      for (let k = 0; k < parts && left > 0; k++) {
+        const len = k === parts - 1 ? left : Math.round(left / (parts - k) + (noise(seed + k) - 0.5) * 20);
+        entries.push({
+          kind: 'session',
+          at: clock(t),
+          end: clock(t + len),
+          seconds: len * M,
+          counted: true,
+          prompts: Math.round((row.prompts * len) / Math.max(1, total))
+        });
+        if (k < row.checkins)
+          entries.push({ kind: 'checkin', at: clock(t + Math.round(len / 2)), text: sampleNotes[(seed + k) % sampleNotes.length] });
+        if (k < row.commits)
+          entries.push({
+            kind: 'commit',
+            at: clock(t + len - 4),
+            commit: hex(seed + k),
+            byAgent: noise(seed + k + 9) > meta.handShare / 100,
+            added: Math.round(20 + noise(seed + k + 11) * 160),
+            removed: Math.round(noise(seed + k + 12) * 60)
+          });
+        t += len;
+        if (k === 0 && row.away >= 5 * M) {
+          const away = Math.round(row.away / 60);
+          entries.push({ kind: 'session', at: clock(t), end: clock(t + away), seconds: away * M, counted: false, prompts: 0 });
+          t += away;
+        }
+        left -= len;
+        t += 20 + Math.round(noise(seed + k + 20) * 60);
+      }
+    }
+    for (const s of snapshots.filter((x) => x.project === name && x.date === row.date))
+      entries.push({ kind: 'snapshot', at: s.at, branch: s.branch, commit: s.commit, files: s.filesChanged });
+    if (entries.length === 0) continue;
+    entries.sort((a, b) => a.at.localeCompare(b.at));
+    log.push({ date: row.date, seconds: row.hand + row.ai, entries });
+  }
+
+  const lastTs = Math.max(0, ...days.map((d) => d.last_ts ?? 0)) || null;
+  return { name, days, log, lastTs: name === 'hindsight' ? Date.now() - 12 * 60_000 : lastTs };
+}

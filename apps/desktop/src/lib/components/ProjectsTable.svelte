@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatDuration, localDate } from '$lib/api';
+  import { projectHref } from '$lib/dashboard';
   import type { Project } from '$lib/mock';
 
   /** `end` is the last sparkline day (today); labels count back from it. */
@@ -32,9 +33,13 @@
     </thead>
     <tbody>
       {#each projects as p (p.name)}
-        <tr>
+        <tr class:linked={p.name !== 'No project'}>
           <td>
-            <b>{p.name}</b>
+            {#if p.name === 'No project'}
+              <b class="none">{p.name}</b>
+            {:else}
+              <a class="row-link" href={projectHref(p.name)}>{p.name}</a>
+            {/if}
             <span class="stack mono">{p.stack.join(' · ')}</span>
           </td>
           <td class="mono">{formatDuration(p.countedSeconds)}</td>
@@ -60,7 +65,14 @@
           </td>
           <td class="mono">{p.keptAi ? `${p.keptAi}%` : '–'}</td>
           <td class="mono">{p.reprompts ? p.reprompts.toFixed(1) : '–'}</td>
-          <td class="end muted">{p.lastActive}</td>
+          <td class="end muted">
+            <span class="last">
+              {p.lastActive}
+              {#if p.name !== 'No project'}
+                <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+              {/if}
+            </span>
+          </td>
         </tr>
       {/each}
     </tbody>
@@ -111,9 +123,77 @@
     text-align: right;
   }
 
-  b {
+  b,
+  .row-link {
     display: block;
     font-weight: 600;
+  }
+
+  .none {
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  /* The whole row opens the project: the name's link stretches over it. */
+  tr.linked {
+    position: relative;
+  }
+
+  .row-link {
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .row-link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--r-control);
+  }
+
+  .row-link:focus-visible {
+    outline: none;
+  }
+
+  .row-link:focus-visible::after {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  tr.linked td {
+    transition: background-color var(--m-out) var(--ease);
+  }
+
+  .last {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .chev {
+    width: 14px;
+    height: 14px;
+    color: var(--muted);
+    transition:
+      transform var(--m-out) var(--ease),
+      color var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    tr.linked:hover td {
+      background: color-mix(in srgb, var(--raised) 70%, transparent);
+      transition-duration: var(--m-in);
+    }
+
+    tr.linked:hover .chev {
+      transform: translateX(3px);
+      color: var(--ink);
+      transition-duration: var(--m-in);
+    }
+
+    tr.linked:hover .row-link {
+      color: var(--ink);
+    }
   }
 
   .stack {

@@ -2,7 +2,7 @@
 // daemon's history (one rollup per local day); in a plain browser preview it comes from
 // `mock.ts`, so the pages can be designed without a daemon.
 
-import { formatDuration, isoDay, localDate, type DayRollup, type History } from './api';
+import { formatDuration, isoDay, localDate, type DayRollup, type History, type ProjectDay } from './api';
 import * as mock from './mock';
 import type { DayActivity, DayRecap, Marker, Project, Range, Session, Share, Snapshot } from './mock';
 
@@ -42,6 +42,38 @@ export interface TodayView {
   notes: { at: string; text: string }[];
 }
 
+/** One project on one day, zero-filled on days it saw no work. */
+export interface ProjectDayRow extends ProjectDay {
+  date: string;
+  /** Check-ins answered for Byte about this project. */
+  checkins: number;
+}
+
+/** Something that happened in a project, at a local `HH:MM`. */
+export type LogEntry =
+  | { kind: 'session'; at: string; end: string; seconds: number; counted: boolean; prompts: number }
+  | { kind: 'commit'; at: string; commit: string; byAgent: boolean; added: number | null; removed: number | null }
+  | { kind: 'checkin' | 'note'; at: string; text: string | null }
+  | { kind: 'snapshot'; at: string; branch: string; commit: string; files: number };
+
+export interface LogDay {
+  date: string;
+  /** Effort that day (Hands-on + Watching). */
+  seconds: number;
+  /** Oldest first. */
+  entries: LogEntry[];
+}
+
+export interface ProjectDetail {
+  name: string;
+  /** Every day since tracking started, oldest first. */
+  days: ProjectDayRow[];
+  /** Days with anything recorded, newest first. */
+  log: LogDay[];
+  /** Unix ms of the last thing recorded. */
+  lastTs: number | null;
+}
+
 export interface Dashboard {
   /** Today, `YYYY-MM-DD`. */
   end: string;
@@ -55,6 +87,8 @@ export interface Dashboard {
   overview(range: Range): Overview;
   /** The last 7 days, per project. */
   projects: Project[];
+  /** Everything about one project, or null when nothing was ever recorded for it. */
+  project(name: string): ProjectDetail | null;
   /** The last `days` days, newest first. */
   recaps(days: number): DayRecap[];
   /** Newest first. */
@@ -110,21 +144,47 @@ export function lastActive(ms: number | null, now = Date.now()): string {
   return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
-function addDays(iso: string, n: number): string {
+export function addDays(iso: string, n: number): string {
   const d = localDate(iso);
   d.setDate(d.getDate() + n);
   return isoDay(d);
 }
 
-function sumMaps(maps: Record<string, number>[]): Share[] {
+export function sumMaps(maps: Record<string, number>[]): Share[] {
   const out = new Map<string, number>();
   for (const m of maps) for (const [k, v] of Object.entries(m)) out.set(k, (out.get(k) ?? 0) + v);
   return [...out].map(([name, seconds]) => ({ name, seconds })).sort((a, b) => b.seconds - a.seconds);
 }
 
-const ratio = (a: number, b: number) => (b > 0 ? a / b : null);
-const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 100) : null);
+export const ratio = (a: number, b: number) => (b > 0 ? a / b : null);
+export const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 100) : null);
 const projectName = (p: string | null) => p ?? 'No project';
+
+/** Where a project's page lives (the app is prerendered, so the name rides in the query). */
+export const projectHref = (name: string) => `/projects/view?name=${encodeURIComponent(name)}`;
+
+export function emptyProjectDay(date: string, project: string | null): ProjectDayRow {
+  return {
+    date,
+    project,
+    hand: 0,
+    ai: 0,
+    away: 0,
+    prompts: 0,
+    tasks: 0,
+    reprompts: 0,
+    commits: 0,
+    languages: {},
+    tools: {},
+    last_ts: null,
+    ai_lines_checked: 0,
+    ai_lines_kept: 0,
+    rework_rounds: 0,
+    agent_lines: 0,
+    own_lines: 0,
+    checkins: 0
+  };
+}
 
 // ---- from the daemon's history -------------------------------------------------------------
 
@@ -297,6 +357,62 @@ export function fromHistory(h: History): Dashboard {
     })
     .sort((a, b) => b.countedSeconds - a.countedSeconds);
 
+  // ---- one project ----
+  function project(name: string): ProjectDetail | null {
+    const mine = <T extends { project: string | null }>(x: T) => projectName(x.project) === name;
+    const rows: ProjectDayRow[] = days.map((d) => {
+      const p = d.projects.find(mine);
+      const checkins = d.markers.filter((m) => m.kind === 'checkin' && mine(m)).length;
+      return p ? { ...p, date: d.date, checkins } : { ...emptyProjectDay(d.date, name), checkins };
+    });
+    const log: LogDay[] = [];
+    for (let i = days.length - 1; i >= 0; i--) {
+      const d = days[i];
+      const dEnd = localDate(d.date).getTime() + 86_400_000 - 60_000;
+      const timed: { ts: number; entry: LogEntry }[] = [
+        ...d.blocks.filter(mine).map((b) => ({
+          ts: b.start,
+          entry: {
+            kind: 'session',
+            at: hhmm(b.start),
+            end: hhmm(Math.min(b.end, dEnd)),
+            // A block that didn't count has no counted seconds: show how long the agent ran.
+            seconds: b.counted ? b.seconds : Math.round((Math.min(b.end, dEnd) - b.start) / 1000),
+            counted: b.counted,
+            prompts: b.prompts
+          } satisfies LogEntry
+        })),
+        ...d.markers.filter(mine).map((m) => {
+          const at = hhmm(m.ts);
+          const entry: LogEntry =
+            m.kind === 'commit'
+              ? {
+                  kind: 'commit',
+                  at,
+                  commit: m.commit ?? '',
+                  byAgent: !!m.by_agent,
+                  added: m.lines_added ?? null,
+                  removed: m.lines_removed ?? null
+                }
+              : m.kind === 'snapshot'
+                ? { kind: 'snapshot', at, branch: m.branch ?? '', commit: m.commit ?? '', files: m.files_changed ?? 0 }
+                : { kind: m.kind, at, text: m.text ?? null };
+          return { ts: m.ts, entry };
+        })
+      ];
+      if (timed.length === 0) continue;
+      const row = rows[i];
+      log.push({
+        date: d.date,
+        seconds: row.hand + row.ai,
+        entries: timed.sort((a, b) => a.ts - b.ts).map((t) => t.entry)
+      });
+    }
+    if (log.length === 0 && !rows.some((r) => r.hand + r.ai + r.away > 0)) return null;
+    const lastTs = Math.max(0, ...rows.map((r) => r.last_ts ?? 0)) || null;
+    return { name, days: rows, log, lastTs };
+  }
+
   // ---- recaps ----
   function factsLine(d: DayRollup): string {
     const top = d.projects.filter((p) => p.hand + p.ai > 0).slice(0, 2);
@@ -357,6 +473,7 @@ export function fromHistory(h: History): Dashboard {
     activity,
     overview,
     projects,
+    project,
     recaps,
     snapshots,
     planMonthlyUsd: plan
@@ -376,6 +493,7 @@ export function fromMock(): Dashboard {
     activity: mock.activity(end),
     overview: (range) => mock.overview(range, end),
     projects: mock.projects,
+    project: (name) => mock.projectDetail(name, end),
     recaps: (n) => mock.recaps(end, n),
     snapshots: mock.snapshots,
     planMonthlyUsd: 20

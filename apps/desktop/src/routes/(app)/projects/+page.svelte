@@ -2,6 +2,7 @@
   import { formatDuration } from '$lib/api';
   import { dashboard, historyMessage, live } from '$lib/live.svelte';
   import * as mock from '$lib/mock';
+  import { projectHref } from '$lib/dashboard';
   import ProjectsTable from '$lib/components/ProjectsTable.svelte';
 
   const d = $derived(dashboard());
@@ -37,7 +38,11 @@
     <ul class="today">
       {#each todayRows as p (p.project ?? '')}
         <li>
-          <span class="name" class:none={!p.project}>{p.project ?? 'No project'}</span>
+          {#if p.project}
+            <a class="name" href={projectHref(p.project)}>{p.project}</a>
+          {:else}
+            <span class="name none">No project</span>
+          {/if}
           <span class="bar" aria-hidden="true">
             {#if p.human_seconds}<span class="hand" style:width="{(p.human_seconds / max) * 100}%"></span>{/if}
             {#if p.ai_assisted_seconds}<span class="ai" style:width="{(p.ai_assisted_seconds / max) * 100}%"></span>{/if}
@@ -113,6 +118,22 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  a.name {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 4px;
+    transition: text-decoration-color var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    a.name:hover {
+      color: var(--ink);
+      text-decoration-color: currentColor;
+      transition-duration: var(--m-in);
+    }
   }
 
   .name.none {

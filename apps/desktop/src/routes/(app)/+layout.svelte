@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import { live, startPolling } from '$lib/live.svelte';
   import { inTauri } from '$lib/api';
@@ -40,6 +41,16 @@
   // The app window has no native frame, so it draws its own title bar.
   const framed = inTauri();
 
+  // A section's own pages (a project under Projects) keep its nav item current.
+  const current = (href: string) =>
+    page.url.pathname === href || (href !== '/' && page.url.pathname.startsWith(`${href}/`));
+
+  // The shell scrolls, not the window, so a new page starts at its top by hand.
+  let shell = $state<HTMLDivElement>();
+  afterNavigate(({ type }) => {
+    if (type !== 'popstate' && type !== 'enter') shell?.scrollTo({ top: 0 });
+  });
+
   onMount(() => startPolling());
 </script>
 
@@ -47,7 +58,7 @@
 {#if framed}
   <TitleBar />
 {/if}
-<div class="shell">
+<div class="shell" bind:this={shell}>
   <aside class="side-col">
   <div class="side">
     <a class="brand" href="/">
@@ -57,7 +68,7 @@
 
     <nav aria-label="Main">
       {#each nav as item (item.href)}
-        <a href={item.href} aria-current={page.url.pathname === item.href ? 'page' : undefined}>
+        <a href={item.href} aria-current={current(item.href) ? 'page' : undefined}>
           {item.label}
         </a>
       {/each}
