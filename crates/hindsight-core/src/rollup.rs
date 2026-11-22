@@ -1,21 +1,31 @@
-//! One local day of this computer's events, rolled up for the dashboard: Hands-on,
+//! One local day of one computer's events, rolled up for the dashboard: Hands-on,
 //! Watching and Unattended time (per project too), where it went by language and tool, how
 //! the agent was steered, what it cost, a timeline and the day's markers.
 //!
-//! Effort here is counted locally with the server's last rules. When the server is
-//! reachable, `history` replaces the effort numbers with its official ones.
+//! The daemon rolls up its own computer's events; the server rolls up your other devices'
+//! (`GET /api/v1/rollups`) and the daemon adds them in with [`DayRollup::merge`]. Effort
+//! in a rollup is counted per device; the daemon replaces it with the server's official
+//! numbers, which count all devices together.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
-use hindsight_core::attention::{self, AttentionConfig, CreditKind, CreditedInterval};
-use hindsight_core::event::CheckinKind;
-use hindsight_core::pricing::Tokens;
-use hindsight_core::{recap, Event, EventKind, Source};
+use crate::attention::{self, AttentionConfig, CreditKind, CreditedInterval};
+use crate::event::CheckinKind;
+use crate::pricing::Tokens;
+use crate::{recap, Event, EventKind, Source};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
 pub const VERSION: i64 = 5;
+/// Events from this long before a day go into [`compute`] too, so runs that started before
+/// midnight are complete.
+pub const LOOKBEHIND: Duration = Duration::hours(6);
+/// Events from this long after a day go in too: run endings and Watching confirmations.
+pub const LOOKAHEAD: Duration = Duration::hours(1);
+/// Days this recent can still change (editor heartbeats can arrive days late), so they are
+/// recomputed rather than read from a cache.
+pub const RECOMPUTE_DAYS: i64 = 8;
 
 /// Timeline spans closer than this merge into one block, so a day reads as a few sessions
 /// rather than a hundred slivers.
@@ -175,6 +185,90 @@ impl DayRollup {
             ..ProjectDay::default()
         });
         self.projects.last_mut().expect("just pushed")
+    }
+
+    /// Nothing happened on this day.
+    pub fn is_empty(&self) -> bool {
+        *self
+            == DayRollup {
+                date: self.date.clone(),
+                ..DayRollup::default()
+            }
+    }
+
+    /// Add another device's rollup of the same day: counts add up, the timeline and markers
+    /// interleave. Effort adds up too, so it overcounts where the devices overlapped until
+    /// the server's official numbers replace it.
+    pub fn merge(&mut self, o: &DayRollup) {
+        self.hand += o.hand;
+        self.ai += o.ai;
+        self.away += o.away;
+        self.checkins += o.checkins;
+        for op in &o.projects {
+            self.project_mut(&op.project).merge(op);
+        }
+        add_maps(&mut self.languages, &o.languages);
+        add_maps(&mut self.tools, &o.tools);
+        self.prompts += o.prompts;
+        self.tasks += o.tasks;
+        self.reprompts += o.reprompts;
+        self.diffs_reviewed += o.diffs_reviewed;
+        self.commits += o.commits;
+        self.agent_seconds += o.agent_seconds;
+        self.ai_lines_added += o.ai_lines_added;
+        self.tokens.add(&o.tokens);
+        self.cost_usd += o.cost_usd;
+        self.blocks.extend(o.blocks.iter().cloned());
+        self.blocks.sort_by_key(|b| b.start);
+        self.markers.extend(o.markers.iter().cloned());
+        self.markers.sort_by_key(|m| m.ts);
+        self.first_ts = min_some(self.first_ts, o.first_ts);
+        self.last_ts = self.last_ts.max(o.last_ts);
+        self.ai_lines_checked += o.ai_lines_checked;
+        self.ai_lines_kept += o.ai_lines_kept;
+        self.rework_rounds += o.rework_rounds;
+        self.agent_lines += o.agent_lines;
+        self.own_lines += o.own_lines;
+        if self.summary.is_none() {
+            self.summary.clone_from(&o.summary);
+        }
+        self.projects
+            .sort_by_key(|p| std::cmp::Reverse((p.hand + p.ai, p.last_ts)));
+    }
+}
+
+impl ProjectDay {
+    fn merge(&mut self, o: &ProjectDay) {
+        self.hand += o.hand;
+        self.ai += o.ai;
+        self.away += o.away;
+        self.prompts += o.prompts;
+        self.tasks += o.tasks;
+        self.reprompts += o.reprompts;
+        self.commits += o.commits;
+        add_maps(&mut self.languages, &o.languages);
+        add_maps(&mut self.tools, &o.tools);
+        self.last_ts = self.last_ts.max(o.last_ts);
+        self.ai_lines_checked += o.ai_lines_checked;
+        self.ai_lines_kept += o.ai_lines_kept;
+        self.rework_rounds += o.rework_rounds;
+        self.agent_lines += o.agent_lines;
+        self.own_lines += o.own_lines;
+        self.tokens.add(&o.tokens);
+        self.cost_usd += o.cost_usd;
+    }
+}
+
+fn add_maps(into: &mut BTreeMap<String, u64>, from: &BTreeMap<String, u64>) {
+    for (k, v) in from {
+        *into.entry(k.clone()).or_default() += v;
+    }
+}
+
+fn min_some(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -627,8 +721,8 @@ pub fn compute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EventMeta;
     use chrono::TimeZone;
-    use hindsight_core::EventMeta;
 
     fn cfg() -> AttentionConfig {
         AttentionConfig::with_seconds(300)
@@ -786,5 +880,69 @@ mod tests {
                 ..DayRollup::default()
             }
         );
+    }
+
+    #[test]
+    fn merging_adds_counts_and_interleaves_the_timeline() {
+        let block = |start| Block {
+            start,
+            end: start + 60_000,
+            counted: true,
+            project: None,
+            prompts: 1,
+            seconds: 60,
+        };
+        let mut a = DayRollup {
+            date: "2026-11-20".into(),
+            prompts: 2,
+            first_ts: Some(5_000),
+            last_ts: Some(9_000),
+            blocks: vec![block(5_000)],
+            summary: Some("mine".into()),
+            ..DayRollup::default()
+        };
+        a.project_mut(&Some("p".into())).prompts = 2;
+        a.languages.insert("Rust".into(), 60);
+        let mut b = DayRollup {
+            date: "2026-11-20".into(),
+            prompts: 3,
+            commits: 1,
+            cost_usd: 0.5,
+            first_ts: Some(1_000),
+            last_ts: Some(7_000),
+            blocks: vec![block(1_000)],
+            summary: Some("theirs".into()),
+            ..DayRollup::default()
+        };
+        b.project_mut(&Some("p".into())).prompts = 3;
+        b.project_mut(&Some("q".into())).commits = 1;
+        b.languages.insert("Rust".into(), 30);
+        b.tokens.output = 10;
+
+        a.merge(&b);
+        assert_eq!((a.prompts, a.commits, a.tokens.output), (5, 1, 10));
+        assert_eq!(a.cost_usd, 0.5);
+        assert_eq!((a.first_ts, a.last_ts), (Some(1_000), Some(9_000)));
+        assert_eq!(
+            a.blocks.iter().map(|b| b.start).collect::<Vec<_>>(),
+            [1_000, 5_000]
+        );
+        assert_eq!(a.languages["Rust"], 90);
+        assert_eq!(a.project_mut(&Some("p".into())).prompts, 5);
+        assert_eq!(a.project_mut(&Some("q".into())).commits, 1);
+        assert_eq!(a.summary.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_day_with_nothing_is_empty() {
+        let mut d = DayRollup {
+            date: "2026-11-20".into(),
+            ..DayRollup::default()
+        };
+        assert!(d.is_empty());
+        d.prompts = 1;
+        assert!(!d.is_empty());
+        let e = compute(&[], &cfg(), ts(0), ts(86_400), ts(90_000), "1970-01-01");
+        assert!(e.is_empty());
     }
 }

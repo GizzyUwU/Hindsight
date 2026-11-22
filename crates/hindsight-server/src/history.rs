@@ -81,20 +81,29 @@ fn group(rows: Vec<Row>) -> Vec<HistoryDay> {
         .collect()
 }
 
+/// [`resolve`], plus checking Postgres knows the time zone.
+pub async fn check(
+    pool: &sqlx::PgPool,
+    q: &HistoryQuery,
+) -> AppResult<(DateTime<Utc>, DateTime<Utc>)> {
+    let range = resolve(q).map_err(AppError::bad_request)?;
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+            .bind(&q.tz)
+            .fetch_one(pool)
+            .await?;
+    if !known {
+        return Err(AppError::bad_request("unknown time zone"));
+    }
+    Ok(range)
+}
+
 pub async fn get_history(
     State(s): State<AppState>,
     auth: DeviceAuth,
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<HistoryResponse>> {
-    let (start, end) = resolve(&q).map_err(AppError::bad_request)?;
-    let known: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
-            .bind(&q.tz)
-            .fetch_one(&s.pool)
-            .await?;
-    if !known {
-        return Err(AppError::bad_request("unknown time zone"));
-    }
+    let (start, end) = check(&s.pool, &q).await?;
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT to_char(m.minute AT TIME ZONE $2, 'YYYY-MM-DD') AS day,
                 p.name,

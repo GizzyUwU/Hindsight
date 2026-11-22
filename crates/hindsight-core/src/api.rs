@@ -12,6 +12,7 @@ use crate::attention::AttentionConfig;
 pub use crate::attention::MinuteBucket;
 use crate::chain::{self, Batch, ChainError};
 use crate::event::Event;
+use crate::rollup::DayRollup;
 
 // ---------------------------------------------------------------------------
 // Upload (daemon -> server)
@@ -420,6 +421,15 @@ pub struct HistoryResponse {
     /// Day summaries in the range, from whichever device wrote them first.
     #[serde(default)]
     pub summaries: Vec<DaySummary>,
+}
+
+/// `GET /api/v1/rollups?start=<ms>&end=<ms>&tz=<IANA name>`: your *other* devices' days,
+/// rolled up by the server from their uploaded events the same way the daemon rolls up its
+/// own, and merged across those devices. The daemon adds them to its own days. Days with
+/// nothing on them are left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RollupsResponse {
+    pub days: Vec<DayRollup>,
 }
 
 // ---------------------------------------------------------------------------

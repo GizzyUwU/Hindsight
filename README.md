@@ -105,8 +105,10 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   get a one-line summary. Turn it off in Settings. Those runs record nothing.
 - **Everything on the dashboard is on the server.** Besides the events, each sync uploads
   the kept-code counts, the day summaries and your dashboard settings (plan cost, summaries
-  on or off) when they change, so all your computers show the same numbers. Like your
-  check-ins, only your own devices can read them back.
+  on or off) when they change. The server rolls up each of your computers' days from its
+  events, and every dashboard adds in the others', so all your computers show the same
+  prompts, tokens, commits, languages, timeline and notes. Like your check-ins, only your
+  own devices can read any of it back.
 - **The editor extension counts keystrokes, not keys.** It sends the daemon how many
   keystrokes changed a file and the file's path. The daemon names the project and language
   from the path, then keeps only a keyed hash of it. See
@@ -145,6 +147,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
                       ├─ /api/v1/batches (verify chain, store events, compute time)
                       ├─ /api/v1/extras (kept-code counts, day summaries, settings)
                       ├─ /api/v1/history (per-day time, kept code, summaries)
+                      ├─ /api/v1/rollups (your other devices' days for the dashboard)
                       ├─ /api/v1/recap, /api/v1/users/{name}/stats (WakaTime-shaped)
                       └─ /ws live dashboard updates
 ```

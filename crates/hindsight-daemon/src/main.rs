@@ -22,7 +22,6 @@ mod hook;
 mod login;
 mod presence;
 mod recap;
-mod rollup;
 mod sync;
 mod wakatime;
 

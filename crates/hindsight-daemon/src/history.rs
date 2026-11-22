@@ -1,8 +1,9 @@
 //! History for the dashboard: one rollup per local day since tracking started.
 //!
-//! Everything is rolled up from this computer's events. When the server is reachable its
-//! official per-day effort (all your devices, its rules) replaces the local numbers, the
-//! same way today's recap works. Finished days are cached; the last week is recomputed so
+//! This computer's events are rolled up here; your other devices' days come from the server
+//! (`GET /api/v1/rollups`, built from their uploaded events) and are added in. When the
+//! server is reachable its official per-day effort (all your devices, its rules) replaces
+//! the local numbers, the same way today's recap works. Finished days are cached; the last week is recomputed so
 //! late events (editor heartbeats can arrive days later) still land.
 //!
 //! Two background jobs add to it: checking whether the agent's lines are still in the repo
@@ -10,28 +11,26 @@
 //! are uploaded with each sync (see `sync::sync_extras`), and the server's copies, from all
 //! devices, replace the local ones here too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
-use hindsight_core::api::{HistoryResponse, MAX_HISTORY_DAYS, MAX_SUMMARY_CHARS};
+use hindsight_core::api::{HistoryResponse, RollupsResponse, MAX_HISTORY_DAYS, MAX_SUMMARY_CHARS};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Device};
 use crate::db::Db;
-use crate::rollup::{self, DayRollup, ProjectDay};
 use crate::{git, hook, sync};
+use hindsight_core::rollup::{self, DayRollup, ProjectDay, LOOKAHEAD, LOOKBEHIND, RECOMPUTE_DAYS};
 
 const CACHE_TTL: StdDuration = StdDuration::from_secs(60);
 const SERVER_TIMEOUT: StdDuration = StdDuration::from_secs(10);
-/// Days this recent are recomputed on every request instead of read from the cache.
-const RECOMPUTE_DAYS: i64 = 8;
-/// Events loaded around a day so runs crossing midnight are complete.
-const LOOKBEHIND: Duration = Duration::hours(6);
-const LOOKAHEAD: Duration = Duration::hours(1);
+/// Rolling up another device's days for the first time can take the server a while; after
+/// that its finished days are cached.
+const ROLLUPS_TIMEOUT: StdDuration = StdDuration::from_secs(30);
 /// How old an agent-written line must be before we check whether you kept it.
 pub const KEPT_AFTER: Duration = Duration::days(7);
 
@@ -168,6 +167,43 @@ fn add_summaries(db: &Db, days: &mut [DayRollup]) -> Result<()> {
     Ok(())
 }
 
+/// Add your other devices' days (rolled up by the server) to this computer's, keeping one
+/// entry per day from the earliest of either through `today`.
+pub fn merge_remote(
+    local: Vec<DayRollup>,
+    remote: Vec<DayRollup>,
+    today: NaiveDate,
+) -> Vec<DayRollup> {
+    let mut by_date: BTreeMap<String, DayRollup> =
+        local.into_iter().map(|d| (d.date.clone(), d)).collect();
+    for r in remote {
+        match by_date.get_mut(&r.date) {
+            Some(d) => d.merge(&r),
+            None => {
+                by_date.insert(r.date.clone(), r);
+            }
+        }
+    }
+    let Some(first) = by_date
+        .keys()
+        .next()
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut d = first;
+    while d <= today {
+        let date = d.format("%Y-%m-%d").to_string();
+        out.push(by_date.remove(&date).unwrap_or_else(|| DayRollup {
+            date,
+            ..DayRollup::default()
+        }));
+        d += Duration::days(1);
+    }
+    out
+}
+
 /// Replace local effort with the server's official numbers. A day the server has nothing
 /// for had no credited time, except today, which may not be uploaded yet.
 pub fn apply_official(days: &mut [DayRollup], resp: &HistoryResponse, today: &str) {
@@ -259,15 +295,17 @@ impl History {
         *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    async fn official(
+    /// `GET <path>?start=..&end=..&tz=..` on the server, for the days in `[start, end)`.
+    async fn fetch<T: serde::de::DeserializeOwned>(
         &self,
         device: &Device,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    ) -> Result<HistoryResponse> {
+        path: &str,
+        (start, end): (DateTime<Utc>, DateTime<Utc>),
+        timeout: StdDuration,
+    ) -> Result<T> {
         let tz = iana_time_zone::get_timezone().context("reading the time zone")?;
         let url = reqwest::Url::parse_with_params(
-            &format!("{}/api/v1/history", device.server_url),
+            &format!("{}{path}", device.server_url),
             &[
                 ("start", start.timestamp_millis().to_string()),
                 ("end", end.timestamp_millis().to_string()),
@@ -278,13 +316,16 @@ impl History {
             .client
             .get(url)
             .bearer_auth(&device.api_key)
+            .timeout(timeout)
             .send()
             .await
             .context("contacting server")?;
         if !resp.status().is_success() {
-            anyhow::bail!("server rejected history request: HTTP {}", resp.status());
+            anyhow::bail!("server rejected {path}: HTTP {}", resp.status());
         }
-        resp.json().await.context("decoding history")
+        resp.json()
+            .await
+            .with_context(|| format!("decoding {path}"))
     }
 
     pub async fn get(&self, db: &Db, cfg: &Config) -> Result<Arc<HistoryPayload>> {
@@ -299,16 +340,29 @@ impl History {
             }
         }
         let now = Utc::now();
-        let today = local_date(now).format("%Y-%m-%d").to_string();
+        let today_date = local_date(now);
+        let today = today_date.format("%Y-%m-%d").to_string();
         let mut days = local_days(db, now)?;
         add_kept(db, &mut days)?;
         add_summaries(db, &mut days)?;
 
         let mut source = "local";
-        if let (Some(device), Some(first)) = (Device::load(cfg), days.first()) {
-            let first = NaiveDate::parse_from_str(&first.date, "%Y-%m-%d")?;
-            let end = midnight(local_date(now) + Duration::days(1));
-            match self.official(&device, midnight(first), end).await {
+        if let Some(device) = Device::load(cfg) {
+            // The whole span the server answers: your other computers may go back further
+            // than this one.
+            let range = (
+                midnight(today_date - Duration::days(MAX_HISTORY_DAYS - 1)),
+                midnight(today_date + Duration::days(1)),
+            );
+            let (official, remote) = tokio::join!(
+                self.fetch::<HistoryResponse>(&device, "/api/v1/history", range, SERVER_TIMEOUT),
+                self.fetch::<RollupsResponse>(&device, "/api/v1/rollups", range, ROLLUPS_TIMEOUT),
+            );
+            match remote {
+                Ok(r) => days = merge_remote(days, r.days, today_date),
+                Err(e) => tracing::debug!("other devices' days unavailable: {e:#}"),
+            }
+            match official {
                 Ok(resp) => {
                     apply_official(&mut days, &resp, &today);
                     source = "server";
@@ -670,6 +724,38 @@ mod tests {
         assert_eq!((p.ai_lines_checked, p.ai_lines_kept), (40, 30));
         assert_eq!(days[0].summary.as_deref(), Some("local"));
         assert_eq!(days[1].summary.as_deref(), Some("from the laptop"));
+    }
+
+    #[test]
+    fn other_devices_days_are_added_and_fill_the_calendar() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let mut laptop_old = day("2026-11-18", 0);
+        laptop_old.prompts = 4;
+        let mut laptop_today = day("2026-11-21", 0);
+        laptop_today.commits = 2;
+        let local = vec![
+            day("2026-11-20", 100),
+            day("2026-11-21", 50),
+            day("2026-11-22", 0),
+        ];
+        let days = merge_remote(local, vec![laptop_old, laptop_today], today);
+        let dates: Vec<&str> = days.iter().map(|d| d.date.as_str()).collect();
+        // The laptop goes back further than this computer; the gap is filled with empty days.
+        assert_eq!(
+            dates,
+            [
+                "2026-11-18",
+                "2026-11-19",
+                "2026-11-20",
+                "2026-11-21",
+                "2026-11-22"
+            ]
+        );
+        assert_eq!(days[0].prompts, 4);
+        assert!(days[1].is_empty());
+        assert_eq!((days[3].hand, days[3].commits), (50, 2));
+        // Nothing anywhere: no days.
+        assert!(merge_remote(vec![], vec![], today).is_empty());
     }
 
     #[test]

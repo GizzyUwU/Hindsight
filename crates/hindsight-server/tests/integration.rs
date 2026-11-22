@@ -638,6 +638,86 @@ async fn migrations_device_flow_uploads_and_stats() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
+    // --- other devices' days for the dashboard -----------------------------------------------
+    // The first computer also committed ten days ago: a finished day, so it gets cached.
+    let old = Utc::now() - Duration::days(10);
+    let old_commit =
+        Event::new(old, Source::Git, EventKind::Commit).with_project(Some("hindsight".into()));
+    let batch3 = Batch::seal(3, batch2.hash, vec![old_commit]);
+    let (st, resp) = call(
+        &app,
+        "POST",
+        "/api/v1/batches",
+        Some(&api_key),
+        Some(upload(&[&batch3])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+
+    let rollups = |key: String| {
+        let app = app.clone();
+        let end = (Utc::now() + Duration::days(1)).timestamp_millis();
+        let start = end - 30 * 86_400_000;
+        async move {
+            call(
+                &app,
+                "GET",
+                &format!("/api/v1/rollups?start={start}&end={end}&tz=UTC"),
+                Some(&key),
+                None,
+            )
+            .await
+        }
+    };
+    let date = |t: chrono::DateTime<Utc>| t.format("%Y-%m-%d").to_string();
+    let (st, r) = rollups(second_key.to_string()).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let days = r["days"].as_array().unwrap();
+    let find = |d: &str| days.iter().find(|x| x["date"] == d).cloned();
+    let recent = find(&date(t0)).expect("the first computer's session");
+    assert_eq!(recent["prompts"], 1);
+    assert!(recent["markers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["text"] == "fixing the sync loop"));
+    assert_eq!(recent["projects"][0]["project"], "hindsight");
+    assert_eq!(find(&date(old)).expect("the old commit")["commits"], 1);
+    // A computer never gets its own days back: it rolls those up itself.
+    let (_, mine) = rollups(api_key.clone()).await;
+    assert!(mine["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|d| d["prompts"] == 0 && d["commits"] == 0));
+    // The finished day is cached and served from the cache from then on.
+    sqlx::query(
+        "UPDATE device_day_rollups SET body = jsonb_set(body, '{commits}', '7')
+         WHERE day = $1::date",
+    )
+    .bind(date(old))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (_, again) = rollups(second_key.to_string()).await;
+    let cached = again["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["date"] == date(old).as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(cached["commits"], 7);
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/v1/rollups?start=0&end=1&tz=UTC",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
     // --- stats --------------------------------------------------------------------------------
     // Private profile: indistinguishable from a missing user.
     let (st, _) = call(&app, "GET", "/api/v1/users/orpheus/stats", None, None).await;

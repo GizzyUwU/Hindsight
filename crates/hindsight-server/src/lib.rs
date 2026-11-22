@@ -10,6 +10,7 @@ pub mod error;
 pub mod extras;
 pub mod health;
 pub mod history;
+pub mod rollups;
 pub mod state;
 pub mod stats;
 pub mod ws;
@@ -52,6 +53,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recap", get(credit::get_recap))
         .route("/api/v1/checkins", get(checkins::list))
         .route("/api/v1/history", get(history::get_history))
+        .route("/api/v1/rollups", get(rollups::get_rollups))
         .route(
             "/api/v1/extras",
             put(extras::put).layer(DefaultBodyLimit::max(MAX_EXTRAS_BYTES)),
