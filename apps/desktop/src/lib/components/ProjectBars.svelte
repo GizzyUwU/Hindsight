@@ -8,15 +8,17 @@
 
 <script lang="ts">
   import { formatDuration } from '$lib/api';
+  import { projectHref } from '$lib/dashboard';
 
   // Effort per project, longest first: Hands-on (ink) then Watching (accent).
-  // Bars share one scale, so lengths compare across rows.
+  // Bars share one scale, so lengths compare across rows. A real project's row opens its page.
   let { rows, limit = 6 }: { rows: BarRow[]; limit?: number } = $props();
 
+  type Shown = BarRow & { more?: boolean };
   const sorted = $derived(
     [...rows].filter((r) => r.hand + r.ai > 0).sort((a, b) => b.hand + b.ai - (a.hand + a.ai))
   );
-  const shown = $derived.by(() => {
+  const shown = $derived.by((): Shown[] => {
     if (sorted.length <= limit) return sorted;
     const rest = sorted.slice(limit - 1);
     return [
@@ -24,10 +26,12 @@
       {
         name: `${rest.length} more`,
         hand: rest.reduce((t, r) => t + r.hand, 0),
-        ai: rest.reduce((t, r) => t + r.ai, 0)
+        ai: rest.reduce((t, r) => t + r.ai, 0),
+        more: true
       }
     ];
   });
+  const linkable = (r: Shown) => !!r.name && !r.more && r.name !== 'No project';
   const max = $derived(Math.max(1, ...shown.map((r) => r.hand + r.ai)));
 
   let active = $state<number | null>(null);
@@ -42,11 +46,16 @@
       {@const share = Math.round((r.hand / total) * 100)}
       <li
         class:dim={active !== null && active !== i}
+        class:linked={linkable(r)}
         onpointerenter={() => (active = i)}
         onpointerleave={() => (active = null)}
       >
         <span class="name">
-          <span class="title" class:none={!r.name}>{r.name ?? 'No project'}</span>
+          {#if linkable(r) && r.name}
+            <a class="title" href={projectHref(r.name)}>{r.name}</a>
+          {:else}
+            <span class="title" class:none={!r.name || r.name === 'No project'}>{r.name ?? 'No project'}</span>
+          {/if}
           <span class="share">{share}% hands-on</span>
         </span>
         <span class="track">
@@ -107,6 +116,43 @@
   .title.none {
     font-weight: 500;
     color: var(--muted);
+  }
+
+  /* A project's whole row opens its page: the name's link stretches over it. */
+  li.linked {
+    position: relative;
+  }
+
+  a.title {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition: text-decoration-color var(--m-out) var(--ease);
+  }
+
+  a.title::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--r-control);
+  }
+
+  a.title:focus-visible {
+    outline: none;
+  }
+
+  a.title:focus-visible::after {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    li.linked:hover a.title {
+      color: var(--ink);
+      text-decoration-color: currentColor;
+      transition-duration: var(--m-in);
+    }
   }
 
   .share {
