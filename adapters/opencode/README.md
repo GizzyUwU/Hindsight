@@ -11,6 +11,11 @@ dependencies: there is nothing to `npm install` to use it.
 
 ## Install
 
+The Hindsight installer does this for you (see [INSTALL.md](../../INSTALL.md)), and so does
+`hindsight-daemon connect`: it copies the plugin into `~/.config/opencode/plugins/hindsight`
+with a `daemon-path` file naming the daemon, which the plugin runs ahead of anything on
+`PATH`. It leaves the directory alone if you linked it there yourself. By hand:
+
 1. Install `hindsight-daemon` and make sure it is on the `PATH` of the shell you start
    OpenCode from (`cargo install --path crates/hindsight-daemon` from the repo root). The
    plugin also looks in `~/.cargo/bin`, so an app started from the dock or a launcher finds

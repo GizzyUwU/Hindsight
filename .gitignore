@@ -3,6 +3,8 @@
 **/.svelte-kit/
 apps/desktop/build/
 apps/desktop/src-tauri/gen/
+# Copied in by scripts/build-installer.mjs
+apps/desktop/src-tauri/binaries/
 .env
 *.db
 *.db-shm

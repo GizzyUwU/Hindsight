@@ -158,12 +158,18 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 | Path                       | What it is                                                                 |
 | -------------------------- | -------------------------------------------------------------------------- |
 | `crates/hindsight-core`    | Event schema, privacy helpers, hash chain, attention windows, API types    |
-| `crates/hindsight-daemon`  | Local collector and CLI: `run`, `emit`, `status`, `login`                  |
+| `crates/hindsight-daemon`  | Local collector and CLI: `run`, `emit`, `status`, `login`, `connect`       |
 | `crates/hindsight-server`  | Central API, migrations, Hack Club Auth                                    |
 | `apps/desktop`             | Tauri v2 + SvelteKit: tray, Byte popup, recap                              |
 | `adapters/claude-code`     | Hook config and install guide for Claude Code                              |
 | `adapters/opencode`        | Plugin and install guide for OpenCode                                      |
 | `adapters/vscode`          | VS Code extension: edits and diff reviews                                  |
+
+## Install
+
+Beta testers: get the installer and follow [INSTALL.md](INSTALL.md). It runs the daemon in
+the background, starts Hindsight at login, and connects Claude Code, OpenCode, VS Code and
+Cursor. To build the installer yourself: `node scripts/build-installer.mjs`.
 
 ## Run it locally
 
@@ -249,4 +255,5 @@ code, token cost, commits and day summaries. Byte's questions fit what the agent
 (editing, running commands, exploring or delegating), judged from its tool names alone.
 Still to do:
 evidence uploads and submissions, per-language and per-editor breakdowns in public stats,
-packaging and auto-start, and more adapters.
+a first-run setup (sign-in still happens in a terminal), signed installers, and more
+adapters.
