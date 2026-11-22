@@ -1,0 +1,16 @@
+# Only the Rust workspace is needed to build the server. The desktop app's Cargo.toml stays
+# (it is a workspace member), its frontend and everything built doesn't.
+.git
+.github
+.env
+target
+**/node_modules
+apps/desktop/build
+apps/desktop/.svelte-kit
+apps/desktop/src-tauri/gen
+adapters
+img
+*.vsix
+*.db
+*.db-shm
+*.db-wal

@@ -218,6 +218,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace      # set DATABASE_URL to also run the Postgres integration test
 ```
 
+## Deploy
+
+[`deploy/`](deploy/README.md) has a Docker Compose stack (server, Postgres, daily backups)
+and a step-by-step guide for running it with Portainer behind HTTPS. The server image is
+built by GitHub Actions and published to ghcr.io.
+
 ## Status
 
 This is the initial scaffold. Working: the event schema, hash chain, attention crediting, the

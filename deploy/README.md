@@ -1,0 +1,120 @@
+# Deploying hindsight-server with Portainer
+
+The server runs as one container next to Postgres and a daily backup job. GitHub Actions
+builds the image on every push to `main` that touches the server
+([`server-image.yml`](../.github/workflows/server-image.yml)) and publishes it as
+`ghcr.io/mixidthesilly/hindsight-server:latest`. The VPS only pulls it, so it never has to
+compile Rust.
+
+You need: a domain (or subdomain) with an A record pointing at the VPS, Portainer, and an
+HTTPS reverse proxy (Nginx Proxy Manager, Traefik, Caddy...). Below,
+`hindsight.example.com` stands for your domain.
+
+## 1. Let Portainer pull the image
+
+The repo is private, so its image is too.
+
+1. On GitHub: **Settings > Developer settings > Personal access tokens > Tokens (classic) >
+   Generate new token**, with only the `read:packages` scope. (Fine-grained tokens can't
+   read container packages.)
+2. In Portainer: **Registries > Add registry > Custom registry**:
+   - Name: `ghcr`
+   - Registry URL: `ghcr.io`
+   - Authentication: on, your GitHub username, the token as the password
+
+Check **Actions > Server image** on GitHub has run green at least once (run it by hand
+with **Run workflow** if not), otherwise there is nothing to pull yet.
+
+## 2. Point Hack Club Auth at the server
+
+In your app at <https://auth.hackclub.com> (Developer Apps), add the redirect URI
+`https://hindsight.example.com/auth/callback`. Keep the client id and secret at hand.
+
+## 3. Create the stack
+
+**Stacks > Add stack**, name it `hindsight`, choose **Web editor** and paste
+[`docker-compose.yml`](docker-compose.yml). Under **Environment variables** add:
+
+| Name                | Value                                                              |
+| ------------------- | ------------------------------------------------------------------ |
+| `PUBLIC_URL`        | `https://hindsight.example.com` (no trailing slash)                |
+| `POSTGRES_PASSWORD` | a long random string: `openssl rand -hex 24`                       |
+| `SESSION_SECRET`    | `openssl rand -hex 32` (keep it: changing it signs everyone out)   |
+| `HCA_CLIENT_ID`     | from step 2                                                        |
+| `HCA_CLIENT_SECRET` | from step 2                                                        |
+| `HINDSIGHT_PORT`    | optional, the host port on 127.0.0.1 (default `8080`)              |
+
+**Deploy the stack.** The server applies its migrations on startup; its logs should end
+with `hindsight-server listening`.
+
+`POSTGRES_PASSWORD` is only read when the database volume is first created. To change it
+later, change it inside Postgres too (`ALTER USER hindsight PASSWORD '...'`).
+
+## 4. HTTPS in front
+
+`PUBLIC_URL` must be `https://`: session cookies are only marked secure then, and the
+device-login links the daemon prints are built from it. The proxy must pass WebSockets
+through (`/ws`).
+
+**Proxy on the host** (Caddy, nginx): forward to `127.0.0.1:8080`. For Caddy:
+
+```caddy
+hindsight.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+**Proxy in Docker** (Nginx Proxy Manager, Traefik): it can't reach the host's 127.0.0.1,
+so put the server on the proxy's network. In the stack, uncomment the `networks:` block
+under `server` and the one at the bottom, set the bottom one's `name:` to your proxy's
+network (`docker network ls`; for Nginx Proxy Manager it's often `npm_default` or
+`nginx-proxy-manager_default`), and update the stack. Then in Nginx Proxy Manager add a
+proxy host:
+
+- Domain: `hindsight.example.com`, forward to `http`, host `hindsight`, port `8080`
+- **Websockets Support** on
+- SSL: request a Let's Encrypt certificate, **Force SSL** on
+
+Check: `https://hindsight.example.com/health` returns `{"status":"ok",...}`.
+
+## 5. Updating
+
+Push to `main`; when **Server image** finishes, open the stack in Portainer, click
+**Update the stack** and turn on **Re-pull image and redeploy**. Every image is also
+tagged with its commit hash: set `HINDSIGHT_IMAGE` to
+`ghcr.io/mixidthesilly/hindsight-server:<sha>` to pin one or roll back.
+
+Stored time is recomputed in the background after an update that changes the crediting
+rules; uploads keep working meanwhile.
+
+## 6. Backups
+
+The `backup` container writes `hindsight-<date>.sql.gz` once a day (first one at startup)
+into the `hindsight_backups` volume and keeps the last 14. Copy them off the VPS now and
+then: on the host, `docker run --rm -v hindsight_backups:/b alpine ls -l /b` lists them.
+
+To restore one into an empty database:
+
+```sh
+docker run --rm -v hindsight_backups:/b alpine cat /b/hindsight-<date>.sql.gz \
+  | gunzip | docker exec -i hindsight-postgres-1 psql -U hindsight -d hindsight
+```
+
+## 7. A tester's computer
+
+1. Get the daemon: the `hindsight-daemon-<os>` artifact of a green **CI** run, or
+   `cargo install --path crates/hindsight-daemon`. Put it on the `PATH`.
+2. Start it and link it to your server (the URL is saved, so this is once per computer):
+
+   ```sh
+   hindsight-daemon run                                   # keep it running
+   hindsight-daemon login --server https://hindsight.example.com
+   ```
+
+   `login` prints a link; they sign in with Hack Club and approve the device.
+3. Install the [Claude Code hooks](../adapters/claude-code/README.md) and the
+   [VS Code extension](../adapters/vscode/README.md).
+4. The desktop app (tray, Byte, dashboard) is built with `npm run tauri build` in
+   `apps/desktop`; it talks to the local daemon only.
+
+`hindsight-daemon status` shows whether batches are syncing.

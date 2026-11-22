@@ -1,0 +1,79 @@
+# Production stack for hindsight-server: paste into Portainer (Stacks > Add stack > Web
+# editor) and set the environment variables listed in deploy/README.md.
+#
+# The server is published on 127.0.0.1 only: put an HTTPS reverse proxy in front of it.
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hindsight
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: hindsight
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hindsight -d hindsight"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  server:
+    image: ${HINDSIGHT_IMAGE:-ghcr.io/mixidthesilly/hindsight-server:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://hindsight:${POSTGRES_PASSWORD}@postgres:5432/hindsight
+      BIND_ADDR: 0.0.0.0:8080
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL, e.g. https://hindsight.example.com}
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET (openssl rand -hex 32)}
+      HCA_BASE_URL: ${HCA_BASE_URL:-https://auth.hackclub.com}
+      HCA_CLIENT_ID: ${HCA_CLIENT_ID:?set HCA_CLIENT_ID}
+      HCA_CLIENT_SECRET: ${HCA_CLIENT_SECRET:?set HCA_CLIENT_SECRET}
+      RUST_LOG: ${RUST_LOG:-hindsight_server=info,tower_http=info}
+    ports:
+      - "127.0.0.1:${HINDSIGHT_PORT:-8080}:8080"
+    # If your reverse proxy runs in Docker (Nginx Proxy Manager, Traefik, Caddy), also join
+    # its network and point it at http://hindsight:8080 (see deploy/README.md):
+    # networks:
+    #   default:
+    #   proxy:
+    #     aliases: [hindsight]
+
+  # A pg_dump every day, the last 14 kept in the `backups` volume.
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - backups:/backups
+    entrypoint:
+      - sh
+      - -c
+      - |
+        while true; do
+          f=/backups/hindsight-$$(date +%Y%m%d-%H%M%S).sql.gz
+          if pg_dump -h postgres -U hindsight hindsight | gzip > "$$f.tmp"; then
+            mv "$$f.tmp" "$$f" && echo "backup: wrote $$f"
+          else
+            rm -f "$$f.tmp"; echo "backup: pg_dump failed" >&2
+          fi
+          ls -1t /backups/hindsight-*.sql.gz | tail -n +15 | xargs -r rm -f
+          sleep 86400
+        done
+
+volumes:
+  pgdata:
+  backups:
+
+# networks:
+#   proxy:
+#     external: true
+#     name: <your proxy's network, e.g. npm_default>
