@@ -600,8 +600,9 @@ const ZED_EXTENSION_ID: &str = "hindsight";
 /// Read by the extension (`adapters/zed/src/lib.rs`) to find this binary.
 const ZED_DAEMON_PATH: &str = "daemon-path";
 
-/// Where Zed keeps its data (extensions among it): every copy installed, native and Flatpak.
-fn zed_data_dirs(home: &Path) -> Vec<PathBuf> {
+/// Where Zed keeps its data (extensions, and its agent's threads): every copy installed,
+/// native and Flatpak.
+pub(crate) fn zed_data_dirs(home: &Path) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         let local = std::env::var_os("LOCALAPPDATA")

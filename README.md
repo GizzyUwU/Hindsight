@@ -97,6 +97,11 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   its token counts and model id only, to show what the agent would cost at API prices.
   OpenCode keeps no transcript file: its plugin counts the run's tokens itself and sends the
   same numbers and model id, nothing else.
+- **Zed's agent is read from its saved threads.** The agent built into Zed's agent panel has
+  no hooks, so while the daemon runs it reads the threads Zed saves (read-only, and only when
+  the file changes) and records the same things as the hooks: each prompt's length and keyed
+  hash, each tool call's name and line counts, and each run's tokens and model id. Nothing
+  from a thread is stored. See [`adapters/zed`](adapters/zed/README.md#zeds-agent).
 - **Kept AI code: only the counts travel.** Keyed hashes of the lines the agent adds are kept
   in a local-only table, with each project's repo location. A week later the daemon checks
   whether those lines are still in the repo. The hashes and repo locations never leave your
@@ -138,6 +143,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 ```
   Claude Code hooks ─┐
   OpenCode plugin    ┤
+  Zed agent threads  ┤
   VS Code extension  ┼─▶  hindsight-daemon  (one small Rust binary)
   WakaTime (legacy) ─┘     │  SQLite: events + hash-chained batches
                            │  local API on 127.0.0.1 (token file)
@@ -196,7 +202,8 @@ npm run tauri dev
 ```
 
 Then install the [Claude Code adapter](adapters/claude-code/README.md) (or the
-[OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon, and the [VS Code extension](adapters/vscode/README.md) or the
+[OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon
+(Zed's own agent needs nothing: the daemon reads its threads), and the [VS Code extension](adapters/vscode/README.md) or the
 [Zed extension](adapters/zed/README.md) so your own edits (and, in VS Code, diff reviews) count.
 
 ### Hack Club Auth

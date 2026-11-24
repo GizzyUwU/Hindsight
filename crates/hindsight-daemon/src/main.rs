@@ -11,6 +11,9 @@
 //!   or take it out again (run by the installer and the desktop app)
 //! * `lsp`    – a language server Zed runs to count your typing (see `lsp.rs`)
 //!
+//! While running it also reads the threads of Zed's own agent (see `zed_agent.rs`), which
+//! has no hooks to call `emit`.
+//!
 //! Designed for old laptops: single-threaded runtime, a small SQLite cache, no screen
 //! capture, and no work at all between events.
 
@@ -30,6 +33,7 @@ mod recap;
 mod sync;
 mod typing;
 mod wakatime;
+mod zed_agent;
 
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -93,6 +97,9 @@ enum Command {
     /// Print what presence sees every second (focused app, idle time) without recording
     /// anything, to check it works on this desktop. Ctrl+C stops it.
     Presence,
+    /// Print what would be recorded from Zed's own agent as you use it, without recording
+    /// anything, to check it works. Ctrl+C stops it.
+    ZedAgent,
     /// Hook this daemon into the tools you have installed: Claude Code's hooks, the OpenCode
     /// plugin, and the VS Code / Cursor extension. Safe to run again; changes only what's
     /// missing or points at another copy of the daemon.
@@ -165,6 +172,7 @@ fn real_main(cli: Cli) -> Result<()> {
                 .init();
             runtime()?.block_on(presence::check())
         }
+        Command::ZedAgent => runtime()?.block_on(zed_agent::check()),
         Command::InstallGitHook { path } => {
             let dir = match path {
                 Some(p) => p,
@@ -286,31 +294,33 @@ fn emit(source: &str) -> Result<()> {
         }
     }
 
-    // Learn where the project's repo is, and add the commit hook once per repo.
-    if let (Some(p), Some(root)) = (
-        &project,
-        input
-            .cwd
-            .as_deref()
-            .and_then(|c| git::repo_root(std::path::Path::new(c))),
-    ) {
-        let root_s = root.to_string_lossy().into_owned();
-        if db.repo_root(p)?.as_deref() != Some(root_s.as_str()) {
-            db.upsert_repo(p, &root_s)?;
-        }
-        let checked = format!("git_hook_checked:{root_s}");
-        if git::auto_install_enabled() && db.kv_get(&checked)?.is_none() {
-            db.kv_set(&checked, "1")?;
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = git::install_hook(&root, &exe);
-            }
+    if let (Some(p), Some(cwd)) = (&project, input.cwd.as_deref()) {
+        note_repo(&db, p, cwd)?;
+    }
+    Ok(())
+}
+
+/// Learn where the agent's project's repo is, and add the commit hook once per repo.
+pub(crate) fn note_repo(db: &Db, project: &str, cwd: &str) -> Result<()> {
+    let Some(root) = git::repo_root(std::path::Path::new(cwd)) else {
+        return Ok(());
+    };
+    let root_s = root.to_string_lossy().into_owned();
+    if db.repo_root(project)?.as_deref() != Some(root_s.as_str()) {
+        db.upsert_repo(project, &root_s)?;
+    }
+    let checked = format!("git_hook_checked:{root_s}");
+    if git::auto_install_enabled() && db.kv_get(&checked)?.is_none() {
+        db.kv_set(&checked, "1")?;
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = git::install_hook(&root, &exe);
         }
     }
     Ok(())
 }
 
 /// Put a finished run's token counts and model id on its event.
-fn attach_usage(
+pub(crate) fn attach_usage(
     fin: &mut hindsight_core::Event,
     tokens: &hindsight_core::pricing::Tokens,
     model: Option<String>,
@@ -483,6 +493,7 @@ async fn run(cfg: Config) -> Result<()> {
     if presence::enabled() {
         tokio::spawn(presence::run_loop(db.clone()));
     }
+    tokio::spawn(zed_agent::run_loop(db.clone()));
 
     axum::serve(listener, api::router(state))
         .with_graceful_shutdown(async {

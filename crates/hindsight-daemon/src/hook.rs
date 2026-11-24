@@ -11,6 +11,10 @@
 //! `AgentRunStart` for runs nobody prompted, and puts the run's token counts in `agent_usage`
 //! on `Stop`, since OpenCode keeps no transcript file.
 //!
+//! Zed's own agent has no hooks: `zed_agent` reads its saved threads and builds the same
+//! payloads from them, with Zed's tool names (`edit_file` with `edits` of `old_text` and
+//! `new_text`, `write_file` with `content`).
+//!
 //! **Privacy:** the prompt, file paths, file contents and tool output are read only to
 //! compute a length, a line count or a keyed hash. None of them is stored. On `Stop` the
 //! session transcript (or the usage the agent reports) is read for its token counts and
@@ -141,8 +145,8 @@ fn str_any<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| str_field(v, k))
 }
 
-const NEW_TEXT_KEYS: [&str; 2] = ["new_string", "newString"];
-const OLD_TEXT_KEYS: [&str; 2] = ["old_string", "oldString"];
+const NEW_TEXT_KEYS: [&str; 3] = ["new_string", "newString", "new_text"];
+const OLD_TEXT_KEYS: [&str; 3] = ["old_string", "oldString", "old_text"];
 
 /// Lines an editing tool call wrote and replaced. `None` where the call doesn't say.
 struct EditedLines<'a> {
@@ -151,11 +155,12 @@ struct EditedLines<'a> {
 }
 
 /// The added and removed lines of an editing tool call: Claude Code's `Write`, `Edit` and
-/// `MultiEdit`, and OpenCode's `write`, `edit` and `patch`. `None` for any other tool.
+/// `MultiEdit`, OpenCode's `write`, `edit` and `patch`, and Zed's `write_file` and
+/// `edit_file`. `None` for any other tool.
 fn edited_lines<'a>(tool: &str, input: &'a Value) -> Option<EditedLines<'a>> {
     let lines = |s: &'a str| s.lines().collect::<Vec<_>>();
     match tool.to_ascii_lowercase().as_str() {
-        "write" => Some(EditedLines {
+        "write" | "write_file" => Some(EditedLines {
             added: str_field(input, "content").map(lines),
             removed: None,
         }),
@@ -163,7 +168,7 @@ fn edited_lines<'a>(tool: &str, input: &'a Value) -> Option<EditedLines<'a>> {
             added: str_any(input, &NEW_TEXT_KEYS).map(lines),
             removed: str_any(input, &OLD_TEXT_KEYS).map(lines),
         }),
-        "multiedit" => {
+        "multiedit" | "edit_file" => {
             let edits = input.get("edits").and_then(Value::as_array)?;
             let (mut added, mut removed) = (Vec::new(), Vec::new());
             for e in edits {
@@ -768,6 +773,30 @@ mod tests {
             )
             .is_empty());
         }
+    }
+
+    #[test]
+    fn zed_edit_file_and_write_file_count_lines() {
+        let events = map_hook(
+            &parse(json!({
+                "hook_event_name": "PostToolUse", "tool_name": "edit_file",
+                "tool_input": {"path": "/p/src/lib.rs", "edits": [
+                    {"old_text": "a", "new_text": "b\nlet zed_wrote_this = 1;"},
+                    {"old_text": "c\nd", "new_text": ""}
+                ]}
+            })),
+            Source::zed_agent(),
+            Utc::now(),
+            &hasher(),
+        );
+        let m = &events[0].meta;
+        assert_eq!((m.lines_added, m.lines_removed), (Some(2), Some(3)));
+        assert_eq!(m.language.as_deref(), Some("Rust"));
+        let w = map(json!({
+            "hook_event_name": "PostToolUse", "tool_name": "write_file",
+            "tool_input": {"path": "/a.py", "content": "x\ny\n"}
+        }));
+        assert_eq!(w[0].meta.lines_added, Some(2));
     }
 
     #[test]

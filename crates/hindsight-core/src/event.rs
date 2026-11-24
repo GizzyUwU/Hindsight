@@ -19,6 +19,8 @@ pub const SCHEMA_VERSION: u16 = 1;
 
 /// The name OpenCode's events carry in [`Source::Other`].
 pub const OPENCODE: &str = "opencode";
+/// The name the events of Zed's own agent (its agent panel) carry in [`Source::Other`].
+pub const ZED_AGENT: &str = "zed-agent";
 
 /// What produced the event.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,6 +42,7 @@ impl Source {
         match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
             "claude-code" => Source::ClaudeCode,
             "opencode" | "open-code" => Source::opencode(),
+            "zed-agent" => Source::zed_agent(),
             "editor" => Source::Editor,
             "desktop" => Source::Desktop,
             "daemon" => Source::Daemon,
@@ -55,11 +58,16 @@ impl Source {
         Source::Other(OPENCODE.into())
     }
 
+    /// Zed's own agent. Like OpenCode, it travels as `Other`.
+    pub fn zed_agent() -> Source {
+        Source::Other(ZED_AGENT.into())
+    }
+
     /// A coding agent: a source whose runs, tool calls and commits are the agent's own work.
     pub fn is_agent(&self) -> bool {
         match self {
             Source::ClaudeCode => true,
-            Source::Other(name) => name == OPENCODE,
+            Source::Other(name) => name == OPENCODE || name == ZED_AGENT,
             _ => false,
         }
     }
@@ -379,6 +387,8 @@ mod tests {
         assert_eq!(Source::parse("opencode"), Source::opencode());
         assert_eq!(Source::parse("OpenCode"), Source::opencode());
         assert_eq!(Source::parse("open_code"), Source::opencode());
+        assert_eq!(Source::parse("zed_agent"), Source::zed_agent());
+        assert!(Source::zed_agent().is_agent());
     }
 
     #[test]

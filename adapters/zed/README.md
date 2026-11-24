@@ -31,7 +31,7 @@ Zed has no API for these, so the extension can't do them:
 - **No status bar eye or effort ring.** Extensions can't add to Zed's status bar. Your
   effort is on the dashboard and in the tray.
 - **No diff reviews.** Zed doesn't tell extensions what's on screen. Your agent's runs and
-  your prompts still count through the Claude Code or OpenCode connection.
+  your prompts still count (see [Zed's agent](#zeds-agent)).
 - **No focus check.** A language server doesn't know which file you're looking at or whether
   Zed is focused. So when an agent edits a file you have open, Zed passes its change on as
   well. A large change (most agent edits) counts as "other", not typing, and is dropped if
@@ -39,6 +39,30 @@ Zed has no API for these, so the extension can't do them:
 - **No undo check.** Undoing a single character looks like typing it.
 - **Remote projects aren't counted.** For a project opened over SSH, Zed runs language
   servers on the remote machine, where the daemon isn't installed.
+
+## Zed's agent
+
+The agent built into Zed's agent panel counts without this extension. It has no hooks, but
+Zed saves every thread to `threads/threads.db` in its data folder (`~/.local/share/zed` on
+Linux, `~/Library/Application Support/Zed` on macOS, `%LOCALAPPDATA%\Zed` on Windows) each
+time a message is added. While the daemon runs, it checks that file every 3 seconds and
+records what's new, as the Claude Code hooks would:
+
+- **A message you send**: a prompt (its length and a keyed hash) and the start of a run.
+- **Each tool call**: its name, and for `edit_file` and `write_file` the lines added and
+  removed, the file's language and a keyed hash of its path. The lines the agent wrote are
+  remembered as keyed hashes, to see later how many you kept.
+- **The reply that ends the turn**: the run is over, with the tokens it used and the model.
+  A run you stop ends when you send your next message.
+
+Times are when the daemon noticed, a few seconds late at most. What the agent does while
+the daemon isn't running isn't recorded. Threads the agent starts itself (`spawn_agent`)
+count as the agent's work, never as your prompts. The file is only read, and nothing from a
+thread is stored. Under **Settings**, "Zed agent" shows whether it's arriving.
+
+Other agents you pick in the same panel, like Claude Code, Codex or Gemini, run on their own
+(over ACP) and keep their threads to themselves. Claude Code there counts only if it runs
+your Claude Code hooks; the rest don't count yet.
 
 ## Privacy
 

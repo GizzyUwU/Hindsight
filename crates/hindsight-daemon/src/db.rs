@@ -104,7 +104,7 @@ impl Db {
         Self::init(conn)
     }
 
-    #[cfg(test)]
+    /// A database that is never saved: for tests, and to show what would be recorded.
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }

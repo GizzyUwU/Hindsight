@@ -435,6 +435,10 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
         &["prompt_submitted", "tool_used"],
         Some(&Source::opencode()),
     )?;
+    let zed_seen = s.db.last_event_ts(
+        &["prompt_submitted", "tool_used"],
+        Some(&Source::zed_agent()),
+    )?;
     // From the Hindsight extension, or a WakaTime plugin (whose heartbeats that aren't
     // edits are stored as presence, see `wakatime`).
     let editor_seen = s.db.last_event_ts(
@@ -445,12 +449,17 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
     let commit_seen = s.db.last_event_ts(&["commit"], None)?;
 
     let repos = s.db.repos()?;
-    let (states, oc_plugin) = tokio::task::spawn_blocking(move || {
+    let (states, oc_plugin, zed_threads) = tokio::task::spawn_blocking(move || {
         let states = repos
             .iter()
             .map(|(_, root)| git::hook_state(std::path::Path::new(root)))
             .collect::<Vec<_>>();
-        (states, opencode_plugin_installed(&opencode_config_dirs()))
+        let zed_threads = crate::zed_agent::threads_dbs().iter().any(|p| p.exists());
+        (
+            states,
+            opencode_plugin_installed(&opencode_config_dirs()),
+            zed_threads,
+        )
     })
     .await
     .map_err(|e| anyhow::anyhow!(e))?;
@@ -487,6 +496,17 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
             },
             connected: oc_plugin || recent(oc_seen),
             last_seen: oc_seen,
+        },
+        Connection {
+            id: "zed_agent",
+            name: "Zed agent",
+            detail: match (zed_threads, recent(zed_seen)) {
+                (_, true) => "Prompts and tool use arriving".into(),
+                (true, false) => "Reading Zed's agent threads, nothing this week".into(),
+                (false, _) => "No agent threads from Zed yet".into(),
+            },
+            connected: zed_threads || recent(zed_seen),
+            last_seen: zed_seen,
         },
         Connection {
             id: "editor",
