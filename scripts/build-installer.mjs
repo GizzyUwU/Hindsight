@@ -3,7 +3,7 @@
 //
 //   Windows  target/release/bundle/nsis/Hindsight_<version>_x64-setup.exe
 //   macOS    target/release/bundle/dmg/Hindsight_<version>_<arch>.dmg
-//   Linux    target/release/bundle/deb/Hindsight_<version>_<arch>.deb
+//   Linux    target/release/bundle/appimage/Hindsight_<version>_<arch>.AppImage
 //
 // It builds the daemon and the VS Code extension, puts them where the Tauri bundler picks
 // them up (apps/desktop/src-tauri/binaries, git-ignored), then bundles the desktop app with
@@ -34,9 +34,10 @@ const exe = windows ? '.exe' : '';
 /** The version used to package the extension before; `npx` fetches it once. */
 const VSCE = '@vscode/vsce@3.2.1';
 
-// No AppImage on Linux: it runs from a new temporary mount each time, so the hooks pointing
-// at its daemon would break after every restart.
-const defaultBundles = { win32: 'nsis', darwin: 'app,dmg', linux: 'deb' }[process.platform];
+// Linux: an AppImage runs on any distribution. It mounts at a new temporary path each time,
+// so the app runs a copy of its daemon from the data directory (supervisor.rs), keeping the
+// tool hooks valid. `--bundles deb` or `--bundles rpm` still build a package.
+const defaultBundles = { win32: 'nsis', darwin: 'app,dmg', linux: 'appimage' }[process.platform];
 
 function quote(arg) {
   return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;

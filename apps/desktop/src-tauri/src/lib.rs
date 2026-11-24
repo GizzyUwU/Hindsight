@@ -7,6 +7,7 @@
 mod supervisor;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -202,17 +203,85 @@ fn position_bottom_right(w: &WebviewWindow) {
     let _ = w.set_position(PhysicalPosition::new(x, y));
 }
 
+/// Byte is a layer-shell surface that the compositor keeps in the corner (`anchor_byte`).
+static BYTE_ANCHORED: AtomicBool = AtomicBool::new(false);
+/// The anchored Byte has been shown before (`show_again_later`).
+static BYTE_SHOWN_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// The first time the anchored Byte is shown, GTK maps it but never paints it, so it stays
+/// invisible; every later show paints. (A plain GTK layer window doesn't do this; something
+/// in how Tauri sets its windows up does.) So the first time, show it once more, after the
+/// compositor has answered. Nothing was drawn, so nothing flickers.
+#[cfg(target_os = "linux")]
+fn show_again_later(w: WebviewWindow, focus: bool) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let target = w.clone();
+        let _ = w.run_on_main_thread(move || {
+            use gtk::prelude::{GtkWindowExt, WidgetExt};
+            // Dismissed meanwhile: leave it hidden.
+            let Some(gtk) = target.gtk_window().ok().filter(|g| g.is_visible()) else {
+                return;
+            };
+            gtk.hide();
+            gtk.show_all();
+            if focus {
+                gtk.present();
+            }
+        });
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn show_again_later(_w: WebviewWindow, _focus: bool) {}
+
+/// Wayland doesn't let a window move itself, so `position_bottom_right` does nothing there
+/// and the compositor centres Byte. Where it supports layer shell (KDE, Sway, Hyprland; not
+/// GNOME), Byte becomes a layer surface anchored to the bottom-right corner instead, above
+/// other windows and clear of panels. Must run before Byte is first shown. True if it did.
+#[cfg(target_os = "linux")]
+fn anchor_byte(w: &WebviewWindow) -> bool {
+    use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+    if !gtk_layer_shell::is_supported() {
+        return false;
+    }
+    let Ok(gtk) = w.gtk_window() else {
+        return false;
+    };
+    gtk.init_layer_shell();
+    gtk.set_namespace("hindsight-byte");
+    gtk.set_layer(Layer::Overlay);
+    for edge in [Edge::Right, Edge::Bottom] {
+        gtk.set_anchor(edge, true);
+        gtk.set_layer_shell_margin(edge, WINDOW_MARGIN);
+    }
+    // Answering needs the keyboard; Byte gets it when shown or clicked, like a window.
+    gtk.set_keyboard_mode(KeyboardMode::OnDemand);
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn anchor_byte(_w: &WebviewWindow) -> bool {
+    false
+}
+
 fn show_byte(app: &AppHandle, prompt: BytePrompt) {
     app.state::<AppState>().set_prompt(Some(prompt.clone()));
     let Some(w) = app.get_webview_window("byte") else {
         return;
     };
-    position_bottom_right(&w);
+    if !BYTE_ANCHORED.load(Ordering::Relaxed) {
+        position_bottom_right(&w);
+    }
     let _ = app.emit_to("byte", "byte:prompt", &prompt);
     let _ = w.show();
     // Questions and notes need keyboard focus; confirmations must not steal it.
-    if prompt.mode != Mode::Info {
+    let focus = prompt.mode != Mode::Info;
+    if focus {
         let _ = w.set_focus();
+    }
+    if BYTE_ANCHORED.load(Ordering::Relaxed) && !BYTE_SHOWN_ONCE.swap(true, Ordering::Relaxed) {
+        show_again_later(w, focus);
     }
 }
 
@@ -412,7 +481,7 @@ pub struct DaemonInfo {
 fn daemon_info(state: State<'_, AppState>) -> DaemonInfo {
     DaemonInfo {
         managed: state.supervisor.manages(),
-        command: supervisor::cli_command(),
+        command: state.supervisor.cli_command(),
     }
 }
 
@@ -672,6 +741,23 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // The main window is made here rather than from tauri.conf.json so that it can be
+            // transparent on Linux only: the frame is off, and nothing there rounds a frameless
+            // window's corners, so the page rounds itself (`.frame.rounded`). Windows and
+            // macOS round it already.
+            let mut main = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .ok_or("no main window in tauri.conf.json")?;
+            main.transparent = cfg!(target_os = "linux");
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &main)?.build()?;
+            if let Some(byte) = app.get_webview_window("byte") {
+                BYTE_ANCHORED.store(anchor_byte(&byte), Ordering::Relaxed);
+            }
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             // The dashboard draws its own title bar. On macOS keep the native traffic lights

@@ -7,7 +7,8 @@
 
   const mac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
   const win = getCurrentWindow();
-  let maximized = $state(false);
+  // Bound by the layout, which rounds the window's corners only when it isn't maximized.
+  let { maximized = $bindable(false) }: { maximized?: boolean } = $props();
 
   onMount(() => {
     const sync = async () => {

@@ -1,4 +1,6 @@
-//! `POST /v1/editor`: what the Hindsight editor extension saw, in its own terms.
+//! `POST /v1/editor`: what the Hindsight editor extension saw, in its own terms. The Zed
+//! language server (`hindsight-daemon lsp`) makes the same reports and stores them with
+//! [`record`] without going through HTTP.
 //!
 //! Unlike a WakaTime heartbeat, which fires when you open a file or move the cursor, the
 //! extension only reports two things, and says exactly how much happened:
@@ -24,6 +26,7 @@ use serde::Deserialize;
 
 use crate::api::PROJECT_LOOKBACK_MIN;
 use crate::api::{ApiError, AppState};
+use crate::db::Db;
 use crate::{git, hook};
 
 /// Most reports in one request.
@@ -122,14 +125,20 @@ pub async fn post(
     State(s): State<AppState>,
     Json(reports): Json<Vec<EditorReport>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let accepted = record(&s.db, &reports, Utc::now())?;
+    Ok(Json(serde_json::json!({ "accepted": accepted })))
+}
+
+/// Store reports as events: the VS Code extension's, through `post`, and the Zed language
+/// server's (`crate::lsp`), directly. All or nothing, like `/v1/events`: the sender retries
+/// the whole batch. A rejected batch is a 400, which retrying won't fix.
+pub fn record(db: &Db, reports: &[EditorReport], now: DateTime<Utc>) -> Result<usize, ApiError> {
     if reports.len() > MAX_REPORTS {
         return Err(ApiError::bad_request(format!(
             "too many reports in one request (max {MAX_REPORTS})"
         )));
     }
-    let hasher = s.db.hasher()?;
-    let now = Utc::now();
-    // All or nothing, like `/v1/events`: the extension retries the whole batch.
+    let hasher = db.hasher()?;
     let mut events = reports
         .iter()
         .map(|r| to_event(r, now, &hasher))
@@ -137,16 +146,15 @@ pub async fn post(
         .map_err(ApiError::bad_request)?;
     // An untitled buffer, or a file outside any folder: the project you were last in.
     if events.iter().any(|e| e.project.is_none()) {
-        let recent =
-            s.db.recent_project(now - Duration::minutes(PROJECT_LOOKBACK_MIN))?;
+        let recent = db.recent_project(now - Duration::minutes(PROJECT_LOOKBACK_MIN))?;
         for e in events.iter_mut().filter(|e| e.project.is_none()) {
             e.project = recent.clone();
         }
     }
     for e in &events {
-        s.db.insert_event(e)?;
+        db.insert_event(e)?;
     }
-    Ok(Json(serde_json::json!({ "accepted": events.len() })))
+    Ok(events.len())
 }
 
 #[cfg(test)]

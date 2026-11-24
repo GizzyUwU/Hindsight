@@ -10,6 +10,9 @@
 //!   directory, with a `daemon-path` file naming this binary.
 //! * **VS Code and Cursor**: the extension package given with `--vscode-extension`, through
 //!   the editor's own `--install-extension`.
+//! * **Zed**: a `daemon-path` file naming this binary, in the work directory of Zed's
+//!   Hindsight extension (`adapters/zed`), the one place the extension can read from. It
+//!   runs that binary as its language server (`hindsight-daemon lsp`).
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -86,6 +89,7 @@ pub fn connect(exe: &Path, vsix: Option<&Path>) -> Result<bool> {
     for editor in &EDITORS {
         steps.push((editor.name, connect_editor(editor, &places.home, vsix)));
     }
+    steps.push(("Zed", connect_zed(&zed_data_dirs(&places.home), exe)));
     Ok(report(&steps))
 }
 
@@ -99,6 +103,7 @@ pub fn disconnect() -> Result<bool> {
     for editor in &EDITORS {
         steps.push((editor.name, disconnect_editor(editor, &places.home)));
     }
+    steps.push(("Zed", disconnect_zed(&zed_data_dirs(&places.home))));
     Ok(report(&steps))
 }
 
@@ -588,6 +593,102 @@ fn disconnect_editor(editor: &Editor, home: &Path) -> Result<Outcome> {
     Ok(Outcome::Disconnected(format!("extension {id} removed")))
 }
 
+// ---- Zed ----------------------------------------------------------------------------------
+
+/// The Zed extension's id, from `adapters/zed/extension.toml`.
+const ZED_EXTENSION_ID: &str = "hindsight";
+/// Read by the extension (`adapters/zed/src/lib.rs`) to find this binary.
+const ZED_DAEMON_PATH: &str = "daemon-path";
+
+/// Where Zed keeps its data (extensions, and its agent's threads): every copy installed,
+/// native and Flatpak.
+pub(crate) fn zed_data_dirs(home: &Path) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        vec![local.join("Zed")]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        vec![home.join("Library").join("Application Support").join("Zed")]
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local").join("share"));
+        vec![data.join("zed"), home.join(".var/app/dev.zed.Zed/data/zed")]
+    }
+}
+
+/// The extension's work directory in one Zed data directory.
+fn zed_work_dir(data: &Path) -> PathBuf {
+    data.join("extensions").join("work").join(ZED_EXTENSION_ID)
+}
+
+fn connect_zed(data_dirs: &[PathBuf], exe: &Path) -> Result<Outcome> {
+    let zeds: Vec<&PathBuf> = data_dirs
+        .iter()
+        .filter(|d| d.join("extensions").is_dir())
+        .collect();
+    if zeds.is_empty() {
+        return Ok(Outcome::NotInstalled);
+    }
+    let exe = exe.to_string_lossy();
+    let mut written = Vec::new();
+    let mut missing_extension = false;
+    for data in zeds {
+        let extensions = data.join("extensions");
+        missing_extension |= !extensions.join("installed").join(ZED_EXTENSION_ID).exists();
+        let work = zed_work_dir(data);
+        let path = work.join(ZED_DAEMON_PATH);
+        if read_optional(&path)?.as_deref() == Some(exe.as_ref()) {
+            continue;
+        }
+        std::fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
+        write_atomic(&path, &exe)?;
+        written.push(path.display().to_string());
+    }
+    let hint = if missing_extension {
+        "; add the Hindsight extension in Zed (see adapters/zed/README.md)"
+    } else {
+        ""
+    };
+    Ok(match (written.is_empty(), missing_extension) {
+        (true, false) => Outcome::AlreadyConnected,
+        (true, true) => Outcome::Skipped(format!("daemon path already written{hint}")),
+        (false, _) => Outcome::Connected(format!(
+            "daemon path written to {}{hint}",
+            written.join(", ")
+        )),
+    })
+}
+
+fn disconnect_zed(data_dirs: &[PathBuf]) -> Result<Outcome> {
+    if !data_dirs.iter().any(|d| d.join("extensions").is_dir()) {
+        return Ok(Outcome::NotInstalled);
+    }
+    let mut removed = Vec::new();
+    for data in data_dirs {
+        let work = zed_work_dir(data);
+        let path = work.join(ZED_DAEMON_PATH);
+        if path.is_file() {
+            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+            // Gone only if nothing else is in it.
+            let _ = std::fs::remove_dir(&work);
+            removed.push(path.display().to_string());
+        }
+    }
+    Ok(if removed.is_empty() {
+        Outcome::NotConnected
+    } else {
+        Outcome::Disconnected(format!("removed {}", removed.join(", ")))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -821,6 +922,38 @@ mod tests {
                 Outcome::NotInstalled
             );
         }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn zed_gets_a_daemon_path_its_extension_can_read() {
+        let home = temp_dir("zed");
+        let zed = home.join("zed");
+        let dirs = vec![zed.clone(), home.join("flatpak-zed")];
+        assert_eq!(connect_zed(&dirs, &exe()).unwrap(), Outcome::NotInstalled);
+
+        std::fs::create_dir_all(zed.join("extensions").join("installed").join("hindsight"))
+            .unwrap();
+        assert!(matches!(
+            connect_zed(&dirs, &exe()).unwrap(),
+            Outcome::Connected(_)
+        ));
+        let path = zed.join("extensions/work/hindsight/daemon-path");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            exe().to_string_lossy()
+        );
+        assert_eq!(
+            connect_zed(&dirs, &exe()).unwrap(),
+            Outcome::AlreadyConnected
+        );
+
+        assert!(matches!(
+            disconnect_zed(&dirs).unwrap(),
+            Outcome::Disconnected(_)
+        ));
+        assert!(!path.exists());
+        assert_eq!(disconnect_zed(&dirs).unwrap(), Outcome::NotConnected);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -51,6 +51,7 @@
   --r-bar: 6px;
   --r-control: 10px;
   --r-card: 16px;
+  --r-window: 10px; /* the app window's corners on Linux, where the page draws them */
 
   --font: 'Geist Variable', system-ui, sans-serif;
   --mono: 'Geist Mono Variable', ui-monospace, 'Cascadia Mono', Consolas, monospace;
@@ -79,6 +80,12 @@ body {
   color: var(--ink);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Linux: the window is transparent and the frame paints the rounded page (app layout). */
+html.transparent-window,
+html.transparent-window body {
+  background: transparent;
 }
 
 h1,

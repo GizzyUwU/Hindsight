@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::attention::{self, AttentionConfig, CreditKind, CreditedInterval};
-use crate::event::{CheckinKind, OPENCODE};
+use crate::event::{CheckinKind, OPENCODE, ZED_AGENT};
 use crate::pricing::Tokens;
 use crate::{recap, Event, EventKind, Source};
 use chrono::{DateTime, Duration, Utc};
@@ -283,6 +283,7 @@ fn tool_label(source: &Source) -> String {
         Source::Daemon => "Agent apps".into(),
         Source::Git => "Git".into(),
         Source::Other(name) if name == OPENCODE => "OpenCode".into(),
+        Source::Other(name) if name == ZED_AGENT => "Zed agent".into(),
         Source::Other(name) => name.clone(),
     }
 }

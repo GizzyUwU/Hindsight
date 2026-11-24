@@ -35,8 +35,8 @@ minimizing the agent closes the window immediately.
   - A **quick reply** (a prompt or answer under 20 characters, like "continue" or "ok")
     only reaches 1 minute either side, so typing "continue" every few minutes doesn't keep
     the clock running.
-  - An **edit** means typing in a file, as the [VS Code extension](adapters/vscode/README.md)
-    counts it: keystrokes, not pastes, completions or a held-down key. Fewer than 20
+  - An **edit** means typing in a file, as the [VS Code](adapters/vscode/README.md) and
+    [Zed](adapters/zed/README.md) extensions count it: keystrokes, not pastes, completions or a held-down key. Fewer than 20
     keystrokes are a quick reply. Opening files or moving the cursor around only shows
     you're there, like scrolling.
   - A **diff review** counts once per diff, after 15 seconds on screen with some scrolling.
@@ -97,6 +97,11 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   its token counts and model id only, to show what the agent would cost at API prices.
   OpenCode keeps no transcript file: its plugin counts the run's tokens itself and sends the
   same numbers and model id, nothing else.
+- **Zed's agent is read from its saved threads.** The agent built into Zed's agent panel has
+  no hooks, so while the daemon runs it reads the threads Zed saves (read-only, and only when
+  the file changes) and records the same things as the hooks: each prompt's length and keyed
+  hash, each tool call's name and line counts, and each run's tokens and model id. Nothing
+  from a thread is stored. See [`adapters/zed`](adapters/zed/README.md#zeds-agent).
 - **Kept AI code: only the counts travel.** Keyed hashes of the lines the agent adds are kept
   in a local-only table, with each project's repo location. A week later the daemon checks
   whether those lines are still in the repo. The hashes and repo locations never leave your
@@ -114,7 +119,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 - **The editor extension counts keystrokes, not keys.** It sends the daemon how many
   keystrokes changed a file and the file's path. The daemon names the project and language
   from the path, then keeps only a keyed hash of it. See
-  [`adapters/vscode`](adapters/vscode/README.md).
+  [`adapters/vscode`](adapters/vscode/README.md) and [`adapters/zed`](adapters/zed/README.md).
 - **Presence is a timer, not a keylogger.** Every 5 seconds the daemon asks the OS how long
   it has been since the last keyboard or mouse input, and whether the focused app is one of
   your agent apps (terminals, editors, Claude, OpenCode). The app name is compared
@@ -138,6 +143,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 ```
   Claude Code hooks ─┐
   OpenCode plugin    ┤
+  Zed agent threads  ┤
   VS Code extension  ┼─▶  hindsight-daemon  (one small Rust binary)
   WakaTime (legacy) ─┘     │  SQLite: events + hash-chained batches
                            │  local API on 127.0.0.1 (token file)
@@ -164,6 +170,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 | `adapters/claude-code`     | Hook config and install guide for Claude Code                              |
 | `adapters/opencode`        | Plugin and install guide for OpenCode                                      |
 | `adapters/vscode`          | VS Code extension: edits and diff reviews                                  |
+| `adapters/zed`             | Zed extension: edits, through the daemon's `lsp` language server           |
 
 ## Install
 
@@ -195,8 +202,9 @@ npm run tauri dev
 ```
 
 Then install the [Claude Code adapter](adapters/claude-code/README.md) (or the
-[OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon, and the [VS Code extension](adapters/vscode/README.md) so your own
-edits and diff reviews count.
+[OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon
+(Zed's own agent needs nothing: the daemon reads its threads), and the [VS Code extension](adapters/vscode/README.md) or the
+[Zed extension](adapters/zed/README.md) so your own edits (and, in VS Code, diff reviews) count.
 
 ### Hack Club Auth
 
