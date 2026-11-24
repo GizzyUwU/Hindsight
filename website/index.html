@@ -3,14 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Hindsight: time tracking for coding with AI</title>
+<title>Hindsight</title>
 <meta name="description" content="Hindsight counts the time you spend writing code and keeping an eye on your agent, and stops the clock when you walk away. Free and open source.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Hindsight: time tracking for coding with AI">
+<meta property="og:title" content="Hindsight">
+<meta property="og:site_name" content="Hindsight">
+<meta name="twitter:title" content="Hindsight">
 <meta property="og:description" content="Counts the time you write code and watch your agent, and stops when you walk away.">
 <meta name="twitter:card" content="summary">
 <link rel="icon" href="img/byte-wave.png" type="image/png">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#c6d3df">
 <meta name="site-kind" content="software">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -207,6 +209,9 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
 
 /* ======== the hero: one grey-blue panel, the words on the left, Byte on the right standing on today's
    timeline and asking the questions the app really asks (page script below) ======== */
+/* the colour iOS shows when the page is pulled past its top or bottom; body keeps the page white */
+html { background: var(--ground-bg); }
+html.is-low { background: var(--p-inv-bg); }
 :root main > .hero { height: auto; min-height: 0; padding: var(--nav) 0 128px; position: relative; overflow: clip; background: var(--ground-bg); }
 /* the bar wears the hero's grey-blue with no line under it while the hero is under it (page script) */
 .nav { transition: background-color 300ms ease, border-color 300ms ease; }
@@ -223,13 +228,12 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
 .hero--byte .hero__text > .btn-row { margin-top: var(--s-7); }
 .hero--byte .btn--secondary { background: #fff; }
 /* the scene: Byte's question at the top left, Byte standing on the card, the card along the bottom */
-.hero__scene { position: relative; height: 540px; }
-.hero__scene > .hd-scene { position: absolute; z-index: 2; inset: 0 0 196px 0; display: block; }
+.hero__scene { position: relative; display: flex; flex-direction: column; }
+.hero__scene > .hd-scene { position: relative; z-index: 2; display: block; height: 290px; }
 .hero__scene > .hd-scene > img { position: absolute; right: 24px; bottom: -18px; width: 260px; height: auto; margin: 0; }
-.hero__scene .hd-bubble { position: absolute; left: 0; top: 16px; width: 310px; margin: 0; }
+.hero__scene .hd-bubble { position: absolute; left: 0; top: 0; width: 310px; margin: 0; }
 .hero__scene .hd-bubble::after { left: auto; right: -7px; bottom: 28px; transform: rotate(-135deg); }
-.hero__day { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; padding: 20px 24px 24px; background: #fff; box-shadow: 0 0 0 1px rgb(17 17 17 / .06), 0 24px 48px -24px rgb(17 17 17 / .4); }
-.hero__scene > .loop-pause { position: absolute; top: 0; right: 0; z-index: 3; }
+.hero__day { position: relative; z-index: 1; padding: 20px 24px 24px; background: #fff; box-shadow: 0 0 0 1px rgb(17 17 17 / .06), 0 24px 48px -24px rgb(17 17 17 / .4); }
 @media (max-width: 1279px) {
   .hero__panel { gap: 32px; }
   .hero__scene > .hd-scene > img { width: 220px; right: 8px; }
@@ -239,19 +243,15 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
   :root main > .hero { padding-bottom: 104px; }
   .hero__panel { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 56px 0 0; }
   .hero--byte h1 { max-width: 12ch; }
-  .hero__scene { height: 500px; }
 }
 @media (max-width: 639px) {
   :root main > .hero { padding-bottom: 72px; }
   .hero__panel { gap: 40px; padding: 32px 0 0; }
   .hero--byte .hero__lead { font-size: 17px; }
   .hero--byte .hero__text > .btn-row { align-self: stretch; }
-  .hero__scene { height: 530px; }
-  .hero__scene > .hd-scene { bottom: 232px; }
-  .hero__day { bottom: 56px; }
-  .hero__scene > .loop-pause { top: auto; bottom: 0; right: 0; }
+  .hero__scene > .hd-scene { height: 300px; }
   .hero__scene > .hd-scene > img { width: 150px; right: 4px; }
-  .hero__scene .hd-bubble { width: 100%; top: 0; }
+  .hero__scene .hd-bubble { width: 100%; }
   .hero__scene .hd-bubble::after { right: 56px; bottom: -7px; transform: rotate(-45deg); }
   .hero__day { padding: 16px; }
 }
@@ -434,7 +434,6 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
             <div class="hd-rail"><span class="c" style="left: 20.74%"></span><span class="m" style="left: 37.96%"></span><span class="c" style="left: 58.89%"></span><span class="c" style="left: 83.33%"></span><span class="m" style="left: 93.52%"></span></div>
           </div>
         </div>
-        <button class="loop-pause" type="button" aria-label="Pause animation" title="Pause animation" data-byte-pause><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="3.25" width="2.75" height="9.5" rx="0.9"/><rect x="9" y="3.25" width="2.75" height="9.5" rx="0.9"/></svg></button>
       </div>
     </div></div>
     <svg class="hero__wave" viewBox="0 0 1440 72" preserveAspectRatio="none" aria-hidden="true"><path d="M0 44C180 8 360 4 560 26s380 42 560 30 240-36 320-40V72H0Z"/></svg>
@@ -619,7 +618,6 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
             <span class="orbit__item"><span class="orbit__tile"><img src="assets/icons/cursor.svg" alt=""></span><span class="orbit__name">Cursor</span></span>
             <span class="orbit__item"><span class="orbit__tile"><img src="assets/icons/git-icon.svg" alt=""></span><span class="orbit__name">Git</span></span>
           </div>
-          <button class="loop-pause" type="button" aria-label="Pause animation" title="Pause animation" data-orbit-pause><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="3.25" width="2.75" height="9.5" rx="0.9"/><rect x="9" y="3.25" width="2.75" height="9.5" rx="0.9"/></svg></button>
         </div>
       </div>
     </div>
@@ -712,15 +710,20 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
 <script type="module">
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const PAUSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="3.25" width="2.75" height="9.5" rx="0.9"/><rect x="9" y="3.25" width="2.75" height="9.5" rx="0.9"/></svg>';
-const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.7v8.6c0 .62.68 1 1.2.66l6.5-4.3c.47-.31.47-1 0-1.32l-6.5-4.3c-.52-.34-1.2.04-1.2.66Z"/></svg>';
 
-/* The bar and the hero are one grey-blue piece; once the hero has gone up past the bar, the bar turns white. */
+/* The bar and the hero are one grey-blue piece; once the hero has gone up past the bar, the bar turns white.
+   The overscroll colour (html) follows which end of the page is nearer. */
 (() => {
   const nav = document.querySelector('.nav'), hero = document.querySelector('main > .hero');
   if (!nav || !hero) return;
   let raf = 0;
-  const sync = () => { raf = 0; nav.classList.toggle('nav--sky', hero.getBoundingClientRect().bottom - 72 > nav.offsetHeight); };
+  const root = document.documentElement;
+  const sync = () => {
+    raf = 0;
+    nav.classList.toggle('nav--sky', hero.getBoundingClientRect().bottom - 72 > nav.offsetHeight);
+    // the rubber-band past either end (iOS) shows the page's own colour there: grey-blue at the top, the footer's dark at the bottom
+    root.classList.toggle('is-low', scrollY + innerHeight / 2 > root.scrollHeight / 2);
+  };
   addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(sync); }, { passive: true });
   addEventListener('resize', sync);
   sync();
@@ -728,20 +731,12 @@ const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.7v8.6
 
 /* Byte's popup in the hero: the questions the app really asks (crates/hindsight-daemon/src/byte.rs),
    each with the Byte that goes with it. Byte ducks away, comes back, the question types itself out,
-   then an answer is typed into the field and sent. Follows the hero's pause button. */
+   then an answer is typed into the field and sent.  */
 (() => {
   const scene = document.querySelector('[data-byte-cycle]');
   if (!scene || reduced) return;
   const img = scene.querySelector(':scope > img'), q = scene.querySelector('.hd-bubble__text');
   const input = scene.querySelector('.hd-input'), send = scene.querySelector('.hd-send');
-  const art = scene.closest('.hero__scene');
-  const pause = art?.querySelector('[data-byte-pause]');
-  pause?.addEventListener('click', () => {
-    const paused = !pause.classList.contains('is-paused');
-    const label = `${paused ? 'Play' : 'Pause'} animation`;
-    pause.innerHTML = paused ? PLAY : PAUSE; pause.setAttribute('aria-label', label); pause.title = label;
-    pause.classList.toggle('is-paused', paused);
-  });
   const items = [
     ['What is the agent running, and what do you expect?', 'nerd', 'Sync tests, all green'],
     ['What would tell you this run worked?', 'wave', 'Tray shows today live'],
@@ -752,7 +747,7 @@ const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.7v8.6
   ['nerd', 'wave', 'happy', 'dumb'].forEach(m => { new Image().src = `img/byte-${m}.png`; });
   let visible = true;
   new IntersectionObserver(es => { visible = es[es.length - 1].isIntersecting; }).observe(scene);
-  const held = () => !visible || document.hidden || !!art?.querySelector('.loop-pause.is-paused');
+  const held = () => !visible || document.hidden;
   const wait = async ms => { for (let t = 0; t < ms;) { await sleep(40); if (!held()) t += 40; } };
   const type = async (el, text, speed) => {
     el.textContent = ''; el.classList.add('is-typing');
@@ -800,7 +795,7 @@ const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.7v8.6
 (() => {
   const orbit = document.querySelector('[data-orbit]');
   if (!orbit) return;
-  const frame = orbit.parentElement, btn = frame.querySelector('[data-orbit-pause]');
+  const frame = orbit.parentElement;
   const apps = [...orbit.querySelectorAll('.orbit__item')];
   const rings = [
     { f: .5, items: [apps[0], apps[2], apps[4]], phase: 0 },
@@ -826,21 +821,15 @@ const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.7v8.6
   }));
   size(); place();
   addEventListener('resize', () => { size(); place(); });
-  if (reduced) { if (btn) btn.hidden = true; return; }
-  let last = 0, playing = true, visible = false;
+  if (reduced) return;
+  let last = 0, visible = false;
   new IntersectionObserver(es => { visible = es[es.length - 1].isIntersecting; }).observe(frame);
   const tick = t => {
     const dt = Math.min(64, t - (last || t)); last = t;
-    if (playing && visible && !document.hidden) { t0 += dt; place(); }
+    if (visible && !document.hidden) { t0 += dt; place(); }
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
-  btn?.addEventListener('click', () => {
-    playing = !playing;
-    const label = `${playing ? 'Pause' : 'Play'} animation`;
-    btn.innerHTML = playing ? PAUSE : PLAY; btn.setAttribute('aria-label', label); btn.title = label;
-    btn.classList.toggle('is-paused', !playing);
-  });
 })();
 </script>
 </body>
