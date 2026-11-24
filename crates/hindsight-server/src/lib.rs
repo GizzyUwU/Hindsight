@@ -11,6 +11,7 @@ pub mod extras;
 pub mod health;
 pub mod history;
 pub mod rollups;
+pub mod site;
 pub mod state;
 pub mod stats;
 pub mod ws;
@@ -37,7 +38,6 @@ pub async fn prepare_database(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { "Hindsight server" }))
         .route("/health", get(health::health))
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
@@ -60,6 +60,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/users/{username}/stats", get(stats::stats))
         .route("/ws", get(ws::ws))
+        .fallback(site::serve)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

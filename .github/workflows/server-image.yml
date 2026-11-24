@@ -9,6 +9,7 @@ on:
     paths:
       - crates/hindsight-core/**
       - crates/hindsight-server/**
+      - website/**
       - Cargo.toml
       - Cargo.lock
       - Dockerfile

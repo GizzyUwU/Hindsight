@@ -14,3 +14,5 @@ img
 *.db
 *.db-shm
 *.db-wal
+website/.taste-skill
+website/shots

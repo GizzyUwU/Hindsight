@@ -1,0 +1,94 @@
+//! The Hindsight website (`website/` in the repository), built into the server and served at `/`.
+//!
+//! Release builds carry the files inside the binary; debug builds read them from `website/` on
+//! every request, so edits show up on reload.
+
+use axum::http::{header, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use rust_embed::Embed;
+
+#[derive(Embed)]
+#[folder = "../../website/"]
+#[exclude = ".*"]
+#[exclude = ".*/**"]
+#[exclude = "shots/**"]
+struct Site;
+
+/// Serves a site file for any GET or HEAD the API routes don't match; `/` and paths ending
+/// in `/` get that folder's `index.html`.
+pub async fn serve(method: Method, uri: Uri) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() || path.ends_with('/') {
+        format!("{path}index.html")
+    } else {
+        path.to_string()
+    };
+    match Site::get(&path) {
+        Some(file) => (
+            [
+                (header::CONTENT_TYPE, file.metadata.mimetype().to_string()),
+                (header::CACHE_CONTROL, "no-cache".to_string()),
+            ],
+            file.data,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn get(path: &str) -> Response {
+        serve(Method::GET, path.parse().unwrap_or_else(|_| unreachable!())).await
+    }
+
+    fn content_type(res: &Response) -> &str {
+        res.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn root_is_the_front_page() {
+        let res = get("/").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(content_type(&res).starts_with("text/html"));
+    }
+
+    #[tokio::test]
+    async fn assets_get_their_types() {
+        let css = get("/assets/system.css").await;
+        assert_eq!(css.status(), StatusCode::OK);
+        assert_eq!(content_type(&css), "text/css");
+        let png = get("/img/byte-wave.png").await;
+        assert_eq!(png.status(), StatusCode::OK);
+        assert_eq!(content_type(&png), "image/png");
+    }
+
+    #[tokio::test]
+    async fn missing_and_hidden_files_are_not_found() {
+        for path in ["/nope", "/.gitignore", "/../Cargo.toml", "/api/v1/nope"] {
+            assert_eq!(get(path).await.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+
+    #[test]
+    fn dev_folders_are_left_out() {
+        let leaked: Vec<_> = Site::iter()
+            .filter(|p| p.starts_with('.') || p.starts_with("shots/"))
+            .collect();
+        assert!(leaked.is_empty(), "{leaked:?}");
+    }
+
+    #[tokio::test]
+    async fn only_reads_are_served() {
+        let res = serve(Method::POST, Uri::from_static("/")).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+}
