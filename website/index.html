@@ -1,0 +1,926 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-ground="sky" data-buttons="solid" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hindsight: time tracking for coding with AI</title>
+<meta name="description" content="Hindsight counts the time you spend writing code and keeping an eye on your agent, and stops the clock when you walk away. Free and open source.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Hindsight: time tracking for coding with AI">
+<meta property="og:description" content="Counts the time you write code and watch your agent, and stops when you walk away.">
+<meta property="og:image" content="share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="img/byte-wave.png" type="image/png">
+<meta name="theme-color" content="#ffffff">
+<!-- <link rel="canonical" href="https://[the project's domain]/"> -->
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@800&family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<style>
+:root {
+  --p-bg: #ffffff; --p-surface: #f4f4f4; --p-ink: #111111; --p-muted: #6b6b6b;
+  --p-accent: #1a4be0; --p-accent-ink: #ffffff; --p-action: #1a4be0; --p-action-ink: #ffffff;
+  --p-inv-bg: #111111; --p-inv-surface: #1e1e1e; --p-inv-ink: #ffffff; --p-inv-muted: #9a9a9a;
+  --p-inv-accent: #ffffff; --p-inv-accent-ink: #111111; --p-inv-action: #ffffff; --p-inv-action-ink: #111111;
+  --font-display: "Geist", system-ui, sans-serif;
+  --font-text: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.035em;
+  --display-tracking-xl: -0.045em;
+}
+</style>
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/ui/code/fragment.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/pinned-chapters/moment.js">
+<link rel="modulepreload" href="assets/moments/letters-assemble/moment.js">
+<!-- page CSS: only what sits inside a visual (the Hindsight app drawn as live HTML), and one --p-h per card group -->
+<style>
+/* ======== the Hindsight app, drawn with its own tokens (apps/desktop/src/app.css) ======== */
+.hd {
+  --hd-bg: #ffffff; --hd-surface: #f4f4f4; --hd-raised: #ffffff; --hd-line: #e2e2e2; --hd-line-strong: #cfcfcf;
+  --hd-grid: #ebebeb; --hd-ink: #111111; --hd-muted: #6b6b6b; --hd-faint: #d4d4d4; --hd-accent: #1a4be0;
+  --hd-hatch: rgb(17 17 17 / .22); --hd-field: #111111; --hd-field-ink: #ffffff; --hd-field-muted: #a3a3a3; --hd-field-line: #2e2e2e;
+  --hd-ok: #1f8a4c;
+  font-family: "Geist", system-ui, sans-serif; font-size: 15px; line-height: 1.5; color: var(--hd-ink); text-align: left;
+  -webkit-font-smoothing: antialiased;
+}
+.hd .mono { font-family: "Geist Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.hd .hatched { background-image: repeating-linear-gradient(135deg, var(--hd-hatch) 0 2px, transparent 2px 6px); }
+/* the window */
+.hd-win { background: var(--hd-bg); border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px rgb(17 17 17 / .08), 0 30px 60px -30px rgb(17 17 17 / .45); }
+.hd-bar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border-bottom: 1px solid var(--hd-line); font-size: 13px; color: var(--hd-muted); }
+.hd-bar i { width: 11px; height: 11px; border-radius: 50%; background: var(--hd-line); }
+.hd-bar b { margin-left: 8px; font-weight: 500; color: var(--hd-ink); }
+.hd-shell { display: grid; grid-template-columns: var(--hd-side, 240px) minmax(0, 1fr); }
+/* the sidebar */
+.hd-side { display: flex; flex-direction: column; gap: 24px; padding: 24px 16px; border-right: 1px solid var(--hd-line); }
+.hd-brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; }
+.hd-brand img { width: 34px; height: auto; }
+.hd-brand span { font-size: 20px; font-weight: 600; letter-spacing: -0.03em; }
+.hd-nav { display: flex; flex-direction: column; gap: 2px; }
+.hd-nav span { display: flex; align-items: center; min-height: 40px; padding: 0 12px; border-radius: 10px; font-size: 15px; color: var(--hd-muted); }
+.hd-nav span.is-on { background: var(--hd-surface); color: var(--hd-ink); font-weight: 600; }
+.hd-main { min-width: 0; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 20px; }
+/* page head */
+.hd-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.hd-eyebrow { display: block; margin-bottom: 6px; font: 400 13px/1.2 "Geist Mono", monospace; color: var(--hd-muted); }
+.hd-title { margin: 0; font-size: 40px; line-height: 1; font-weight: 500; letter-spacing: -0.04em; }
+.hd-seg { display: inline-flex; padding: 3px; border-radius: 12px; background: var(--hd-surface); }
+.hd-seg span { display: inline-flex; align-items: center; min-height: 34px; padding: 0 14px; border-radius: 9px; font-size: 14px; color: var(--hd-muted); }
+.hd-seg span.is-on { background: var(--hd-raised); color: var(--hd-ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .06); }
+/* cards */
+.hd-card { min-width: 0; padding: 24px; border-radius: 16px; background: var(--hd-surface); display: flex; flex-direction: column; gap: 16px; }
+.hd-card__head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 12px; }
+.hd-card__title { margin: 0; font-size: 20px; line-height: 1.25; font-weight: 600; letter-spacing: -0.02em; }
+.hd-card__title--sm { font-size: 17px; letter-spacing: -0.01em; }
+.hd-card__sub { display: block; font-size: 13px; color: var(--hd-muted); }
+.hd-key { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--hd-muted); white-space: nowrap; }
+.hd-key i, .hd-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.hd-key i + i, .hd-key i:nth-of-type(2) { margin-left: 6px; }
+.k-hand { background: var(--hd-ink); } .k-ai { background: var(--hd-accent); }
+.hd-kv { display: flex; flex-direction: column; margin: 0; }
+.hd-kv > div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 10px 0; border-top: 1px solid var(--hd-line); font-size: 14px; }
+.hd-kv > div:last-child { border-bottom: 1px solid var(--hd-line); }
+.hd-kv dt { color: var(--hd-ink); white-space: nowrap; }
+.hd-kv dd { margin: 0; text-align: right; }
+.hd-kv .is-acc dd { color: var(--hd-accent); font-weight: 500; }
+.hd-kv .is-acc dt { font-weight: 600; }
+/* the dark headline panel */
+.hd-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 40px; padding: 32px; border-radius: 16px; background: var(--hd-field); color: var(--hd-field-ink); }
+.hd-total { display: flex; flex-direction: column; justify-content: center; gap: 10px; min-width: 0; }
+.hd-total__label { font-size: 14px; color: var(--hd-field-muted); }
+.hd-total__value { font-size: 72px; line-height: 1; font-weight: 500; letter-spacing: -0.05em; font-variant-numeric: tabular-nums; }
+.hd-split { display: flex; gap: 2px; height: 10px; margin-top: 10px; max-width: 440px; }
+.hd-split span { border-radius: 3px; }
+.hd-split .hand { background: var(--hd-field-ink); } .hd-split .ai { background: var(--hd-accent); }
+.hd-field .hd-key { font-size: 13px; color: var(--hd-field-muted); gap: 7px; }
+.hd-field .hd-key i.k-hand { background: var(--hd-field-ink); }
+.hd-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; border-left: 1px solid var(--hd-field-line); }
+.hd-facts > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 18px 0 18px 28px; }
+.hd-facts > div:nth-child(-n + 2) { border-bottom: 1px solid var(--hd-field-line); }
+.hd-facts dt { font-size: 13px; color: var(--hd-field-muted); }
+.hd-facts dd { margin: 0; }
+.hd-fact { font-size: 24px; font-weight: 500; letter-spacing: -0.03em; white-space: nowrap; }
+.hd-fact-sub { font-size: 12px; color: var(--hd-field-muted); }
+.hd-duo { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; }
+/* project bars */
+.hd-bars { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.hd-bars li { display: grid; grid-template-columns: minmax(96px, 150px) minmax(0, 1fr) 64px; align-items: center; gap: 16px; min-height: 48px; }
+.hd-bars .name { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.hd-bars .name b { font-size: 14px; font-weight: 600; }
+.hd-bars .name small { font-size: 12px; color: var(--hd-muted); }
+.hd-bars .bar { display: flex; gap: 2px; height: 22px; }
+.hd-bars .bar span:first-child { background: var(--hd-ink); border-radius: 6px 2px 2px 6px; }
+.hd-bars .bar span:last-child { background: var(--hd-accent); border-radius: 2px 6px 6px 2px; }
+.hd-bars .bar span:only-child { border-radius: 6px; }
+.hd-bars .dur { font-size: 13px; text-align: right; }
+/* habits */
+.hd-streak { display: flex; align-items: baseline; gap: 10px; }
+.hd-streak b { font-size: 64px; line-height: 1; font-weight: 500; letter-spacing: -0.05em; color: var(--hd-accent); }
+.hd-streak span { font-size: 15px; font-weight: 500; }
+/* steering */
+.hd-steer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.hd-steer--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hd-steer > div { display: flex; flex-direction: column; gap: 2px; }
+.hd-steer b { font-size: 32px; line-height: 1.1; font-weight: 500; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+.hd-steer span { font-size: 14px; font-weight: 500; }
+.hd-steer small { font-size: 12px; color: var(--hd-muted); }
+/* the timeline (Timeline.svelte) */
+.hd-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--hd-muted); }
+.hd-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.hd-legend .lk { width: 18px; } .hd-legend .lk.hatched { box-shadow: inset 0 0 0 1px var(--hd-line-strong); }
+.hd-legend .lc { width: 9px; height: 9px; border-radius: 50%; background: var(--hd-accent); }
+.hd-legend .lm { width: 8px; height: 8px; border-radius: 0; background: var(--hd-ink); transform: rotate(45deg); }
+.hd-plot { display: flex; flex-direction: column; gap: 8px; }
+.hd-axis { position: relative; height: 16px; margin: 0 10px; font-size: 12px; color: var(--hd-muted); }
+.hd-axis span { position: absolute; top: 0; transform: translateX(-50%); }
+.hd-axis span:first-child { transform: none; } .hd-axis span:last-child { transform: translateX(-100%); }
+.hd-track { position: relative; height: 52px; border-radius: 10px; background: var(--hd-raised); }
+.hd-lane { position: absolute; inset: 0 10px; }
+.hd-lane .g { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--hd-grid); }
+.hd-block { position: absolute; top: 10px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; transform: translateX(1px); font: 400 12px/1 "Geist Mono", monospace; color: #fff; }
+.hd-block.is-c { background: var(--hd-accent); }
+.hd-block.is-h { background: var(--hd-ink); }
+.hd-block.hatched { box-shadow: inset 0 0 0 1px var(--hd-line-strong); }
+.hd-now { position: absolute; top: 4px; bottom: 4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--hd-ink); }
+.hd-now::before { content: ""; position: absolute; top: -3px; left: -2px; width: 6px; height: 6px; border-radius: 50%; background: var(--hd-ink); }
+.hd-rail { position: relative; height: 12px; margin: 0 10px; }
+.hd-rail .c, .hd-rail .m { position: absolute; top: 2px; }
+.hd-rail .c { width: 9px; height: 9px; margin-left: -4.5px; border-radius: 50%; background: var(--hd-accent); }
+.hd-rail .m { top: 2.5px; width: 8px; height: 8px; margin-left: -4px; background: var(--hd-ink); transform: rotate(45deg); }
+.hd-sessions { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--hd-line); }
+.hd-sessions li { display: grid; grid-template-columns: 10px 96px minmax(0, 1fr) 56px; align-items: center; gap: 12px; min-height: 44px; font-size: 14px; }
+.hd-sessions li + li { box-shadow: inset 0 1px 0 var(--hd-line); }
+.hd-sessions .chip { width: 10px; height: 10px; border-radius: 3px; background: var(--hd-accent); }
+.hd-sessions .chip.hatched { background-color: transparent; box-shadow: inset 0 0 0 1px var(--hd-line-strong); }
+.hd-sessions .when { font-size: 13px; color: var(--hd-muted); }
+.hd-sessions .what { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-sessions .away .what, .hd-sessions .away .dur { color: var(--hd-muted); font-weight: 400; }
+.hd-sessions .dur { font-size: 13px; text-align: right; }
+/* Byte's popup (routes/byte) */
+.hd-scene { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: end; column-gap: 6px; }
+.hd-scene > img { width: 76px; height: auto; margin-bottom: -4px; }
+.hd-bubble { position: relative; margin-bottom: 20px; padding: 14px 18px 18px; background: var(--hd-bg); border: 1px solid var(--hd-line); border-radius: 16px; box-shadow: 0 1px 2px rgb(0 0 0 / .06), 0 12px 32px rgb(0 0 0 / .14); display: flex; flex-direction: column; gap: 10px; }
+.hd-bubble::after { content: ""; position: absolute; left: -7px; bottom: 18px; width: 14px; height: 14px; background: var(--hd-bg); border-left: 1px solid var(--hd-line); border-bottom: 1px solid var(--hd-line); border-bottom-left-radius: 3px; transform: rotate(45deg); }
+.hd-bubble__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
+.hd-bubble__head b { font-weight: 600; }
+.hd-bubble__head .mono { margin-left: 8px; font-size: 12px; color: var(--hd-muted); }
+.hd-bubble__head u { color: var(--hd-accent); text-underline-offset: 3px; }
+.hd-bubble__text { margin: 0; font-size: 16px; font-weight: 500; line-height: 1.4; letter-spacing: -0.01em; }
+.hd-entry { display: flex; gap: 8px; }
+.hd-input { flex: 1; min-width: 0; display: flex; white-space: nowrap; overflow: hidden; align-items: center; height: 40px; padding: 0 12px; border: 1px solid var(--hd-line-strong); border-radius: 10px; font-size: 14px; color: var(--hd-muted); }
+.hd-input.is-typed { border-color: var(--hd-accent); box-shadow: 0 0 0 3px rgb(26 75 224 / .16); color: var(--hd-ink); }
+.hd-send { display: inline-flex; align-items: center; height: 40px; padding: 0 14px; border-radius: 10px; background: var(--hd-accent); color: #fff; font-size: 14px; font-weight: 600; white-space: nowrap; }
+
+/* ======== compact rhythm: the client asked for a shorter page, so every section takes its content's
+   height (not a full screen) with one even gap between sections. The live pinned-chapters moment keeps
+   its own scroll height. ======== */
+:root { --cp: 112px; }
+@media (max-width: 1023px) { :root { --cp: 88px; } }
+@media (max-width: 639px) { :root { --cp: 72px; } }
+:root main > :is(section, .section):not(.hero, [data-moment="pinned-chapters"].is-live), :root footer.closing {
+  height: auto; min-height: 0; padding: var(--cp) 0 0;
+}
+:root main > :is(section, .section):not(.hero):last-child { padding-bottom: var(--cp); }
+:root footer.closing { padding-block: var(--cp) 40px; }
+:root main > :is(section, .section) > .wrap { height: auto; }
+/* an anchor lands with the heading just under the fixed header */
+main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
+
+/* ======== the hero: as tall as its art, words centred beside it ======== */
+:root main > .hero { height: auto; min-height: 0; padding: calc(var(--nav) + 48px) 0 0; }
+:root main > .hero > .wrap { height: auto; display: block; }
+@media (min-width: 1024px) {
+  .hero--collage .hero-text.hero__grid { align-items: center; }
+  .hero--collage .hero__text { align-self: center; }
+}
+@media (min-width: 1024px) and (max-width: 1279px) { .hero--collage .hero__art > .ly-piece--note { width: 340px; } }
+/* the pinned counting screen starts its heading where every other section does, not centred */
+/* and the pinned frame is only as tall as what it holds (the 4:3 visual under the header), so no empty
+   band follows it; the section keeps one screen of scroll for the four steps */
+#counting { --pc-g: min(100svh, max(640px, calc(var(--nav) + 104px + (min(100vw - 2 * var(--gut), var(--container)) - var(--gutter)) * .375))); }
+:root main [data-moment="pinned-chapters"][data-moment].is-live { height: calc(var(--pc-g) + 100svh); min-height: 0; }
+:root main [data-moment="pinned-chapters"][data-moment].is-live > .mo-pc__grid { flex: none; height: var(--pc-g); align-content: start; padding-top: calc(var(--nav) + 56px); }
+.hero--collage .hero__art { height: 580px; }
+@media (max-width: 1023px) { .hero--collage .hero__art { flex: none; height: 420px; } }
+@media (max-width: 639px) { :root main > .hero { padding-top: calc(var(--nav) + 32px); } .hero--collage .hero__art { height: 320px; } }
+@keyframes hs-ping { 0% { transform: scale(1); opacity: .6; } 100% { transform: scale(3.2); opacity: 0; } }
+.hero h1 em { font-style: normal; color: var(--accent); }
+.hero h1 { font-family: "Figtree", "Geist", system-ui, sans-serif; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
+/* Byte's popup takes turns: it fades away, comes back with another Byte and question, types the
+   question, then types an answer into the field (page script below) */
+.hero .hd-scene { transition: opacity 380ms ease, transform 480ms cubic-bezier(.22, 1, .36, 1); }
+.hero .hd-scene.is-away { opacity: 0; transform: translateY(14px) scale(.97); }
+.hero .hd-scene > img { transform-origin: 50% 100%; transition: transform 420ms cubic-bezier(.34, 1.56, .64, 1); }
+.hero .hd-scene.is-away > img { transform: translateY(18px) scale(.8); }
+.hero .hd-bubble__text { min-height: 2lh; }
+.hero .is-typing::after { content: ""; display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: -.15em; background: currentColor; animation: hs-caret 900ms steps(1) infinite; }
+.hero .hd-input:empty::before { content: "Write a note for Byte"; color: var(--hd-muted); }
+.hero .hd-input.is-typing:empty::before { content: none; }
+.hero .hd-send.is-pressed { transform: scale(.95); filter: brightness(.92); }
+.hero .hd-send { transition: transform 150ms ease, filter 150ms ease; }
+@keyframes hs-caret { 50% { opacity: 0; } }
+.hero--collage .hero__art > .ly-piece--main { top: 40px; left: 48px; width: calc(100% - 48px + var(--ly-cut)); }
+.hero--collage .hero__art > .ly-piece--note { bottom: 8px; left: 20px; width: 380px; }
+@media (max-width: 1023px) { .hero--collage .hero__art > .ly-piece--main { top: 24px; left: 24px; width: calc(100% - 24px + var(--ly-cut)); } }
+.hero__text > .hero__proof { margin-top: var(--s-4); color: var(--muted); }
+/* the Today window draws its day once on load: each block grows from its start, then "now" pings */
+.hero .hd-block { transform-origin: 0 50%; animation: hs-grow 700ms cubic-bezier(.22, 1, .36, 1) both; animation-delay: calc(450ms + var(--i, 0) * 110ms); }
+.hero .hd-block:nth-of-type(2) { --i: 1; } .hero .hd-block:nth-of-type(3) { --i: 2; } .hero .hd-block:nth-of-type(4) { --i: 3; }
+.hero .hd-block:nth-of-type(5) { --i: 4; } .hero .hd-block:nth-of-type(6) { --i: 5; }
+.hero .hd-now::after { content: ""; position: absolute; top: -5px; left: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--hd-ink); animation: hs-ping 1600ms cubic-bezier(0, 0, .2, 1) 1300ms 3 both; }
+@keyframes hs-grow { from { scale: 0 1; opacity: 0; } to { scale: 1 1; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .hero .hd-block, .hero .hd-now::after { animation: none; } .hero .hd-now::after { opacity: 0; } }
+
+/* ======== the hero's art: the grain-gradient ground, the Today window, Byte's popup ======== */
+/* the same flat grey-blue as the other mockup frames */
+.hero__art { isolation: isolate; background: var(--ground-bg); }
+.hero__art > .loop-pause { position: absolute; right: 16px; bottom: 16px; z-index: 3; }
+
+/* ======== the dark hero (the footer's #111), one piece with the bar, a wave into the page ======== */
+:root main > .hero { position: relative; padding-bottom: 128px; overflow: clip; }
+@media (max-width: 1023px) { :root main > .hero { padding-bottom: 96px; } }
+@media (max-width: 639px) { :root main > .hero { padding-bottom: 72px; } }
+/* the download buttons stay the brand blue on the dark hero and the dark bar */
+.hero, .nav.nav--tone { --action: var(--p-action); --action-ink: var(--p-action-ink); }
+.hero .hero__lead { color: #b4b4b4; }
+.hero__wave { position: absolute; left: 0; bottom: -1px; z-index: 0; display: block; width: 100%; height: 72px; max-width: none; fill: var(--p-bg); pointer-events: none; }
+@media (max-width: 639px) { .hero__wave { height: 40px; } }
+/* the bar wears the hero's dark with no line under it, until the page passes under it (page script) */
+.nav { transition: background-color 300ms ease, color 300ms ease, border-color 300ms ease; }
+.nav.nav--tone { border-bottom-color: transparent; }
+.hero__art > .ly-piece--main { --hd-side: 172px; }
+/* the mockups never reflow: one desktop size, cropped by their frame as the window narrows */
+.hero--collage .hero__art > .ly-piece--main { width: 600px; max-width: none; }
+.hero--collage .hero__art > .ly-piece--note { width: 400px; max-width: none; }
+.hero__art > .ly-piece--main .hd-side { padding: 20px 12px; }
+.hero__art > .ly-piece--main .hd-main { padding: 24px 24px 24px 24px; padding-right: var(--ly-cut-room, 48px); }
+.hero__art > .ly-piece--note { left: var(--s-6); bottom: var(--s-6); width: 400px; z-index: 2; }
+.hero__proof { font-size: var(--t-small); color: var(--ink); }
+@media (max-width: 1023px) { .hero__art > .ly-piece--note { left: var(--s-4); bottom: var(--s-4); } }
+@media (max-width: 639px) { .hero--collage .hero__art > .ly-piece--main { left: calc(var(--s-4) - 172px); } }
+
+/* ======== the hero as a poster: the headline big and centred, the app window across the wrap under it,
+   half on the dark and half on the page, the wave running behind it ======== */
+.hero { --lap: 300px; }
+:root main > .hero { padding: calc(var(--nav) + 72px) 0 0; }
+.hero > .wrap > .hero__stack { display: flex; flex-direction: column; align-items: center; height: auto; }
+.hero--collage .hero__text { align-self: center; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.hero--collage h1 { font-size: clamp(48px, 7.8vw, 116px); line-height: .96; letter-spacing: -0.04em; max-width: 12ch; text-wrap: balance; }
+.hero--collage .hero__text > h1 + .hero__lead { margin-top: var(--s-6); }
+.hero .hero__lead { max-width: 50ch; font-size: 19px; }
+.hero--collage .hero__text > .btn-row { justify-content: center; margin-top: var(--s-6); }
+.hero--collage .hero__art { position: relative; z-index: 1; width: 100%; height: 620px; margin-top: 64px; flex: none; }
+.hero--collage .hero__art > .ly-piece--main { top: 56px; left: 50%; width: 900px; transform: translateX(-50%); }
+.hero--collage .hero__art > .ly-piece--note { left: 48px; bottom: 48px; width: 400px; }
+/* the page's own ground comes up behind the lower part of the window, its top edge the wave */
+.hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: var(--lap); background: var(--p-bg); z-index: 0; }
+.hero__wave { bottom: calc(var(--lap) - 1px); }
+@media (max-width: 1279px) {
+  .hero--collage .hero__art > .ly-piece--main { left: auto; right: -28px; transform: none; width: 820px; }
+}
+@media (max-width: 1023px) {
+  .hero { --lap: 220px; }
+  :root main > .hero { padding-top: calc(var(--nav) + 56px); }
+  .hero--collage .hero__art { height: 480px; margin-top: 48px; }
+  .hero--collage .hero__art > .ly-piece--main { top: 32px; right: auto; left: 32px; width: 820px; }
+  .hero--collage .hero__art > .ly-piece--note { left: 24px; bottom: 24px; }
+}
+@media (max-width: 639px) {
+  .hero { --lap: 150px; }
+  :root main > .hero { padding-top: calc(var(--nav) + 40px); }
+  .hero .hero__lead { font-size: 17px; }
+  .hero--collage .hero__text > .btn-row { align-self: stretch; }
+  .hero--collage .hero__art { height: 340px; margin-top: 40px; }
+  .hero--collage .hero__art > .ly-piece--main { top: var(--s-4); left: calc(var(--s-4) - 172px); width: 600px; }
+}
+
+/* ======== the dashboard section: the Home page in one window across the wrap ======== */
+#dashboard .dash-frame { flex: none; height: 600px; }
+@media (max-width: 1023px) { #dashboard .dash-frame { height: 560px; } }
+@media (max-width: 639px) { #dashboard .dash-frame { height: 440px; } }
+.dash-frame { position: relative; margin-top: var(--s-7); overflow: hidden; border-radius: 12px; box-shadow: 0 0 0 1px rgb(17 17 17 / .1), 0 30px 60px -30px rgb(17 17 17 / .35); }
+.dash-frame .hd-win { box-shadow: none; border-radius: 0; height: 100%; width: 1280px; max-width: none; transition: margin-left 400ms cubic-bezier(.22, 1, .36, 1); }
+.dash-frame::after { content: ""; position: absolute; inset: auto 0 0 0; height: 72px; background: linear-gradient(transparent, #fff); pointer-events: none; }
+/* a smaller screen gets the app's own narrow layout (no sidebar, cards stacked), never a crop of the desktop window */
+@media (max-width: 1023px) {
+  #dashboard .dash-frame { height: auto; max-height: 760px; }
+  .dash-frame .hd-win { width: 100%; height: auto; margin-left: 0; }
+  .dash-frame .hd-shell { grid-template-columns: minmax(0, 1fr); }
+  .dash-frame .hd-side { display: none; }
+}
+@media (max-width: 639px) {
+  #dashboard .dash-frame { max-height: 640px; }
+  .dash-frame .hd-main { padding: 20px 16px 72px; gap: 16px; }
+  .dash-frame .hd-title { font-size: 28px; }
+  .dash-frame .hd-seg { display: none; }
+  .dash-frame .hd-field { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 20px; }
+  .dash-frame .hd-total__value { font-size: 48px; }
+  .dash-frame .hd-fact { font-size: 19px; white-space: normal; overflow-wrap: anywhere; }
+  .dash-frame .hd-facts { border-left: 0; border-top: 1px solid var(--hd-field-line); }
+  .dash-frame .hd-facts > div { padding: 14px 12px 14px 0; }
+  .dash-frame .hd-duo { grid-template-columns: minmax(0, 1fr); }
+  .dash-frame .hd-bars li { grid-template-columns: 96px minmax(0, 1fr) 56px; gap: 10px; }
+}
+
+/* ======== Byte walks the timeline (inside the pinned-chapters visuals) ======== */
+#counting .mo-pc__visual--lit { background:
+    radial-gradient(70% 60% at 20% 10%, color-mix(in oklab, var(--ground-surface) 80%, white), transparent 70%),
+    var(--ground-bg); }
+.walk { --x: 20%; --from: var(--x); width: 100%; max-width: 560px; }
+.walk__stage { position: relative; height: 188px; }
+.walk__byte { position: absolute; bottom: -6px; left: var(--x); z-index: 1; width: 112px; transform: translateX(-50%); }
+.walk__byte img { display: block; width: 100%; height: auto; transform-origin: 50% 100%; }
+.walk .hd-bubble { position: absolute; top: 0; left: clamp(0%, calc(var(--x) - 34%), 36%); width: 64%; margin: 0; padding: 12px 16px; }
+.walk .hd-bubble::after { display: none; }
+.walk .hd-card { background: var(--hd-bg); box-shadow: 0 0 0 1px rgb(17 17 17 / .06), 0 24px 48px -28px rgb(17 17 17 / .45); }
+.walk .hd-track { background: var(--hd-surface); }
+.walk .hd-block { opacity: .3; transition: opacity 300ms ease; }
+.walk .hd-rail .c { opacity: .35; }
+.walk[data-on="h"] .hd-block.is-h, .walk[data-on="w"] .hd-block.is-c, .walk[data-on="u"] .hd-block.hatched, .walk[data-on="a"] .hd-block.is-c, .walk[data-on="a"] .hd-rail .c { opacity: 1; }
+/* live: the step that opens walks Byte over from the last one in small hops, then the line appears */
+[data-moment="pinned-chapters"].is-live .mo-pc__visual.is-on .walk__byte { animation: hs-walk 1100ms cubic-bezier(.45, 0, .2, 1) both; }
+[data-moment="pinned-chapters"].is-live .mo-pc__visual.is-on .walk__byte img { animation: hs-hop 275ms ease-in-out 4 alternate both; }
+[data-moment="pinned-chapters"].is-live .mo-pc__visual.is-on .hd-bubble { animation: hs-say 420ms cubic-bezier(.22, 1, .36, 1) 900ms both; }
+@keyframes hs-walk { from { left: var(--from); } to { left: var(--x); } }
+@keyframes hs-hop { from { transform: translateY(0) rotate(-3deg); } to { transform: translateY(-8px) rotate(3deg); } }
+@keyframes hs-say { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .walk__byte, .walk__byte img, .walk .hd-bubble { animation: none !important; } }
+@media (max-width: 639px) {
+  #counting .mo-pc__visual--lit { aspect-ratio: auto; padding: 12px; }
+  .walk__stage { height: 84px; } .walk__byte { width: 56px; } .walk .hd-track { height: 36px; } .walk .hd-block { top: 7px; height: 22px; } .walk .hd-card__head { display: none; }
+  .walk .hd-bubble { width: 72%; left: clamp(0%, calc(var(--x) - 36%), 28%); padding: 6px 10px; }
+  .walk .hd-bubble__text { font-size: 13px; line-height: 1.3; }
+  .walk .hd-card { padding: 14px; gap: 10px; } .walk .hd-legend, .walk .hd-axis, .walk .hd-kv { display: none; }
+}
+
+/* ======== the statement, with the dashboard's time ring beside it, about as tall as the words ======== */
+#only .mo-la__type { font-size: clamp(48px, 7vw, 112px); line-height: 1; letter-spacing: var(--display-tracking-xl); max-width: 12ch; }
+#only .mo-la__sub { max-width: 46ch; color: var(--ink); }
+#only .only__ring { display: grid; place-items: center; margin-top: var(--s-7); }
+@media (min-width: 1024px) {
+  :root main > #only > .wrap { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--gutter); align-items: center; }
+  #only .only__text { grid-column: 1 / span 7; }
+  #only .only__ring { grid-column: 8 / -1; margin-top: 0; justify-items: end; }
+}
+.hd-ring { position: relative; width: clamp(260px, 27vw, 400px); aspect-ratio: 1; }
+.hd-ring svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.hd-ring circle { fill: none; stroke-width: 13; }
+.hd-ring .track { stroke: var(--hd-surface); }
+.hd-ring .seg { cursor: pointer; transition: opacity 200ms ease, stroke-width 200ms ease; }
+.hd-ring .seg--hand { stroke: var(--hd-ink); }
+.hd-ring .seg--ai { stroke: var(--hd-accent); }
+.hd-ring .seg.is-dim { opacity: .2; }
+.hd-ring .seg.is-on { stroke-width: 15; }
+.hd-ring .hatch-bg { fill: var(--hd-surface); }
+.hd-ring .hatch-line { stroke: rgb(17 17 17 / .32); stroke-width: 2.2; }
+.hd-ring .centre { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; pointer-events: none; }
+.hd-ring .value { font-size: clamp(36px, 4vw, 60px); line-height: 1.05; font-weight: 500; letter-spacing: -0.045em; font-variant-numeric: tabular-nums; }
+.hd-ring .what { font-size: 15px; color: var(--hd-muted); }
+
+/* ======== the tools: every app the daemon connects, circling Hindsight ======== */
+.tools-frame { position: relative; height: 520px; overflow: hidden; border-radius: var(--r-lg); background:
+    radial-gradient(70% 60% at 20% 10%, color-mix(in oklab, var(--ground-surface) 80%, white), transparent 70%),
+    var(--ground-bg); }
+.tools-frame > .orbit { position: absolute; inset: 0; max-width: none; --tile: 68px; }
+.orbit__item { position: absolute; left: 0; top: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; opacity: 0; will-change: transform, opacity; }
+.orbit__tile { display: grid; place-items: center; width: var(--tile); height: var(--tile); border-radius: 20px; background: #fff; box-shadow: 0 0 0 1px rgb(17 17 17 / .06), 0 16px 32px -18px rgb(17 17 17 / .5); }
+.orbit__tile img { width: calc(var(--tile) * .53); height: calc(var(--tile) * .53); }
+.orbit__name { font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ground-ink, #111); }
+@media (max-width: 1023px) { .tools-frame { margin-top: var(--s-7); } }
+@media (max-width: 639px) { .tools-frame { height: 420px; } .tools-frame > .orbit { --tile: 52px; } .orbit__name { font-size: 12px; } }
+
+/* ======== privacy: what never leaves, the event as uploaded beside it ======== */
+#privacy .priv-frame { background:
+    radial-gradient(70% 60% at 20% 10%, color-mix(in oklab, var(--ground-surface) 80%, white), transparent 70%),
+    var(--ground-bg); border-color: transparent; }
+.priv-byte { position: relative; z-index: 2; display: block; width: 104px; height: auto; margin: 0 40px -6px auto; }
+#privacy .ui-code__ln .s { color: var(--u-accent-text); }
+#privacy > .wrap > .grid { align-items: center; }
+@media (max-width: 639px) { .priv-byte { width: 76px; margin-right: 24px; } }
+
+/* ======== questions: Byte in glasses under the heading ======== */
+.faq-byte { width: 180px; height: auto; margin-top: var(--s-6); }
+@media (max-width: 1023px) { .faq-byte { width: 120px; } }
+
+/* ======== the close: Byte sits on the big button; the name set huge at the very bottom ======== */
+.close__btn { position: relative; display: block; }
+.close__byte { position: absolute; z-index: 1; right: 64px; bottom: calc(100% - 14px); width: 104px; height: auto; pointer-events: none; transition: transform 300ms cubic-bezier(.22, 1, .36, 1); }
+.close__btn:hover .close__byte { transform: translateY(-8px); }
+@media (max-width: 639px) { .close__byte { width: 68px; right: 24px; bottom: calc(100% - 10px); } .close__btn { margin-top: 64px; } }
+:root footer.closing { padding-bottom: 32px; overflow: clip; }
+.footer__legal--top { display: flex; flex-wrap: nowrap; justify-content: space-between; align-items: baseline; gap: 16px; margin-top: var(--s-5); padding-top: var(--s-5); white-space: nowrap; border-top: 1px solid color-mix(in oklab, var(--ink) 14%, transparent); font-size: 14px; color: var(--muted); }
+.footer__legal--top a { color: inherit; }
+.footer__legal--top a:hover { color: var(--ink); }
+@media (max-width: 639px) { .footer__legal--top { font-size: 13px; } }
+.bigmark { display: flex; align-items: center; justify-content: center; gap: .06em; margin: var(--s-8) 0 0; font-family: var(--font-display); font-size: clamp(60px, 18vw, 262px); font-weight: 600; line-height: 1; letter-spacing: -0.065em; text-decoration: none; color: var(--ink); }
+.bigmark span { padding-right: .06em; color: var(--ink); }
+.bigmark img { width: .78em; height: auto; flex: none; transform-origin: 50% 90%; transition: transform 500ms cubic-bezier(.34, 1.56, .64, 1); }
+.bigmark:hover img { transform: rotate(-8deg) translateY(-.04em); }
+</style>
+</head>
+<body>
+<!-- type: software
+     deal: hero collage, nav nav-mega, close close-type, footer footer-dark, rhythm space, buttons solid, mark: the client's
+           own (Byte and the name, as the app's sidebar has them), ground sky; palette: the client's own colours through
+           start.mjs brand (the dashboard's white, #111 ink and #1a4be0 cobalt), pairing geist (the app's own face)
+     moments: letters-assemble in #only (the statement); pinned-chapters in #counting (Byte walks the timeline,
+              asked for by the client in place of the dealt iris-opens) -->
+<header class="nav nav--tone">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><img src="img/byte-wave.png" alt="" width="34" height="32" style="width: 34px; height: auto">Hindsight</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#counting">How it works</a></div>
+      <div class="nav__item"><a class="nav__link" href="#faq">FAQ</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download the beta</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="top">
+  <!-- HERO: collage. The app's Today page on the lit ground, Byte's popup over its lower-left corner. -->
+  <section class="hero hero--collage ground-inverse" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text hero__stack">
+      <div class="hero__text">
+        <h1 id="hero-h">Know where your hours go</h1>
+        <p class="hero__lead">Hindsight counts the time you spend writing code and the time you spend keeping an eye on your agent. Go grab a snack while it builds, and the clock stops on its own.</p>
+        <div class="btn-row"><a class="btn btn--primary" href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download the beta<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary" href="#counting">See how it counts</a></div>
+      </div>
+      <div class="hero__art" role="img" aria-label="Hindsight's Today page: a timeline with 5 hours 25 minutes counted and two unattended runs hatched, and Byte the cat asking what the agent is running">
+        <div class="ly-piece ly-piece--main ui hd hd-win" aria-hidden="true">
+          <div class="hd-bar"><i></i><i></i><i></i><b>Hindsight</b></div>
+          <div class="hd-shell">
+            <div class="hd-side">
+              <div class="hd-brand"><img src="img/byte-wave.png" alt=""><span>Hindsight</span></div>
+              <div class="hd-nav"><span>Home</span><span class="is-on">Today</span><span>Projects</span><span>Recaps</span><span>Snapshots</span></div>
+            </div>
+            <div class="hd-main">
+              <div class="hd-head"><div><span class="hd-eyebrow">Friday, 21 November</span><p class="hd-title">Today</p></div></div>
+              <div class="hd-card">
+                <div class="hd-card__head"><p class="hd-card__title">Timeline</p><span class="mono hd-card__sub">5h 25m counted</span></div>
+                <div class="hd-legend"><span><i class="lk k-ai"></i>Effort</span><span><i class="lk hatched"></i>Unattended</span><span><i class="lc"></i>Check-in</span></div>
+                <div class="hd-plot">
+                  <div class="hd-axis mono"><span style="left: 0%">09</span><span style="left: 33.3%">12</span><span style="left: 66.7%">15</span><span style="left: 100%">18</span></div>
+                  <div class="hd-track"><div class="hd-lane">
+                    <span class="g" style="left: 33.3%"></span><span class="g" style="left: 66.7%"></span>
+                    <span class="hd-block is-c" style="left: 1.85%; width: calc(10.19% - 2px)">55m</span>
+                    <span class="hd-block hatched" style="left: 12.04%; width: calc(4.63% - 2px)"></span>
+                    <span class="hd-block is-c" style="left: 18.52%; width: calc(20.37% - 2px)">1h 50m</span>
+                    <span class="hd-block is-c" style="left: 55.56%; width: calc(14.81% - 2px)"></span>
+                    <span class="hd-block hatched" style="left: 70.37%; width: calc(7.41% - 2px)"></span>
+                    <span class="hd-block is-c" style="left: 79.63%; width: calc(14.81% - 2px)"></span>
+                    <span class="hd-now" style="left: 96.3%"></span>
+                  </div></div>
+                  <div class="hd-rail"><span class="c" style="left: 20.74%"></span><span class="m" style="left: 37.96%"></span><span class="c" style="left: 58.89%"></span><span class="c" style="left: 83.33%"></span><span class="m" style="left: 93.52%"></span></div>
+                </div>
+                <ol class="hd-sessions">
+                  <li><i class="chip"></i><span class="when mono">16:10–17:30</span><span class="what">Tray menu</span><span class="dur mono">1h 20m</span></li>
+                  <li class="away"><i class="chip hatched"></i><span class="when mono">15:20–16:00</span><span class="what">Unattended, you were away</span><span class="dur mono">40m</span></li>
+                  <li><i class="chip"></i><span class="when mono">14:00–15:20</span><span class="what">Move storage to sqlx</span><span class="dur mono">1h 20m</span></li>
+                  <li><i class="chip"></i><span class="when mono">10:40–12:30</span><span class="what">Sync loop refactor</span><span class="dur mono">1h 50m</span></li>
+                  <li class="away"><i class="chip hatched"></i><span class="when mono">10:05–10:30</span><span class="what">Unattended, you were away</span><span class="dur mono">25m</span></li>
+                  <li><i class="chip"></i><span class="when mono">09:10–10:05</span><span class="what">Daemon CLI</span><span class="dur mono">55m</span></li>
+                </ol>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="ly-piece ly-piece--note ui hd hd-scene" aria-hidden="true" data-byte-cycle>
+          <img src="img/byte-nerd.png" alt="" width="270" height="258">
+          <div class="hd-bubble">
+            <div class="hd-bubble__head"><span><b>Byte</b><span class="mono">hindsight</span></span><u>Skip</u></div>
+            <p class="hd-bubble__text">What is the agent running, and what do you expect?</p>
+            <div class="hd-entry"><span class="hd-input is-typed">Sync tests, all green</span><span class="hd-send">Send note</span></div>
+          </div>
+        </div>
+        <button class="loop-pause" type="button" aria-label="Pause animation" title="Pause animation" data-byte-pause><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="3.25" width="2.75" height="9.5" rx="0.9"/><rect x="9" y="3.25" width="2.75" height="9.5" rx="0.9"/></svg></button>
+      </div>
+    </div></div>
+    <svg class="hero__wave" viewBox="0 0 1440 72" preserveAspectRatio="none" aria-hidden="true"><path d="M0 44C180 8 360 4 560 26s380 42 560 30 240-36 320-40V72H0Z"/></svg>
+  </section>
+
+  <!-- THE PRODUCT BIG: the dashboard's Home page across the wrap -->
+  <section class="section" id="dashboard" aria-labelledby="dashboard-h">
+    <div class="wrap">
+      <div class="grid">
+        <h2 id="dashboard-h" class="span-5">Your coding time, split by who did the work</h2>
+      </div>
+      <div class="dash-frame fill" role="img" aria-label="Hindsight's Home page: 21 hours 50 minutes of effort in 7 days, 44% hands-on, hindsight as the top project, and a streak of 9 days">
+        <div class="ui hd hd-win" aria-hidden="true">
+          <div class="hd-shell">
+            <div class="hd-side">
+              <div class="hd-brand"><img src="img/byte-wave.png" alt=""><span>Hindsight</span></div>
+              <div class="hd-nav"><span class="is-on">Home</span><span>Today</span><span>Projects</span><span>Recaps</span><span>Snapshots</span></div>
+            </div>
+            <div class="hd-main">
+              <div class="hd-head">
+                <div><span class="hd-eyebrow">16–21 November</span><p class="hd-title">Good evening, orpheus</p></div>
+                <div class="hd-seg"><span class="is-on">7 days</span><span>30 days</span><span>All time</span></div>
+              </div>
+              <div class="hd-field">
+                <div class="hd-total">
+                  <span class="hd-total__label">Effort, 7 days</span>
+                  <span class="hd-total__value">21h 50m</span>
+                  <span class="hd-split"><span class="hand" style="flex-grow: 44"></span><span class="ai" style="flex-grow: 56"></span></span>
+                  <span class="hd-key"><i class="k-hand"></i>44% hands-on <i class="k-ai"></i>56% watching</span>
+                </div>
+                <dl class="hd-facts">
+                  <div><dt>Top project</dt><dd class="hd-fact">hindsight</dd><dd class="hd-fact-sub mono">13h 20m</dd></div>
+                  <div><dt>Top language</dt><dd class="hd-fact">Rust</dd><dd class="hd-fact-sub mono">52% of counted</dd></div>
+                  <div><dt>Top tool</dt><dd class="hd-fact">Claude Code</dd><dd class="hd-fact-sub mono">61% of counted</dd></div>
+                  <div><dt>Best day</dt><dd class="hd-fact">Fri 21 Nov</dd><dd class="hd-fact-sub mono">5h 25m</dd></div>
+                </dl>
+              </div>
+              <div class="hd-duo">
+                <div class="hd-card">
+                  <div class="hd-card__head"><div><p class="hd-card__title">Projects</p><span class="hd-card__sub">Effort, longest first</span></div><span class="hd-key"><i class="k-hand"></i>Hands-on <i class="k-ai"></i>Watching</span></div>
+                  <ul class="hd-bars">
+                    <li><span class="name"><b>hindsight</b><small>35% hands-on</small></span><span class="bar" style="width: 100%"><span style="flex-grow: 35"></span><span style="flex-grow: 65"></span></span><span class="dur mono">13h 20m</span></li>
+                    <li><span class="name"><b>byte-sprites</b><small>88% hands-on</small></span><span class="bar" style="width: 24%"><span style="flex-grow: 88"></span><span style="flex-grow: 12"></span></span><span class="dur mono">3h 10m</span></li>
+                    <li><span class="name"><b>portfolio-site</b><small>20% hands-on</small></span><span class="bar" style="width: 22.5%"><span style="flex-grow: 20"></span><span style="flex-grow: 80"></span></span><span class="dur mono">3h</span></li>
+                    <li><span class="name"><b>arcade-bot</b><small>52% hands-on</small></span><span class="bar" style="width: 11.3%"><span style="flex-grow: 52"></span><span style="flex-grow: 48"></span></span><span class="dur mono">1h 30m</span></li>
+                  </ul>
+                </div>
+                <div class="hd-card">
+                  <div class="hd-card__head"><p class="hd-card__title hd-card__title--sm">Habits</p></div>
+                  <div class="hd-streak"><b>9</b><span>days in a row</span></div>
+                  <dl class="hd-kv"><div><dt>Longest run</dt><dd class="mono">14 days</dd></div><div><dt>Vs last week</dt><dd class="mono">+2h 10m</dd></div></dl>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PINNED-CHAPTERS (moment): Byte walks along one hour of the timeline and says what each part is -->
+  <section class="section" id="counting" style="--h: 2" data-moment="pinned-chapters" aria-labelledby="counting-h">
+    <div class="wrap mo-pc__grid">
+      <div class="mo-pc__text">
+        <h2 id="counting-h">How Hindsight counts an hour</h2>
+        <ol class="mo-pc__steps">
+          <li class="mo-pc__step">
+            <h3>Hands-on time: you're typing, prompting or reviewing</h3>
+            <p>Every prompt, edit, diff review or commit keeps the clock going for 35 seconds. Stay in your agent's app and the time in between counts too.</p>
+            <figure class="mo-pc__visual mo-pc__visual--lit">
+              <div class="walk ui hd" data-on="h" style="--x: 16%; --from: -10%" role="img" aria-label="Byte waves over the hands-on part of the hour">
+                <div class="walk__stage"><div class="hd-bubble"><p class="hd-bubble__text">You're typing. That's hands-on time.</p></div><span class="walk__byte"><img src="img/byte-wave.png" alt="" width="270" height="258"></span></div>
+                <div class="hd-card">
+                  <div class="hd-card__head"><p class="hd-card__title hd-card__title--sm">Timeline</p><span class="mono hd-card__sub">14:00–15:00</span></div>
+                  <div class="hd-plot">
+                    <div class="hd-track"><div class="hd-lane"><span class="hd-block is-h" style="left: 1%; width: 28%"></span><span class="hd-block is-c" style="left: 30%; width: 38%"></span><span class="hd-block hatched" style="left: 69%; width: 30%"></span></div></div>
+                    <div class="hd-rail"><span class="c" style="left: 54%"></span></div>
+                    <div class="hd-axis mono"><span style="left: 0%">14:00</span><span style="left: 50%">14:30</span><span style="left: 100%">15:00</span></div>
+                  </div>
+                  <dl class="hd-kv"><div class="is-acc"><dt>Hands-on</dt><dd class="mono">17m counted</dd></div></dl>
+                </div>
+              </div>
+            </figure>
+          </li>
+          <li class="mo-pc__step">
+            <h3>Watching time: the agent works, you follow along</h3>
+            <p>Your agent's run counts while you're around. Just react within 20 seconds of it finishing: reply, scroll through what it wrote or open the diff.</p>
+            <figure class="mo-pc__visual mo-pc__visual--lit">
+              <div class="walk ui hd" data-on="w" style="--x: 42%; --from: 16%" role="img" aria-label="Byte in glasses reads along over the watching part of the hour">
+                <div class="walk__stage"><div class="hd-bubble"><p class="hd-bubble__text">The agent writes, you read along. That counts too.</p></div><span class="walk__byte"><img src="img/byte-nerd.png" alt="" width="270" height="258"></span></div>
+                <div class="hd-card">
+                  <div class="hd-card__head"><p class="hd-card__title hd-card__title--sm">Timeline</p><span class="mono hd-card__sub">14:00–15:00</span></div>
+                  <div class="hd-plot">
+                    <div class="hd-track"><div class="hd-lane"><span class="hd-block is-h" style="left: 1%; width: 28%"></span><span class="hd-block is-c" style="left: 30%; width: 38%"></span><span class="hd-block hatched" style="left: 69%; width: 30%"></span></div></div>
+                    <div class="hd-rail"><span class="c" style="left: 54%"></span></div>
+                    <div class="hd-axis mono"><span style="left: 0%">14:00</span><span style="left: 50%">14:30</span><span style="left: 100%">15:00</span></div>
+                  </div>
+                  <dl class="hd-kv"><div class="is-acc"><dt>Watching</dt><dd class="mono">22m counted</dd></div></dl>
+                </div>
+              </div>
+            </figure>
+          </li>
+          <li class="mo-pc__step">
+            <h3>Byte's check-in: a quick question about your agent</h3>
+            <p>Each time you chip in, the clock gets 5 more minutes. Right before they run out, Byte pops up and asks what your agent is up to. Answer it and the clock keeps going.</p>
+            <figure class="mo-pc__visual mo-pc__visual--lit">
+              <div class="walk ui hd" data-on="a" style="--x: 54%; --from: 42%" role="img" aria-label="Byte jumps up at the check-in mark and asks a question">
+                <div class="walk__stage"><div class="hd-bubble"><p class="hd-bubble__text">What would tell you this run worked?</p></div><span class="walk__byte"><img src="img/byte-happy.png" alt="" width="270" height="258"></span></div>
+                <div class="hd-card">
+                  <div class="hd-card__head"><p class="hd-card__title hd-card__title--sm">Timeline</p><span class="mono hd-card__sub">14:00–15:00</span></div>
+                  <div class="hd-plot">
+                    <div class="hd-track"><div class="hd-lane"><span class="hd-block is-h" style="left: 1%; width: 28%"></span><span class="hd-block is-c" style="left: 30%; width: 38%"></span><span class="hd-block hatched" style="left: 69%; width: 30%"></span></div></div>
+                    <div class="hd-rail"><span class="c" style="left: 54%"></span></div>
+                    <div class="hd-axis mono"><span style="left: 0%">14:00</span><span style="left: 50%">14:30</span><span style="left: 100%">15:00</span></div>
+                  </div>
+                  <dl class="hd-kv"><div class="is-acc"><dt>Check-in at 14:32</dt><dd class="mono">Answered</dd></div></dl>
+                </div>
+              </div>
+            </figure>
+          </li>
+          <li class="mo-pc__step">
+            <h3>Unattended time: on your timeline, never in your total</h3>
+            <p>Went for a snack while your agent kept building? That run still shows up on your timeline, hatched out and left out of your total.</p>
+            <figure class="mo-pc__visual mo-pc__visual--lit">
+              <div class="walk ui hd" data-on="u" style="--x: 84%; --from: 54%" role="img" aria-label="Byte shrugs over the hatched unattended part of the hour">
+                <div class="walk__stage"><div class="hd-bubble"><p class="hd-bubble__text">Nobody's here. I'll show this, but it won't count.</p></div><span class="walk__byte"><img src="img/byte-dumb.png" alt="" width="270" height="258"></span></div>
+                <div class="hd-card">
+                  <div class="hd-card__head"><p class="hd-card__title hd-card__title--sm">Timeline</p><span class="mono hd-card__sub">14:00–15:00</span></div>
+                  <div class="hd-plot">
+                    <div class="hd-track"><div class="hd-lane"><span class="hd-block is-h" style="left: 1%; width: 28%"></span><span class="hd-block is-c" style="left: 30%; width: 38%"></span><span class="hd-block hatched" style="left: 69%; width: 30%"></span></div></div>
+                    <div class="hd-rail"><span class="c" style="left: 54%"></span></div>
+                    <div class="hd-axis mono"><span style="left: 0%">14:00</span><span style="left: 50%">14:30</span><span style="left: 100%">15:00</span></div>
+                  </div>
+                  <dl class="hd-kv"><div><dt>Unattended</dt><dd class="mono">18m, not counted</dd></div></dl>
+                </div>
+              </div>
+            </figure>
+          </li>
+        </ol>
+      </div>
+      <div class="mo-pc__visuals frame"></div>
+    </div>
+  </section>
+
+  <!-- STATEMENT (moment letters-assemble) -->
+  <section class="section" id="only" data-moment="letters-assemble" data-moment-opts='{"spread": 1}' aria-labelledby="only-h">
+    <div class="wrap">
+      <div class="only__text">
+        <h2 class="mo-la__type" id="only-h">Only while you're there</h2>
+        <p class="mo-la__sub">Your agent can run all night. Only the time you spend actually following along makes it into your total, and a quick “continue” earns you a minute, not five.</p>
+      </div>
+      <div class="only__ring" role="img" aria-label="21 hours 50 minutes of effort: 9 hours 36 minutes hands-on and 12 hours 14 minutes watching. 4 hours 10 minutes unattended didn't count">
+        <div class="hd hd-ring" aria-hidden="true">
+          <svg viewBox="0 0 120 120">
+            <defs><pattern id="hatch-only" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" class="hatch-bg"/><line x1="0" y1="0" x2="0" y2="5" class="hatch-line"/></pattern></defs>
+            <circle cx="60" cy="60" r="50" class="track"/>
+            <circle cx="60" cy="60" r="50" class="seg seg--hand" data-k="hand" data-v="9h 36m" data-w="hands-on" stroke-dasharray="114.39 314.16" stroke-dashoffset="0" transform="rotate(-90 60 60)"/>
+            <circle cx="60" cy="60" r="50" class="seg seg--ai" data-k="ai" data-v="12h 14m" data-w="watching" stroke-dasharray="146.22 314.16" stroke-dashoffset="-115.99" transform="rotate(-90 60 60)"/>
+            <circle cx="60" cy="60" r="50" class="seg seg--away" data-k="away" data-v="4h 10m" data-w="unattended, not counted" stroke="url(#hatch-only)" stroke-dasharray="48.75 314.16" stroke-dashoffset="-263.81" transform="rotate(-90 60 60)"/>
+          </svg>
+          <div class="centre"><span class="value" data-v>21h 50m</span><span class="what" data-w>counted this week</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SPLIT: the tools, as the Settings page lists them -->
+  <section class="section" id="tools" aria-labelledby="tools-h">
+    <div class="wrap">
+      <div class="grid">
+        <div class="span-5 stack-5">
+          <h2 id="tools-h">Works with the editors and agents you already use</h2>
+          <p class="t-lead">The installer hooks up Claude Code, OpenCode, VS Code and Cursor for you. Using Zed's built-in agent? That one just works, no setup needed.</p>
+          <a class="link" href="https://github.com/MIXIDtheSilly/Hindsight/blob/main/INSTALL.md">Read the install guide</a>
+        </div>
+        <div class="tools-frame frame span-6 start-7" role="img" aria-label="Claude Code, OpenCode, Zed, VS Code, Cursor and Git turning in a wheel">
+          <div class="orbit" data-orbit aria-hidden="true">
+            <span class="orbit__item"><span class="orbit__tile"><img src="assets/icons/claude.svg" alt=""></span><span class="orbit__name">Claude Code</span></span>
+            <span class="orbit__item"><span class="orbit__tile"><img src="assets/icons/opencode-icon.svg" alt=""></span><span class="orbit__name">OpenCode</span></span>
+            <span class="orbit__item"><span class="orbit__tile"><img src="assets/icons/zedindustries.svg" alt=""></span><span class="orbit__name">Zed</span></span>
+            <span class="orbit__item"><span class="orbit__tile"><img src="assets/icons/visual-studio-code.svg" alt=""></span><span class="orbit__name">VS Code</span></span>
+            <span class="orbit__item"><span class="orbit__tile"><img src="assets/icons/cursor.svg" alt=""></span><span class="orbit__name">Cursor</span></span>
+            <span class="orbit__item"><span class="orbit__tile"><img src="assets/icons/git-icon.svg" alt=""></span><span class="orbit__name">Git</span></span>
+          </div>
+          <button class="loop-pause" type="button" aria-label="Pause animation" title="Pause animation" data-orbit-pause><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="3.25" width="2.75" height="9.5" rx="0.9"/><rect x="9" y="3.25" width="2.75" height="9.5" rx="0.9"/></svg></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SPLIT-TEXT-LEFT: what is uploaded, the event itself beside it -->
+  <section class="section" id="privacy" aria-labelledby="privacy-h">
+    <div class="wrap">
+      <div class="grid">
+        <div class="span-5 stack-5">
+          <h2 id="privacy-h">Your code stays on your computer</h2>
+          <p class="t-lead">Hindsight only sends what it needs to add up your time, like when you sent a prompt and how long it was. Never what it said.</p>
+        </div>
+        <div class="frame frame--split priv-frame span-6 start-7">
+          <div class="stage stage--fade-br"><div class="at-rise to-edge" style="--w: 460px; --ay: 32px">
+            <img class="priv-byte" src="img/byte-nerd.png" alt="Byte the cat in glasses, reading the event" width="270" height="258" loading="lazy">
+            <div class="ui ui-panel ui-code" data-ui="code">
+              <div class="ui-code__tabs">
+                <span class="ui-code__tab is-on"><i class="ui-code__lang">{}</i>prompt_submitted</span>
+                <span class="ui-spacer"></span>
+                <span class="ui-chip ui-chip--plain ui-code__chip">JSON</span>
+              </div>
+              <pre class="ui-code__pre"><code><span class="ui-code__ln" data-n="1">{</span>
+<span class="ui-code__ln" data-n="2">  <span class="k">"ts"</span>: <span class="s">"2026-11-21T14:18:07Z"</span>,</span>
+<span class="ui-code__ln" data-n="3">  <span class="k">"source"</span>: <span class="s">"claude_code"</span>,</span>
+<span class="ui-code__ln" data-n="4">  <span class="k">"kind"</span>: <span class="s">"prompt_submitted"</span>,</span>
+<span class="ui-code__ln" data-n="5">  <span class="k">"project"</span>: <span class="s">"hindsight"</span>,</span>
+<span class="ui-code__ln" data-n="6">  <span class="k">"meta"</span>: {</span>
+<span class="ui-code__ln is-mark" data-n="7">    <span class="k">"text_len"</span>: <span class="n">142</span>,</span>
+<span class="ui-code__ln" data-n="8">    <span class="k">"typed_permille"</span>: <span class="n">910</span>,</span>
+<span class="ui-code__ln" data-n="9">    <span class="k">"content_hash"</span>: <span class="s">"9f3a…c41e"</span></span>
+<span class="ui-code__ln" data-n="10">  }</span>
+<span class="ui-code__ln" data-n="11">}</span></code></pre>
+            </div>
+          </div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="section" id="faq" aria-labelledby="faq-h">
+    <div class="wrap">
+      <div class="grid">
+        <div class="span-5 stack-4">
+          <h2 id="faq-h">Questions</h2>
+          <p>Didn't find your answer? Ask us on GitHub and we'll add it here.</p>
+          <a class="link" href="https://github.com/MIXIDtheSilly/Hindsight/issues">Ask a question</a>
+          <img class="faq-byte" src="img/byte-nerd.png" alt="Byte the cat in glasses, pointing up" width="270" height="258" loading="lazy">
+        </div>
+        <div class="faq span-6 start-7">
+          <div class="faq__item"><h3>Is Hindsight free?</h3><p>Yep, totally free. It's open source too, so anyone can see how it works.</p></div>
+          <div class="faq__item"><h3>Can Hindsight see my prompts or code?</h3><p>Nope. It only knows things like when you sent a prompt and how long it was. Your notes to Byte are the only words it sends, and only you can read them.</p></div>
+          <div class="faq__item"><h3>Can I keep the clock running by typing “continue”?</h3><p>Nice try! A quick reply like that only counts for about a minute.</p></div>
+          <div class="faq__item"><h3>Does it work on my computer?</h3><p>It runs on Windows, Mac and Linux. Your computer might show a warning the first time you open it. That's just because the app isn't signed yet.</p></div>
+          <div class="faq__item"><h3>What if I forget to turn it on?</h3><p>You don't have to. Hindsight starts with your computer and counts in the background, so you can just code.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing footer--dark ground-inverse" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--type">
+      <div class="section-head">
+        <h2 id="close-h">Track your next project with Byte</h2>
+        <p>Free beta for Windows, macOS and Linux.</p>
+      </div>
+      <span class="close__btn">
+        <img class="close__byte" src="img/byte-happy.png" alt="" width="270" height="258" loading="lazy">
+        <a class="btn btn--primary btn--xl btn--wide" href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download the beta<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+      </span>
+    </div>
+    <a class="bigmark" href="#top" aria-label="Hindsight, back to top"><img src="img/byte-wave.png" alt="" width="270" height="258" loading="lazy"><span aria-hidden="true">Hindsight</span></a>
+    <div class="footer__legal footer__legal--top">
+      <span>&copy; 2026 Hindsight</span>
+      <span><a href="https://github.com/MIXIDtheSilly/Hindsight">GitHub</a> &nbsp;·&nbsp; <a href="https://github.com/MIXIDtheSilly/Hindsight/blob/main/LICENSE">AGPLv3 licence</a></span>
+    </div>
+  </div>
+</footer>
+
+<nav class="actionbar" aria-label="Quick actions">
+  <a class="btn btn--primary" href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download the beta</a>
+</nav>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+<script type="module">
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const PAUSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="3.25" width="2.75" height="9.5" rx="0.9"/><rect x="9" y="3.25" width="2.75" height="9.5" rx="0.9"/></svg>';
+const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.7v8.6c0 .62.68 1 1.2.66l6.5-4.3c.47-.31.47-1 0-1.32l-6.5-4.3c-.52-.34-1.2.04-1.2.66Z"/></svg>';
+
+/* The bar and the hero are one dark piece; once the hero has scrolled up past the bar, the bar turns light. */
+(() => {
+  const nav = document.querySelector('.nav'), hero = document.querySelector('main > .hero');
+  if (!nav || !hero) return;
+  let raf = 0;
+  const sync = () => { raf = 0; nav.classList.toggle('nav--tone', hero.getBoundingClientRect().bottom > nav.offsetHeight); };
+  addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(sync); }, { passive: true });
+  addEventListener('resize', sync);
+  sync();
+})();
+
+/* Byte's popup in the hero: the questions the app really asks (crates/hindsight-daemon/src/byte.rs),
+   each with the Byte that goes with it. Byte ducks away, comes back, the question types itself out,
+   then an answer is typed into the field and sent. Follows the hero's pause button. */
+(() => {
+  const scene = document.querySelector('[data-byte-cycle]');
+  if (!scene || reduced) return;
+  const img = scene.querySelector(':scope > img'), q = scene.querySelector('.hd-bubble__text');
+  const input = scene.querySelector('.hd-input'), send = scene.querySelector('.hd-send');
+  const art = scene.closest('.hero__art');
+  const pause = art?.querySelector('[data-byte-pause]');
+  pause?.addEventListener('click', () => {
+    const paused = !pause.classList.contains('is-paused');
+    const label = `${paused ? 'Play' : 'Pause'} animation`;
+    pause.innerHTML = paused ? PLAY : PAUSE; pause.setAttribute('aria-label', label); pause.title = label;
+    pause.classList.toggle('is-paused', paused);
+  });
+  const items = [
+    ['What is the agent running, and what do you expect?', 'nerd', 'Sync tests, all green'],
+    ['What would tell you this run worked?', 'wave', 'Tray shows today live'],
+    ["What's the trickiest part of what it's doing?", 'happy', 'Merging two timelines'],
+    ["If this fails, what's your best guess why?", 'dumb', 'Probably the migration'],
+    ['What has the agent found so far?', 'happy', 'The bug is in the sleep check'],
+  ];
+  ['nerd', 'wave', 'happy', 'dumb'].forEach(m => { new Image().src = `img/byte-${m}.png`; });
+  let visible = true;
+  new IntersectionObserver(es => { visible = es[es.length - 1].isIntersecting; }).observe(scene);
+  const held = () => !visible || document.hidden || !!art?.querySelector('.loop-pause.is-paused');
+  const wait = async ms => { for (let t = 0; t < ms;) { await sleep(40); if (!held()) t += 40; } };
+  const type = async (el, text, speed) => {
+    el.textContent = ''; el.classList.add('is-typing');
+    for (const ch of text) { await wait(speed * (0.6 + Math.random() * 0.8)); el.textContent += ch; }
+    el.classList.remove('is-typing');
+  };
+  (async () => {
+    await wait(3600);
+    for (let k = 1; ; k = (k + 1) % items.length) {
+      const [question, mood, answer] = items[k];
+      scene.classList.add('is-away');
+      await wait(700);
+      img.src = `img/byte-${mood}.png`;
+      q.textContent = ''; input.textContent = ''; input.classList.remove('is-typed');
+      scene.classList.remove('is-away');
+      await wait(500);
+      await type(q, question, 30);
+      await wait(600);
+      input.classList.add('is-typed');
+      await type(input, answer, 60);
+      await wait(500);
+      send.classList.add('is-pressed'); await wait(170); send.classList.remove('is-pressed');
+      await wait(2000);
+    }
+  })();
+})();
+
+/* the time ring: pointing at a slice shows that slice in the middle */
+(() => {
+  const ring = document.querySelector('#only .hd-ring');
+  if (!ring) return;
+  const v = ring.querySelector('.value'), w = ring.querySelector('.what');
+  const segs = [...ring.querySelectorAll('.seg')];
+  const set = el => {
+    v.textContent = el ? el.dataset.v : '21h 50m';
+    w.textContent = el ? el.dataset.w : 'counted this week';
+    segs.forEach(s => { s.classList.toggle('is-dim', !!el && s !== el); s.classList.toggle('is-on', s === el); });
+  };
+  segs.forEach(el => { el.addEventListener('pointerenter', () => set(el)); el.addEventListener('pointerleave', () => set(null)); });
+})();
+
+/* the apps wheel: two arcs round the frame's bottom-left corner, three apps on each, so every app shows
+   once. Each grows in at 3 o'clock (rising from the frame's bottom edge), swells a little, sweeps up
+   counterclockwise and shrinks away as it reaches the left edge, then comes round again unseen. */
+(() => {
+  const orbit = document.querySelector('[data-orbit]');
+  if (!orbit) return;
+  const frame = orbit.parentElement, btn = frame.querySelector('[data-orbit-pause]');
+  const apps = [...orbit.querySelectorAll('.orbit__item')];
+  const rings = [
+    { f: .5, items: [apps[0], apps[2], apps[4]], phase: 0 },
+    { f: .9, items: [apps[1], apps[3], apps[5]], phase: 1 / 6 },
+  ];
+  const FROM = -6, TO = 104, IN = 30, SETTLE = 22, OUT = 34, MIN = 0.3, SWELL = 1.12, PERIOD = 13000;
+  const ease = t => t * t * (3 - 2 * t);
+  let base = 500, tile = 68, t0 = PERIOD * .15;
+  const size = () => {
+    tile = parseFloat(getComputedStyle(orbit).getPropertyValue('--tile')) || 68;
+    const b = frame.getBoundingClientRect(); base = Math.min(b.width - tile * .6, b.height);
+  };
+  const place = () => rings.forEach(ring => ring.items.forEach((el, i) => {
+    const p = (((t0 / PERIOD + ring.phase + i / ring.items.length) % 1) + 1) % 1;
+    const a = FROM + p * (TO - FROM);   // 0 = 3 o'clock, rising counterclockwise
+    let s = 1, o = 1;
+    if (a < FROM + IN) { const t = ease((a - FROM) / IN); s = MIN + (SWELL - MIN) * t; o = t; }
+    else if (a < FROM + IN + SETTLE) { s = SWELL - (SWELL - 1) * ease((a - FROM - IN) / SETTLE); }
+    else if (a > TO - OUT) { const t = ease((TO - a) / OUT); s = MIN + (1 - MIN) * t; o = t; }
+    const r = base * ring.f, rad = a * Math.PI / 180;
+    el.style.transform = `translate(${Math.cos(rad) * r}px, ${-Math.sin(rad) * r}px) translate(-50%, ${-tile / 2}px) scale(${s})`;
+    el.style.opacity = o;
+  }));
+  size(); place();
+  addEventListener('resize', () => { size(); place(); });
+  if (reduced) { if (btn) btn.hidden = true; return; }
+  let last = 0, playing = true, visible = false;
+  new IntersectionObserver(es => { visible = es[es.length - 1].isIntersecting; }).observe(frame);
+  const tick = t => {
+    const dt = Math.min(64, t - (last || t)); last = t;
+    if (playing && visible && !document.hidden) { t0 += dt; place(); }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  btn?.addEventListener('click', () => {
+    playing = !playing;
+    const label = `${playing ? 'Pause' : 'Play'} animation`;
+    btn.innerHTML = playing ? PAUSE : PLAY; btn.setAttribute('aria-label', label); btn.title = label;
+    btn.classList.toggle('is-paused', !playing);
+  });
+})();
+</script>
+</body>
+</html>
