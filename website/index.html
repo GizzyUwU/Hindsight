@@ -8,16 +8,13 @@
 <meta property="og:type" content="website">
 <meta property="og:title" content="Hindsight: time tracking for coding with AI">
 <meta property="og:description" content="Counts the time you write code and watch your agent, and stops when you walk away.">
-<meta property="og:image" content="share.jpg">
-<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:card" content="summary">
 <link rel="icon" href="img/byte-wave.png" type="image/png">
 <meta name="theme-color" content="#ffffff">
-<!-- <link rel="canonical" href="https://[the project's domain]/"> -->
 <meta name="site-kind" content="software">
-<meta name="page-type" content="software">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@800&family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/system.css">
 <link rel="stylesheet" href="assets/ui/cards.css">
 <link rel="stylesheet" href="assets/motion/motion.css">
@@ -62,9 +59,6 @@
 .hd .hatched { background-image: repeating-linear-gradient(135deg, var(--hd-hatch) 0 2px, transparent 2px 6px); }
 /* the window */
 .hd-win { background: var(--hd-bg); border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px rgb(17 17 17 / .08), 0 30px 60px -30px rgb(17 17 17 / .45); }
-.hd-bar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border-bottom: 1px solid var(--hd-line); font-size: 13px; color: var(--hd-muted); }
-.hd-bar i { width: 11px; height: 11px; border-radius: 50%; background: var(--hd-line); }
-.hd-bar b { margin-left: 8px; font-weight: 500; color: var(--hd-ink); }
 .hd-shell { display: grid; grid-template-columns: var(--hd-side, 240px) minmax(0, 1fr); }
 /* the sidebar */
 .hd-side { display: flex; flex-direction: column; gap: 24px; padding: 24px 16px; border-right: 1px solid var(--hd-line); }
@@ -132,19 +126,11 @@
 .hd-streak { display: flex; align-items: baseline; gap: 10px; }
 .hd-streak b { font-size: 64px; line-height: 1; font-weight: 500; letter-spacing: -0.05em; color: var(--hd-accent); }
 .hd-streak span { font-size: 15px; font-weight: 500; }
-/* steering */
-.hd-steer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.hd-steer--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.hd-steer > div { display: flex; flex-direction: column; gap: 2px; }
-.hd-steer b { font-size: 32px; line-height: 1.1; font-weight: 500; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
-.hd-steer span { font-size: 14px; font-weight: 500; }
-.hd-steer small { font-size: 12px; color: var(--hd-muted); }
-/* the timeline (Timeline.svelte) */
+/* the timeline */
 .hd-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--hd-muted); }
 .hd-legend span { display: inline-flex; align-items: center; gap: 7px; }
 .hd-legend .lk { width: 18px; } .hd-legend .lk.hatched { box-shadow: inset 0 0 0 1px var(--hd-line-strong); }
 .hd-legend .lc { width: 9px; height: 9px; border-radius: 50%; background: var(--hd-accent); }
-.hd-legend .lm { width: 8px; height: 8px; border-radius: 0; background: var(--hd-ink); transform: rotate(45deg); }
 .hd-plot { display: flex; flex-direction: column; gap: 8px; }
 .hd-axis { position: relative; height: 16px; margin: 0 10px; font-size: 12px; color: var(--hd-muted); }
 .hd-axis span { position: absolute; top: 0; transform: translateX(-50%); }
@@ -162,15 +148,6 @@
 .hd-rail .c, .hd-rail .m { position: absolute; top: 2px; }
 .hd-rail .c { width: 9px; height: 9px; margin-left: -4.5px; border-radius: 50%; background: var(--hd-accent); }
 .hd-rail .m { top: 2.5px; width: 8px; height: 8px; margin-left: -4px; background: var(--hd-ink); transform: rotate(45deg); }
-.hd-sessions { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--hd-line); }
-.hd-sessions li { display: grid; grid-template-columns: 10px 96px minmax(0, 1fr) 56px; align-items: center; gap: 12px; min-height: 44px; font-size: 14px; }
-.hd-sessions li + li { box-shadow: inset 0 1px 0 var(--hd-line); }
-.hd-sessions .chip { width: 10px; height: 10px; border-radius: 3px; background: var(--hd-accent); }
-.hd-sessions .chip.hatched { background-color: transparent; box-shadow: inset 0 0 0 1px var(--hd-line-strong); }
-.hd-sessions .when { font-size: 13px; color: var(--hd-muted); }
-.hd-sessions .what { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hd-sessions .away .what, .hd-sessions .away .dur { color: var(--hd-muted); font-weight: 400; }
-.hd-sessions .dur { font-size: 13px; text-align: right; }
 /* Byte's popup (routes/byte) */
 .hd-scene { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: end; column-gap: 6px; }
 .hd-scene > img { width: 76px; height: auto; margin-bottom: -4px; }
@@ -186,9 +163,8 @@
 .hd-input.is-typed { border-color: var(--hd-accent); box-shadow: 0 0 0 3px rgb(26 75 224 / .16); color: var(--hd-ink); }
 .hd-send { display: inline-flex; align-items: center; height: 40px; padding: 0 14px; border-radius: 10px; background: var(--hd-accent); color: #fff; font-size: 14px; font-weight: 600; white-space: nowrap; }
 
-/* ======== compact rhythm: the client asked for a shorter page, so every section takes its content's
-   height (not a full screen) with one even gap between sections. The live pinned-chapters moment keeps
-   its own scroll height. ======== */
+/* ======== compact rhythm: every section takes its content's height (not a full screen) with one even gap
+   between sections. The live pinned-chapters moment keeps its own scroll height. ======== */
 :root { --cp: 112px; }
 @media (max-width: 1023px) { :root { --cp: 88px; } }
 @media (max-width: 639px) { :root { --cp: 72px; } }
@@ -201,26 +177,12 @@
 /* an anchor lands with the heading just under the fixed header */
 main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
 
-/* ======== the hero: as tall as its art, words centred beside it ======== */
-:root main > .hero { height: auto; min-height: 0; padding: calc(var(--nav) + 48px) 0 0; }
-:root main > .hero > .wrap { height: auto; display: block; }
-@media (min-width: 1024px) {
-  .hero--collage .hero-text.hero__grid { align-items: center; }
-  .hero--collage .hero__text { align-self: center; }
-}
-@media (min-width: 1024px) and (max-width: 1279px) { .hero--collage .hero__art > .ly-piece--note { width: 340px; } }
 /* the pinned counting screen starts its heading where every other section does, not centred */
 /* and the pinned frame is only as tall as what it holds (the 4:3 visual under the header), so no empty
    band follows it; the section keeps one screen of scroll for the four steps */
 #counting { --pc-g: min(100svh, max(640px, calc(var(--nav) + 104px + (min(100vw - 2 * var(--gut), var(--container)) - var(--gutter)) * .375))); }
 :root main [data-moment="pinned-chapters"][data-moment].is-live { height: calc(var(--pc-g) + 100svh); min-height: 0; }
 :root main [data-moment="pinned-chapters"][data-moment].is-live > .mo-pc__grid { flex: none; height: var(--pc-g); align-content: start; padding-top: calc(var(--nav) + 56px); }
-.hero--collage .hero__art { height: 580px; }
-@media (max-width: 1023px) { .hero--collage .hero__art { flex: none; height: 420px; } }
-@media (max-width: 639px) { :root main > .hero { padding-top: calc(var(--nav) + 32px); } .hero--collage .hero__art { height: 320px; } }
-@keyframes hs-ping { 0% { transform: scale(1); opacity: .6; } 100% { transform: scale(3.2); opacity: 0; } }
-.hero h1 em { font-style: normal; color: var(--accent); }
-.hero h1 { font-family: "Figtree", "Geist", system-ui, sans-serif; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
 /* Byte's popup takes turns: it fades away, comes back with another Byte and question, types the
    question, then types an answer into the field (page script below) */
 .hero .hd-scene { transition: opacity 380ms ease, transform 480ms cubic-bezier(.22, 1, .36, 1); }
@@ -234,79 +196,64 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
 .hero .hd-send.is-pressed { transform: scale(.95); filter: brightness(.92); }
 .hero .hd-send { transition: transform 150ms ease, filter 150ms ease; }
 @keyframes hs-caret { 50% { opacity: 0; } }
-.hero--collage .hero__art > .ly-piece--main { top: 40px; left: 48px; width: calc(100% - 48px + var(--ly-cut)); }
-.hero--collage .hero__art > .ly-piece--note { bottom: 8px; left: 20px; width: 380px; }
-@media (max-width: 1023px) { .hero--collage .hero__art > .ly-piece--main { top: 24px; left: 24px; width: calc(100% - 24px + var(--ly-cut)); } }
-.hero__text > .hero__proof { margin-top: var(--s-4); color: var(--muted); }
 /* the Today window draws its day once on load: each block grows from its start, then "now" pings */
 .hero .hd-block { transform-origin: 0 50%; animation: hs-grow 700ms cubic-bezier(.22, 1, .36, 1) both; animation-delay: calc(450ms + var(--i, 0) * 110ms); }
 .hero .hd-block:nth-of-type(2) { --i: 1; } .hero .hd-block:nth-of-type(3) { --i: 2; } .hero .hd-block:nth-of-type(4) { --i: 3; }
 .hero .hd-block:nth-of-type(5) { --i: 4; } .hero .hd-block:nth-of-type(6) { --i: 5; }
 .hero .hd-now::after { content: ""; position: absolute; top: -5px; left: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--hd-ink); animation: hs-ping 1600ms cubic-bezier(0, 0, .2, 1) 1300ms 3 both; }
 @keyframes hs-grow { from { scale: 0 1; opacity: 0; } to { scale: 1 1; opacity: 1; } }
+@keyframes hs-ping { 0% { transform: scale(1); opacity: .6; } 100% { transform: scale(3.2); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .hero .hd-block, .hero .hd-now::after { animation: none; } .hero .hd-now::after { opacity: 0; } }
 
-/* ======== the hero's art: the grain-gradient ground, the Today window, Byte's popup ======== */
-/* the same flat grey-blue as the other mockup frames */
-.hero__art { isolation: isolate; background: var(--ground-bg); }
-.hero__art > .loop-pause { position: absolute; right: 16px; bottom: 16px; z-index: 3; }
-
-/* ======== the dark hero (the footer's #111), one piece with the bar, a wave into the page ======== */
-:root main > .hero { position: relative; padding-bottom: 128px; overflow: clip; }
-@media (max-width: 1023px) { :root main > .hero { padding-bottom: 96px; } }
-@media (max-width: 639px) { :root main > .hero { padding-bottom: 72px; } }
-/* the download buttons stay the brand blue on the dark hero and the dark bar */
-.hero, .nav.nav--tone { --action: var(--p-action); --action-ink: var(--p-action-ink); }
-.hero .hero__lead { color: #b4b4b4; }
-.hero__wave { position: absolute; left: 0; bottom: -1px; z-index: 0; display: block; width: 100%; height: 72px; max-width: none; fill: var(--p-bg); pointer-events: none; }
+/* ======== the hero: one grey-blue panel, the words on the left, Byte on the right standing on today's
+   timeline and asking the questions the app really asks (page script below) ======== */
+:root main > .hero { height: auto; min-height: 0; padding: var(--nav) 0 128px; position: relative; overflow: clip; background: var(--ground-bg); }
+/* the bar wears the hero's grey-blue with no line under it while the hero is under it (page script) */
+.nav { transition: background-color 300ms ease, border-color 300ms ease; }
+.nav.nav--sky { background: var(--ground-bg); border-bottom-color: transparent; }
+.hero__wave { position: absolute; left: 0; bottom: -1px; display: block; width: 100%; height: 72px; max-width: none; fill: var(--bg); pointer-events: none; }
 @media (max-width: 639px) { .hero__wave { height: 40px; } }
-/* the bar wears the hero's dark with no line under it, until the page passes under it (page script) */
-.nav { transition: background-color 300ms ease, color 300ms ease, border-color 300ms ease; }
-.nav.nav--tone { border-bottom-color: transparent; }
-.hero__art > .ly-piece--main { --hd-side: 172px; }
-/* the mockups never reflow: one desktop size, cropped by their frame as the window narrows */
-.hero--collage .hero__art > .ly-piece--main { width: 600px; max-width: none; }
-.hero--collage .hero__art > .ly-piece--note { width: 400px; max-width: none; }
-.hero__art > .ly-piece--main .hd-side { padding: 20px 12px; }
-.hero__art > .ly-piece--main .hd-main { padding: 24px 24px 24px 24px; padding-right: var(--ly-cut-room, 48px); }
-.hero__art > .ly-piece--note { left: var(--s-6); bottom: var(--s-6); width: 400px; z-index: 2; }
-.hero__proof { font-size: var(--t-small); color: var(--ink); }
-@media (max-width: 1023px) { .hero__art > .ly-piece--note { left: var(--s-4); bottom: var(--s-4); } }
-@media (max-width: 639px) { .hero--collage .hero__art > .ly-piece--main { left: calc(var(--s-4) - 172px); } }
-
-/* ======== the hero as a poster: the headline big and centred, the app window across the wrap under it,
-   half on the dark and half on the page, the wave running behind it ======== */
-.hero { --lap: 300px; }
-:root main > .hero { padding: calc(var(--nav) + 72px) 0 0; }
-.hero > .wrap > .hero__stack { display: flex; flex-direction: column; align-items: center; height: auto; }
-.hero--collage .hero__text { align-self: center; display: flex; flex-direction: column; align-items: center; text-align: center; }
-.hero--collage h1 { font-size: clamp(48px, 7.8vw, 116px); line-height: .96; letter-spacing: -0.04em; max-width: 12ch; text-wrap: balance; }
-.hero--collage .hero__text > h1 + .hero__lead { margin-top: var(--s-6); }
-.hero .hero__lead { max-width: 50ch; font-size: 19px; }
-.hero--collage .hero__text > .btn-row { justify-content: center; margin-top: var(--s-6); }
-.hero--collage .hero__art { position: relative; z-index: 1; width: 100%; height: 620px; margin-top: 64px; flex: none; }
-.hero--collage .hero__art > .ly-piece--main { top: 56px; left: 50%; width: 900px; transform: translateX(-50%); }
-.hero--collage .hero__art > .ly-piece--note { left: 48px; bottom: 48px; width: 400px; }
-/* the page's own ground comes up behind the lower part of the window, its top edge the wave */
-.hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: var(--lap); background: var(--p-bg); z-index: 0; }
-.hero__wave { bottom: calc(var(--lap) - 1px); }
+:root main > .hero > .wrap { height: auto; display: block; }
+.hero__panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 48px;
+  min-height: min(720px, calc(100svh - var(--nav) - 128px)); padding: 32px 0 0; }
+.hero--byte .hero__text { display: flex; flex-direction: column; align-items: flex-start; }
+.hero--byte h1 { font-size: clamp(44px, 5.7vw, 84px); font-weight: 500; line-height: 1; letter-spacing: -0.05em; max-width: 11ch; }
+.hero--byte .hero__text > h1 + .hero__lead { margin-top: var(--s-5); }
+.hero--byte .hero__lead { max-width: 44ch; font-size: 19px; color: #36414c; }
+.hero--byte .hero__text > .btn-row { margin-top: var(--s-7); }
+.hero--byte .btn--secondary { background: #fff; }
+/* the scene: Byte's question at the top left, Byte standing on the card, the card along the bottom */
+.hero__scene { position: relative; height: 540px; }
+.hero__scene > .hd-scene { position: absolute; z-index: 2; inset: 0 0 196px 0; display: block; }
+.hero__scene > .hd-scene > img { position: absolute; right: 24px; bottom: -18px; width: 260px; height: auto; margin: 0; }
+.hero__scene .hd-bubble { position: absolute; left: 0; top: 16px; width: 310px; margin: 0; }
+.hero__scene .hd-bubble::after { left: auto; right: -7px; bottom: 28px; transform: rotate(-135deg); }
+.hero__day { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; padding: 20px 24px 24px; background: #fff; box-shadow: 0 0 0 1px rgb(17 17 17 / .06), 0 24px 48px -24px rgb(17 17 17 / .4); }
+.hero__scene > .loop-pause { position: absolute; top: 0; right: 0; z-index: 3; }
 @media (max-width: 1279px) {
-  .hero--collage .hero__art > .ly-piece--main { left: auto; right: -28px; transform: none; width: 820px; }
+  .hero__panel { gap: 32px; }
+  .hero__scene > .hd-scene > img { width: 220px; right: 8px; }
+  .hero__scene .hd-bubble { width: 280px; }
 }
 @media (max-width: 1023px) {
-  .hero { --lap: 220px; }
-  :root main > .hero { padding-top: calc(var(--nav) + 56px); }
-  .hero--collage .hero__art { height: 480px; margin-top: 48px; }
-  .hero--collage .hero__art > .ly-piece--main { top: 32px; right: auto; left: 32px; width: 820px; }
-  .hero--collage .hero__art > .ly-piece--note { left: 24px; bottom: 24px; }
+  :root main > .hero { padding-bottom: 104px; }
+  .hero__panel { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 56px 0 0; }
+  .hero--byte h1 { max-width: 12ch; }
+  .hero__scene { height: 500px; }
 }
 @media (max-width: 639px) {
-  .hero { --lap: 150px; }
-  :root main > .hero { padding-top: calc(var(--nav) + 40px); }
-  .hero .hero__lead { font-size: 17px; }
-  .hero--collage .hero__text > .btn-row { align-self: stretch; }
-  .hero--collage .hero__art { height: 340px; margin-top: 40px; }
-  .hero--collage .hero__art > .ly-piece--main { top: var(--s-4); left: calc(var(--s-4) - 172px); width: 600px; }
+  :root main > .hero { padding-bottom: 72px; }
+  .hero__panel { gap: 40px; padding: 32px 0 0; }
+  .hero--byte .hero__lead { font-size: 17px; }
+  .hero--byte .hero__text > .btn-row { align-self: stretch; }
+  .hero__scene { height: 530px; }
+  .hero__scene > .hd-scene { bottom: 232px; }
+  .hero__day { bottom: 56px; }
+  .hero__scene > .loop-pause { top: auto; bottom: 0; right: 0; }
+  .hero__scene > .hd-scene > img { width: 150px; right: 4px; }
+  .hero__scene .hd-bubble { width: 100%; top: 0; }
+  .hero__scene .hd-bubble::after { right: 56px; bottom: -7px; transform: rotate(-45deg); }
+  .hero__day { padding: 16px; }
 }
 
 /* ======== the dashboard section: the Home page in one window across the wrap ======== */
@@ -402,7 +349,7 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
 .orbit__tile img { width: calc(var(--tile) * .53); height: calc(var(--tile) * .53); }
 .orbit__name { font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ground-ink, #111); }
 @media (max-width: 1023px) { .tools-frame { margin-top: var(--s-7); } }
-@media (max-width: 639px) { .tools-frame { height: 420px; } .tools-frame > .orbit { --tile: 52px; } .orbit__name { font-size: 12px; } }
+@media (max-width: 639px) { .tools-frame { height: 320px; } .tools-frame > .orbit { --tile: 52px; } .orbit__name { font-size: 12px; } }
 
 /* ======== privacy: what never leaves, the event as uploaded beside it ======== */
 #privacy .priv-frame { background:
@@ -434,13 +381,7 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
 </style>
 </head>
 <body>
-<!-- type: software
-     deal: hero collage, nav nav-mega, close close-type, footer footer-dark, rhythm space, buttons solid, mark: the client's
-           own (Byte and the name, as the app's sidebar has them), ground sky; palette: the client's own colours through
-           start.mjs brand (the dashboard's white, #111 ink and #1a4be0 cobalt), pairing geist (the app's own face)
-     moments: letters-assemble in #only (the statement); pinned-chapters in #counting (Byte walks the timeline,
-              asked for by the client in place of the dealt iris-opens) -->
-<header class="nav nav--tone">
+<header class="nav nav--sky">
   <div class="wrap nav__bar">
     <a class="skip-link" href="#top">Skip to content</a>
     <a class="nav__logo" href="#top"><img src="img/byte-wave.png" alt="" width="34" height="32" style="width: 34px; height: auto">Hindsight</a>
@@ -458,59 +399,39 @@ main > section[id] { scroll-margin-top: calc(var(--nav) - var(--cp) + 32px); }
 </header>
 
 <main id="top">
-  <!-- HERO: collage. The app's Today page on the lit ground, Byte's popup over its lower-left corner. -->
-  <section class="hero hero--collage ground-inverse" data-enter aria-labelledby="hero-h">
-    <div class="wrap"><div class="hero-text hero__stack">
+  <!-- HERO: Byte front and centre, standing on today's timeline and asking what the agent is doing -->
+  <section class="hero hero--byte" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text hero__panel">
       <div class="hero__text">
         <h1 id="hero-h">Know where your hours go</h1>
         <p class="hero__lead">Hindsight counts the time you spend writing code and the time you spend keeping an eye on your agent. Go grab a snack while it builds, and the clock stops on its own.</p>
         <div class="btn-row"><a class="btn btn--primary" href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download the beta<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary" href="#counting">See how it counts</a></div>
       </div>
-      <div class="hero__art" role="img" aria-label="Hindsight's Today page: a timeline with 5 hours 25 minutes counted and two unattended runs hatched, and Byte the cat asking what the agent is running">
-        <div class="ly-piece ly-piece--main ui hd hd-win" aria-hidden="true">
-          <div class="hd-bar"><i></i><i></i><i></i><b>Hindsight</b></div>
-          <div class="hd-shell">
-            <div class="hd-side">
-              <div class="hd-brand"><img src="img/byte-wave.png" alt=""><span>Hindsight</span></div>
-              <div class="hd-nav"><span>Home</span><span class="is-on">Today</span><span>Projects</span><span>Recaps</span><span>Snapshots</span></div>
-            </div>
-            <div class="hd-main">
-              <div class="hd-head"><div><span class="hd-eyebrow">Friday, 21 November</span><p class="hd-title">Today</p></div></div>
-              <div class="hd-card">
-                <div class="hd-card__head"><p class="hd-card__title">Timeline</p><span class="mono hd-card__sub">5h 25m counted</span></div>
-                <div class="hd-legend"><span><i class="lk k-ai"></i>Effort</span><span><i class="lk hatched"></i>Unattended</span><span><i class="lc"></i>Check-in</span></div>
-                <div class="hd-plot">
-                  <div class="hd-axis mono"><span style="left: 0%">09</span><span style="left: 33.3%">12</span><span style="left: 66.7%">15</span><span style="left: 100%">18</span></div>
-                  <div class="hd-track"><div class="hd-lane">
-                    <span class="g" style="left: 33.3%"></span><span class="g" style="left: 66.7%"></span>
-                    <span class="hd-block is-c" style="left: 1.85%; width: calc(10.19% - 2px)">55m</span>
-                    <span class="hd-block hatched" style="left: 12.04%; width: calc(4.63% - 2px)"></span>
-                    <span class="hd-block is-c" style="left: 18.52%; width: calc(20.37% - 2px)">1h 50m</span>
-                    <span class="hd-block is-c" style="left: 55.56%; width: calc(14.81% - 2px)"></span>
-                    <span class="hd-block hatched" style="left: 70.37%; width: calc(7.41% - 2px)"></span>
-                    <span class="hd-block is-c" style="left: 79.63%; width: calc(14.81% - 2px)"></span>
-                    <span class="hd-now" style="left: 96.3%"></span>
-                  </div></div>
-                  <div class="hd-rail"><span class="c" style="left: 20.74%"></span><span class="m" style="left: 37.96%"></span><span class="c" style="left: 58.89%"></span><span class="c" style="left: 83.33%"></span><span class="m" style="left: 93.52%"></span></div>
-                </div>
-                <ol class="hd-sessions">
-                  <li><i class="chip"></i><span class="when mono">16:10–17:30</span><span class="what">Tray menu</span><span class="dur mono">1h 20m</span></li>
-                  <li class="away"><i class="chip hatched"></i><span class="when mono">15:20–16:00</span><span class="what">Unattended, you were away</span><span class="dur mono">40m</span></li>
-                  <li><i class="chip"></i><span class="when mono">14:00–15:20</span><span class="what">Move storage to sqlx</span><span class="dur mono">1h 20m</span></li>
-                  <li><i class="chip"></i><span class="when mono">10:40–12:30</span><span class="what">Sync loop refactor</span><span class="dur mono">1h 50m</span></li>
-                  <li class="away"><i class="chip hatched"></i><span class="when mono">10:05–10:30</span><span class="what">Unattended, you were away</span><span class="dur mono">25m</span></li>
-                  <li><i class="chip"></i><span class="when mono">09:10–10:05</span><span class="what">Daemon CLI</span><span class="dur mono">55m</span></li>
-                </ol>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="ly-piece ly-piece--note ui hd hd-scene" aria-hidden="true" data-byte-cycle>
+      <div class="hero__scene ui hd" role="img" aria-label="Byte the cat standing on Hindsight's Today timeline, 5 hours 25 minutes counted with two unattended runs hatched, asking what the agent is running">
+        <div class="hd-scene" aria-hidden="true" data-byte-cycle>
           <img src="img/byte-nerd.png" alt="" width="270" height="258">
           <div class="hd-bubble">
             <div class="hd-bubble__head"><span><b>Byte</b><span class="mono">hindsight</span></span><u>Skip</u></div>
             <p class="hd-bubble__text">What is the agent running, and what do you expect?</p>
             <div class="hd-entry"><span class="hd-input is-typed">Sync tests, all green</span><span class="hd-send">Send note</span></div>
+          </div>
+        </div>
+        <div class="hd-card hero__day" aria-hidden="true">
+          <div class="hd-card__head"><p class="hd-card__title">Timeline</p><span class="mono hd-card__sub">5h 25m counted</span></div>
+          <div class="hd-legend"><span><i class="lk k-ai"></i>Effort</span><span><i class="lk hatched"></i>Unattended</span><span><i class="lc"></i>Check-in</span></div>
+          <div class="hd-plot">
+            <div class="hd-axis mono"><span style="left: 0%">09</span><span style="left: 33.3%">12</span><span style="left: 66.7%">15</span><span style="left: 100%">18</span></div>
+            <div class="hd-track"><div class="hd-lane">
+              <span class="g" style="left: 33.3%"></span><span class="g" style="left: 66.7%"></span>
+              <span class="hd-block is-c" style="left: 1.85%; width: calc(10.19% - 2px)">55m</span>
+              <span class="hd-block hatched" style="left: 12.04%; width: calc(4.63% - 2px)"></span>
+              <span class="hd-block is-c" style="left: 18.52%; width: calc(20.37% - 2px)">1h 50m</span>
+              <span class="hd-block is-c" style="left: 55.56%; width: calc(14.81% - 2px)"></span>
+              <span class="hd-block hatched" style="left: 70.37%; width: calc(7.41% - 2px)"></span>
+              <span class="hd-block is-c" style="left: 79.63%; width: calc(14.81% - 2px)"></span>
+              <span class="hd-now" style="left: 96.3%"></span>
+            </div></div>
+            <div class="hd-rail"><span class="c" style="left: 20.74%"></span><span class="m" style="left: 37.96%"></span><span class="c" style="left: 58.89%"></span><span class="c" style="left: 83.33%"></span><span class="m" style="left: 93.52%"></span></div>
           </div>
         </div>
         <button class="loop-pause" type="button" aria-label="Pause animation" title="Pause animation" data-byte-pause><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="3.25" width="2.75" height="9.5" rx="0.9"/><rect x="9" y="3.25" width="2.75" height="9.5" rx="0.9"/></svg></button>
@@ -794,12 +715,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const PAUSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="3.25" width="2.75" height="9.5" rx="0.9"/><rect x="9" y="3.25" width="2.75" height="9.5" rx="0.9"/></svg>';
 const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.7v8.6c0 .62.68 1 1.2.66l6.5-4.3c.47-.31.47-1 0-1.32l-6.5-4.3c-.52-.34-1.2.04-1.2.66Z"/></svg>';
 
-/* The bar and the hero are one dark piece; once the hero has scrolled up past the bar, the bar turns light. */
+/* The bar and the hero are one grey-blue piece; once the hero has gone up past the bar, the bar turns white. */
 (() => {
   const nav = document.querySelector('.nav'), hero = document.querySelector('main > .hero');
   if (!nav || !hero) return;
   let raf = 0;
-  const sync = () => { raf = 0; nav.classList.toggle('nav--tone', hero.getBoundingClientRect().bottom > nav.offsetHeight); };
+  const sync = () => { raf = 0; nav.classList.toggle('nav--sky', hero.getBoundingClientRect().bottom - 72 > nav.offsetHeight); };
   addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(sync); }, { passive: true });
   addEventListener('resize', sync);
   sync();
@@ -813,7 +734,7 @@ const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.7v8.6
   if (!scene || reduced) return;
   const img = scene.querySelector(':scope > img'), q = scene.querySelector('.hd-bubble__text');
   const input = scene.querySelector('.hd-input'), send = scene.querySelector('.hd-send');
-  const art = scene.closest('.hero__art');
+  const art = scene.closest('.hero__scene');
   const pause = art?.querySelector('[data-byte-pause]');
   pause?.addEventListener('click', () => {
     const paused = !pause.classList.contains('is-paused');
