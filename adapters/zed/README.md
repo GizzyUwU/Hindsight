@@ -76,7 +76,8 @@ Zed looks for the daemon in this order:
 `HINDSIGHT_DATA_DIR` is respected, as it is everywhere else. To check that the extension is
 running, open **zed: open language server logs** (or `dev: open language server logs`,
 depending on your Zed version) and pick **Hindsight**. The first line says which database it
-records into.
+records into, and each time it records your edits it adds a line like
+`hindsight: recorded 1 edit: 42 typed, 0 other`.
 
 To turn it off for a language, or everywhere, leave it out of `language_servers`:
 

@@ -296,7 +296,10 @@ mod tests {
         // The same version: left alone.
         let before = std::fs::metadata(&path).unwrap().modified().unwrap();
         stable_copy(&bundled, &bin).unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
 
         std::fs::write(&bundled, b"v2").unwrap();
         stable_copy(&bundled, &bin).unwrap();
@@ -314,7 +317,10 @@ mod tests {
         std::fs::write(&bundled, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = stable_copy(&bundled, &dir.join("bin")).unwrap();
-        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o111, 0o111);
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o111,
+            0o111
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

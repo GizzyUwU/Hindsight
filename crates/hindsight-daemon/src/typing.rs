@@ -174,6 +174,7 @@ impl EditBatch {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
@@ -217,7 +218,13 @@ mod tests {
             }],
             0,
         );
-        assert_eq!(c, Counts { typed: 0, other: 11 });
+        assert_eq!(
+            c,
+            Counts {
+                typed: 0,
+                other: 11
+            }
+        );
     }
 
     #[test]
@@ -247,7 +254,10 @@ mod tests {
             "file:///a.rs",
             Some("/a.rs"),
             None,
-            Counts { typed: 0, other: 400 },
+            Counts {
+                typed: 0,
+                other: 400,
+            },
             1,
         );
         b.add(

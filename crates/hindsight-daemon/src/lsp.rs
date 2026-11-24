@@ -107,13 +107,18 @@ pub fn uri_path(uri: &str, windows: bool) -> Option<String> {
     // `file:///home/x`, or `file://host/share` (a UNC path, kept as `//host/share`).
     let path = match rest.find('/') {
         Some(0) => rest,
-        Some(_) if windows => return percent_decode(&format!("//{rest}")).map(|p| p.replace('/', "\\")),
+        Some(_) if windows => {
+            return percent_decode(&format!("//{rest}")).map(|p| p.replace('/', "\\"))
+        }
         _ => return None,
     };
     let path = percent_decode(path)?;
     if windows {
         // `/C:/Users/x` → `C:\Users\x`
-        let p = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
+        let p = path
+            .strip_prefix('/')
+            .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(&path);
         return Some(p.replace('/', "\\"));
     }
     Some(path)
@@ -139,7 +144,13 @@ fn percent_decode(s: &str) -> Option<String> {
 /// The workspace folder holding `file`: the deepest one that contains it.
 pub fn workspace_of<'a>(folders: &'a [String], file: &str, windows: bool) -> Option<&'a str> {
     let sep = if windows { '\\' } else { '/' };
-    let norm = |s: &str| if windows { s.to_lowercase() } else { s.to_string() };
+    let norm = |s: &str| {
+        if windows {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
     let file = norm(file);
     folders
         .iter()
@@ -172,12 +183,20 @@ fn read_message(r: &mut impl BufRead) -> Result<Option<Value>> {
         }
         if let Some((name, value)) = header.split_once(':') {
             if name.trim().eq_ignore_ascii_case("content-length") {
-                length = Some(value.trim().parse::<usize>().context("bad Content-Length")?);
+                length = Some(
+                    value
+                        .trim()
+                        .parse::<usize>()
+                        .context("bad Content-Length")?,
+                );
             }
         }
     }
     let length = length.unwrap_or(0);
-    anyhow::ensure!(length <= MAX_MESSAGE, "message of {length} bytes is too large");
+    anyhow::ensure!(
+        length <= MAX_MESSAGE,
+        "message of {length} bytes is too large"
+    );
     let mut body = vec![0; length];
     r.read_exact(&mut body)?;
     // A message we can't parse is skipped, not fatal.
@@ -218,7 +237,10 @@ impl Store {
             match Db::open(&self.cfg.db_path()) {
                 Ok(db) => self.db = Some(db),
                 Err(e) => {
-                    eprintln!("hindsight: can't open {}: {e:#}", self.cfg.db_path().display());
+                    eprintln!(
+                        "hindsight: can't open {}: {e:#}",
+                        self.cfg.db_path().display()
+                    );
                     self.retry = reports;
                     return;
                 }
@@ -227,13 +249,22 @@ impl Store {
         let Some(db) = &self.db else { return };
         for chunk in reports.chunks(editor::MAX_REPORTS) {
             match editor::record(db, chunk, Utc::now()) {
-                Ok(_) => {}
+                // So the language server log shows it working. Counts only, no paths.
+                Ok(n) => {
+                    let typed: u64 = chunk.iter().map(|r| u64::from(r.typed_chars)).sum();
+                    let other: u64 = chunk.iter().map(|r| u64::from(r.other_chars)).sum();
+                    let s = if n == 1 { "" } else { "s" };
+                    eprintln!("hindsight: recorded {n} edit{s}: {typed} typed, {other} other");
+                }
                 // Refused: retrying wouldn't help.
                 Err(e) if e.0.is_client_error() => {
                     eprintln!("hindsight: {} report(s) refused: {}", chunk.len(), e.1);
                 }
                 Err(_) => {
-                    eprintln!("hindsight: database busy; will retry {} report(s)", chunk.len());
+                    eprintln!(
+                        "hindsight: database busy; will retry {} report(s)",
+                        chunk.len()
+                    );
                     self.retry.extend(chunk.iter().map(clone_report));
                 }
             }
@@ -282,7 +313,11 @@ impl Server {
         let utf8 = offered
             .as_array()
             .is_some_and(|a| a.iter().any(|e| e == "utf-8"));
-        self.encoding = if utf8 { Encoding::Utf8 } else { Encoding::Utf16 };
+        self.encoding = if utf8 {
+            Encoding::Utf8
+        } else {
+            Encoding::Utf16
+        };
         let windows = cfg!(windows);
         let mut folders: Vec<String> = params["workspaceFolders"]
             .as_array()
@@ -321,7 +356,10 @@ impl Server {
         let Some(doc) = self.docs.get_mut(uri) else {
             return;
         };
-        let changes = params["contentChanges"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let changes = params["contentChanges"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let replaced: Vec<usize> = changes
             .iter()
             .map(|c| apply(&mut doc.text, c, self.encoding))
@@ -569,8 +607,11 @@ mod tests {
 
     fn notify(s: &mut Server, method: &str, params: Value) {
         let mut out = Vec::new();
-        s.handle(&json!({"jsonrpc": "2.0", "method": method, "params": params}), &mut out)
-            .unwrap();
+        s.handle(
+            &json!({"jsonrpc": "2.0", "method": method, "params": params}),
+            &mut out,
+        )
+        .unwrap();
         assert!(out.is_empty(), "a notification got a reply");
     }
 
@@ -592,20 +633,32 @@ mod tests {
         assert_eq!(s.folders, vec!["/home/me/notes".to_string()]);
 
         let uri = "file:///home/me/notes/todo.md";
-        notify(&mut s, "textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "markdown", "version": 0, "text": "# Todo\n"}}));
+        notify(
+            &mut s,
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "markdown", "version": 0, "text": "# Todo\n"}}),
+        );
         for (i, ch) in "- milk".chars().enumerate() {
             let pos = json!({"line": 1, "character": i});
-            notify(&mut s, "textDocument/didChange", json!({
-                "textDocument": {"uri": uri, "version": i + 1},
-                "contentChanges": [{"range": {"start": pos, "end": pos}, "text": ch.to_string()}],
-            }));
+            notify(
+                &mut s,
+                "textDocument/didChange",
+                json!({
+                    "textDocument": {"uri": uri, "version": i + 1},
+                    "contentChanges": [{"range": {"start": pos, "end": pos}, "text": ch.to_string()}],
+                }),
+            );
         }
         // A paste: not typing.
         let pos = json!({"line": 1, "character": 6});
-        notify(&mut s, "textDocument/didChange", json!({
-            "textDocument": {"uri": uri, "version": 9},
-            "contentChanges": [{"range": {"start": pos, "end": pos}, "text": " and eggs"}],
-        }));
+        notify(
+            &mut s,
+            "textDocument/didChange",
+            json!({
+                "textDocument": {"uri": uri, "version": 9},
+                "contentChanges": [{"range": {"start": pos, "end": pos}, "text": " and eggs"}],
+            }),
+        );
         assert_eq!(s.docs[uri].text, "# Todo\n- milk and eggs");
 
         let reports = s.batch.drain();
@@ -616,7 +669,12 @@ mod tests {
         s.store.save(reports);
         assert!(s.store.retry.is_empty());
         let db = s.store.db.as_ref().unwrap();
-        assert_eq!(db.recent_project(Utc::now() - chrono::Duration::minutes(5)).unwrap().as_deref(), Some("notes"));
+        assert_eq!(
+            db.recent_project(Utc::now() - chrono::Duration::minutes(5))
+                .unwrap()
+                .as_deref(),
+            Some("notes")
+        );
         let _ = std::fs::remove_dir_all(&s.store.cfg.data_dir);
     }
 
@@ -624,12 +682,16 @@ mod tests {
     fn unknown_requests_get_an_error_and_exit_ends_the_loop() {
         let mut s = server();
         let mut out = Vec::new();
-        s.handle(&json!({"jsonrpc": "2.0", "id": 7, "method": "textDocument/hover", "params": {}}), &mut out)
-            .unwrap();
+        s.handle(
+            &json!({"jsonrpc": "2.0", "id": 7, "method": "textDocument/hover", "params": {}}),
+            &mut out,
+        )
+        .unwrap();
         assert!(String::from_utf8(out).unwrap().contains("-32601"));
         let mut out = Vec::new();
         assert!(matches!(
-            s.handle(&json!({"jsonrpc": "2.0", "method": "exit"}), &mut out).unwrap(),
+            s.handle(&json!({"jsonrpc": "2.0", "method": "exit"}), &mut out)
+                .unwrap(),
             Next::Exit
         ));
     }

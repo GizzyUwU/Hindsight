@@ -619,10 +619,7 @@ fn zed_data_dirs(home: &Path) -> Vec<PathBuf> {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local").join("share"));
-        vec![
-            data.join("zed"),
-            home.join(".var/app/dev.zed.Zed/data/zed"),
-        ]
+        vec![data.join("zed"), home.join(".var/app/dev.zed.Zed/data/zed")]
     }
 }
 
@@ -662,7 +659,10 @@ fn connect_zed(data_dirs: &[PathBuf], exe: &Path) -> Result<Outcome> {
     Ok(match (written.is_empty(), missing_extension) {
         (true, false) => Outcome::AlreadyConnected,
         (true, true) => Outcome::Skipped(format!("daemon path already written{hint}")),
-        (false, _) => Outcome::Connected(format!("daemon path written to {}{hint}", written.join(", "))),
+        (false, _) => Outcome::Connected(format!(
+            "daemon path written to {}{hint}",
+            written.join(", ")
+        )),
     })
 }
 
@@ -931,13 +931,26 @@ mod tests {
         let dirs = vec![zed.clone(), home.join("flatpak-zed")];
         assert_eq!(connect_zed(&dirs, &exe()).unwrap(), Outcome::NotInstalled);
 
-        std::fs::create_dir_all(zed.join("extensions").join("installed").join("hindsight")).unwrap();
-        assert!(matches!(connect_zed(&dirs, &exe()).unwrap(), Outcome::Connected(_)));
+        std::fs::create_dir_all(zed.join("extensions").join("installed").join("hindsight"))
+            .unwrap();
+        assert!(matches!(
+            connect_zed(&dirs, &exe()).unwrap(),
+            Outcome::Connected(_)
+        ));
         let path = zed.join("extensions/work/hindsight/daemon-path");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), exe().to_string_lossy());
-        assert_eq!(connect_zed(&dirs, &exe()).unwrap(), Outcome::AlreadyConnected);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            exe().to_string_lossy()
+        );
+        assert_eq!(
+            connect_zed(&dirs, &exe()).unwrap(),
+            Outcome::AlreadyConnected
+        );
 
-        assert!(matches!(disconnect_zed(&dirs).unwrap(), Outcome::Disconnected(_)));
+        assert!(matches!(
+            disconnect_zed(&dirs).unwrap(),
+            Outcome::Disconnected(_)
+        ));
         assert!(!path.exists());
         assert_eq!(disconnect_zed(&dirs).unwrap(), Outcome::NotConnected);
         let _ = std::fs::remove_dir_all(&home);
