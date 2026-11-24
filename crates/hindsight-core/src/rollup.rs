@@ -17,7 +17,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
-pub const VERSION: i64 = 5;
+pub const VERSION: i64 = 6;
 /// Events from this long before a day go into [`compute`] too, so runs that started before
 /// midnight are complete.
 pub const LOOKBEHIND: Duration = Duration::hours(6);
@@ -923,6 +923,7 @@ mod tests {
         let events = [
             ev(EventKind::PromptSubmitted, 1000, "a", "s1"),
             ev(EventKind::AgentRunStarted, 1000, "a", "s1"),
+            ev(EventKind::ToolUsed, 1500, "a", "s1"),
             ev(EventKind::AgentRunFinished, 2000, "a", "s1"),
         ];
         let d = day(&events);

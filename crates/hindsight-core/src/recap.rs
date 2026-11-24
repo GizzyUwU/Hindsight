@@ -179,6 +179,7 @@ mod tests {
         let events = [
             ev(EventKind::PromptSubmitted, 1000, "a"),
             ev(EventKind::AgentRunStarted, 1000, "a"),
+            ev(EventKind::ToolUsed, 1500, "a"),
             ev(EventKind::AgentRunFinished, 2000, "a"),
         ];
         let r = run(&events, &cfg(), 0);
@@ -194,6 +195,7 @@ mod tests {
         let mut events = vec![
             ev(EventKind::PromptSubmitted, 1000, "a"),
             ev(EventKind::AgentRunStarted, 1000, "a"),
+            ev(EventKind::ToolUsed, 1500, "a"),
             ev(EventKind::AgentRunFinished, 2000, "a"),
         ];
         events.extend(
@@ -213,6 +215,7 @@ mod tests {
         let mut events = vec![
             ev(EventKind::PromptSubmitted, 1000, "a"),
             ev(EventKind::AgentRunStarted, 1000, "a"),
+            ev(EventKind::ToolUsed, 1500, "a"),
             ev(EventKind::AgentRunFinished, 2000, "a"),
         ];
         events.extend(
@@ -282,6 +285,7 @@ mod tests {
         let events = [
             ev(EventKind::PromptSubmitted, 1000, "a"),
             ev(EventKind::AgentRunStarted, 1000, "a"),
+            ev(EventKind::ToolUsed, 1500, "a"),
             ev(EventKind::AgentRunFinished, 2000, "a"),
         ];
         let strict = AttentionConfig::with_seconds(300);

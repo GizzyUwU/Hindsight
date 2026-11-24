@@ -15,7 +15,10 @@
 //! * `A` – **agent runs**: from `AgentRunStarted` to `AgentRunFinished`, extended by
 //!   `ToolUsed`. A run that never finishes (Claude Code does not fire `Stop` on interrupt)
 //!   is closed at the earliest of: the next prompt in the same session, last agent
-//!   activity + [`RUN_IDLE_TIMEOUT_SECS`], or `now`.
+//!   activity + [`RUN_IDLE_TIMEOUT_SECS`], or `now`. A run that goes silent for longer
+//!   than [`RUN_PAUSE_SECS`] (the computer slept, or the agent sat waiting on a question)
+//!   pauses the same way: it ends at its last activity + [`RUN_IDLE_TIMEOUT_SECS`] and picks
+//!   up again at its next activity.
 //! * **One agent at a time**: nobody reviews two agents at once. Where runs overlap, the
 //!   time belongs to the run whose session was prompted most recently (ties go to the run
 //!   that started first). The other runs' overlapping time is never credited.
@@ -65,6 +68,12 @@ pub const DEFAULT_WINDOW_SECS: i64 = 35;
 /// Independent of the attention window: it describes the agent, not the human.
 pub const RUN_IDLE_TIMEOUT_SECS: i64 = 5 * 60;
 
+/// A run with no agent activity for longer than this, even one that later finishes, wasn't
+/// working through the silence: the computer was asleep (the agent's `Stop` only arrives
+/// once it wakes), or the agent was waiting on a question nobody answered. Long enough for
+/// a slow build or a long answer with no tool call in between.
+pub const RUN_PAUSE_SECS: i64 = 15 * 60;
+
 /// How long after a stretch of Watching you have to do something for it to count.
 pub const CONFIRM_SECS: i64 = 20;
 
@@ -92,7 +101,7 @@ pub const MIN_READ_SECS: i64 = 30;
 /// credit the same events differently.** The server stores the version (with its configured
 /// windows) and recomputes everyone's stored time when it changes, so no minute stays
 /// credited under rules that no longer apply.
-pub const RULES_VERSION: u32 = 4;
+pub const RULES_VERSION: u32 = 5;
 
 /// How far either side of `e` credit may count, if `e` is a contribution: `full` (the
 /// configured contribution window), or at most [`QUICK_REPLY_SECS`] for a quick reply.
@@ -720,6 +729,7 @@ fn to_unattended(segs: Segs) -> Vec<UnattendedRun> {
 /// Build agent runs from time-sorted events, sorted by start.
 fn collect_runs(sorted: &[&Event], now_ms: i64) -> Vec<RunSeg> {
     let n = RUN_IDLE_TIMEOUT_SECS * 1000;
+    let pause = RUN_PAUSE_SECS * 1000;
     let mut open: HashMap<Option<String>, Run> = HashMap::new();
     let mut runs: Vec<RunSeg> = Vec::new();
 
@@ -742,6 +752,19 @@ fn collect_runs(sorted: &[&Event], now_ms: i64) -> Vec<RunSeg> {
                 );
             }
             EventKind::ToolUsed => {
+                // Silent too long: the run paused, and resumes now.
+                if open.get(&key).is_some_and(|run| t - run.last > pause) {
+                    if let Some(paused) = open.remove(&key) {
+                        let end = paused.last + n;
+                        let resumed = Run {
+                            start: t,
+                            last: t,
+                            project: paused.project.clone(),
+                        };
+                        open.insert(key.clone(), resumed);
+                        close_run(paused, end, key.clone(), &mut runs);
+                    }
+                }
                 let run = open.entry(key).or_insert_with(|| Run {
                     start: t,
                     last: t,
@@ -754,7 +777,14 @@ fn collect_runs(sorted: &[&Event], now_ms: i64) -> Vec<RunSeg> {
             }
             EventKind::AgentRunFinished => {
                 if let Some(run) = open.remove(&key) {
-                    close_run(run, t, key, &mut runs);
+                    // A `Stop` long after the last activity (the computer slept through it)
+                    // doesn't stretch the run over the silence.
+                    let end = if t - run.last > pause {
+                        run.last + n
+                    } else {
+                        t
+                    };
+                    close_run(run, end, key, &mut runs);
                 }
             }
             EventKind::PromptSubmitted => {
@@ -895,6 +925,7 @@ mod tests {
         let events = [
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
+            ev(ToolUsed, 500),
             ev(AgentRunFinished, 1000),
         ];
         assert_eq!(unattended(&events), [(300, 1000)]);
@@ -919,6 +950,7 @@ mod tests {
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
             ev(EditorActivity, 120),
+            ev(ToolUsed, 600),
             ev(AgentRunFinished, 1000),
         ];
         let cfg = cfg();
@@ -1040,6 +1072,7 @@ mod tests {
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
             ev(EditorActivity, 100),
+            ev(ToolUsed, 600),
             ev(AgentRunFinished, 1_000),
         ];
         let out = run(&events);
@@ -1063,6 +1096,7 @@ mod tests {
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
             ev(CheckinAnswered, 250),
+            ev(ToolUsed, 600),
             ev(AgentRunFinished, 1_200),
         ];
         // H = [0,250], W = [0,550] -> AI = [250,550]
@@ -1075,6 +1109,7 @@ mod tests {
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
             ev(CheckinAnswered, 250),
+            ev(ToolUsed, 600),
             ev(CheckinAnswered, 800),
             ev(AgentRunFinished, 1_200),
         ];
@@ -1119,6 +1154,52 @@ mod tests {
         ];
         let out = run_with(&events, &cfg(), 150);
         assert_eq!(out, vec![(Ai, 0, 150)]);
+    }
+
+    #[test]
+    fn a_stop_after_the_computer_slept_does_not_count_the_night() {
+        // Started at 0, last tool at 100, then the computer slept; Claude Code's `Stop`
+        // arrives 15 hours later when it wakes up.
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(ToolUsed, 100),
+            ev(AgentRunFinished, 100 + 15 * 3600),
+        ];
+        // The run ends at its last activity + the idle timeout, like an unfinished one.
+        assert_eq!(unattended(&events), [(300, 400)]);
+    }
+
+    #[test]
+    fn a_run_that_wakes_up_mid_task_resumes_after_the_pause() {
+        let wake = 4 * 3600;
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(ToolUsed, 100),
+            // Asleep. On waking the agent carries on with its task, then sleeps again.
+            ev(ToolUsed, wake),
+            ev(ToolUsed, wake + 10),
+            ev(AgentRunFinished, wake + 11 * 3600),
+        ];
+        assert_eq!(
+            unattended(&events),
+            [(300, 400), (wake, wake + 10 + RUN_IDLE_TIMEOUT_SECS)]
+        );
+    }
+
+    #[test]
+    fn a_short_silence_inside_a_run_still_counts() {
+        // A slow build or a long answer: no tool call for a while, but under the pause.
+        let quiet = RUN_PAUSE_SECS;
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(ToolUsed, 100),
+            ev(ToolUsed, 100 + quiet),
+            ev(AgentRunFinished, 100 + 2 * quiet),
+        ];
+        assert_eq!(unattended(&events), [(300, 100 + 2 * quiet)]);
     }
 
     #[test]
@@ -1232,6 +1313,8 @@ mod tests {
         let events = [
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
+            ev(ToolUsed, 700),
+            ev(ToolUsed, 1_400),
             ev(AgentRunFinished, 2_000),
         ];
         let out = run_with(
@@ -1429,6 +1512,7 @@ mod tests {
             ev(AgentRunStarted, 0),
             ev(UserActive, 100),
             ev(UserActive, 400),
+            ev(ToolUsed, 600),
             ev(AgentRunFinished, 1_000),
         ];
         let out = run_confirmed(&events);
@@ -1462,6 +1546,7 @@ mod tests {
             ev(AgentRunStarted, 0),
             ev(UserActive, 30),
             ev(FocusLost, 40),
+            ev(ToolUsed, 600),
             ev(AgentRunFinished, 1_000),
         ];
         // W = [0,40] instead of [0,330].
@@ -1562,6 +1647,7 @@ mod tests {
             (LAPTOP, ev(AgentRunStarted, 0)),
             (PC, ev(UserActive, 20)),
             (LAPTOP, ev(FocusLost, 40)),
+            (LAPTOP, ev(ToolUsed, 600)),
             (LAPTOP, ev(AgentRunFinished, 1_000)),
         ];
         // Hands-on 0..20; the PC input at 20 keeps its own window open to 320.
@@ -1610,6 +1696,7 @@ mod tests {
             ev(AgentRunStarted, 0),
             ev(AgentRunFinished, 3_000),
         ];
+        events.extend((600..3_000).step_by(600).map(|t| ev(ToolUsed, t)));
         events.extend(presence(30, 3_000));
         let out = run_with(&events, &contrib(), FAR);
         assert_eq!(out, vec![(H, 0, 600)]);
