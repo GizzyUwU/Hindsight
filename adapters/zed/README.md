@@ -64,10 +64,17 @@ The extension isn't in Zed's extension store yet. To add it by hand:
 
 Zed looks for the daemon in this order:
 
-1. The path in Zed's settings, if you set one:
+1. The path in Zed's settings, if you set one. Zed then runs it without asking the
+   extension, so give it the `lsp` argument too:
 
    ```json
-   { "lsp": { "hindsight": { "binary": { "path": "/path/to/hindsight-daemon" } } } }
+   {
+     "lsp": {
+       "hindsight": {
+         "binary": { "path": "/path/to/hindsight-daemon", "arguments": ["lsp"] }
+       }
+     }
+   }
    ```
 
 2. The `daemon-path` file that `connect` wrote.

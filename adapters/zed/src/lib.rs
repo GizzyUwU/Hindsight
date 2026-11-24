@@ -17,7 +17,8 @@ const DAEMON: &str = "hindsight-daemon";
 struct Hindsight;
 
 /// The daemon to run: the `lsp.hindsight.binary.path` setting, else where `connect` said it
-/// is, else whatever is on `PATH`.
+/// is, else whatever is on `PATH`. (Zed itself handles a `binary.path` setting before asking
+/// the extension, so the first case rarely gets here.)
 fn daemon_path(setting: Option<String>, worktree: &zed::Worktree) -> Option<String> {
     let nonempty = |s: String| {
         let s = s.trim().to_string();
@@ -49,7 +50,8 @@ impl zed::Extension for Hindsight {
         let command = daemon_path(path, worktree).ok_or_else(|| {
             format!(
                 "Hindsight: can't find {DAEMON}. Install Hindsight (it connects Zed for you), \
-                 put {DAEMON} on your PATH, or set lsp.hindsight.binary.path in Zed's settings."
+                 put {DAEMON} on your PATH, or set lsp.hindsight.binary.path in Zed's settings \
+                 (with \"arguments\": [\"lsp\"])."
             )
         })?;
         let mut env = worktree.shell_env();
