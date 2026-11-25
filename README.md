@@ -52,11 +52,20 @@ computers can't count the same minutes twice, and switching apps on one doesn't 
 clock on the other). A modified client can't report hours it didn't
 earn. When the server can't be reached, the app shows a local estimate and says so.
 
+The server also checks the events themselves. It refuses events no real client sends (dated
+before Hindsight existed, or with impossible counts). An event that reached the server before
+it happened is stored but earns nothing. Activity that looks forged is flagged for a person to
+review. A flag never changes your time by itself.
+
 Next to the time, the dashboard shows how the work went, so a project you fought through looks
 different from one the agent wrote in one go:
 
-- **Code by you**: of the lines your commits add to code files, the share the agent didn't
-  write with its editing tools (you wrote them, or reworked what it wrote).
+- **Code by you**: of the lines your commits add to code files, the share you typed yourself
+  in VS Code (or Cursor, Windsurf...) or Zed with the Hindsight extension. A line counts as
+  yours when at least half of it was keystrokes; anything else (the agent's edits and shell
+  commands, pastes, inline suggestions, generated files) isn't. Code typed in an editor
+  without the extension doesn't count as yours, and neither do commits from before typed
+  lines were tracked.
 - **Rework rounds**: prompts that sent the agent back to change a file it had already changed
   that day. The agent revising its own work in one go doesn't count; you looking at the result
   and asking for another pass does.
@@ -80,17 +89,21 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   notes you write are the one thing sent word for word, so they're part of your history.
   Only you (your own signed-in devices) can read them back; they never appear in public
   stats or your public profile. Text is refused on any other kind of event.
-- **No screen capture.** "Add snapshot" is a manual marker. When the project's repo is
-  known it also records the branch name, the abbreviated commit hash and how many files have
-  uncommitted changes, so you can find your way back. Branch names are the only other text
-  that travels, and only on snapshots and commits.
+- **Snapshot pictures stay on your computer.** "Take snapshot" (in the app or the tray)
+  captures the screen the pointer is on, with Hindsight's own windows out of the way, and
+  keeps the picture in the `snapshots` folder of the app's data directory. It is never
+  uploaded: the snapshot event that syncs carries no picture, only the branch name, the
+  abbreviated commit hash and how many files have uncommitted changes when the project's repo
+  is known, so you can find your way back. Deleting a picture leaves the snapshot in your
+  history. Branch names are the only other text that travels, and only on snapshots and commits.
 - **Commits.** The daemon adds a `post-commit` hook to each repo the agent works in (never
   over a hook the repo already has; set `HINDSIGHT_GIT_HOOK=off` to stop it, or run
   `hindsight-daemon install-git-hook` yourself). It records the time, project, branch,
-  abbreviated hash and line counts, including how many of the added lines the agent wrote.
-  To tell, the hook reads the commit's added lines on your computer and compares their keyed
-  hashes with the agent's (file names only to skip lockfiles); the lines, hashes and names are
-  never stored or uploaded, only the two counts. Commit messages are never read.
+  abbreviated hash and line counts, including how many of the added lines you typed. To
+  tell, the hook reads the commit's added lines on your computer and compares their keyed
+  hashes with those of the lines you typed (file names only to skip lockfiles); the lines,
+  hashes and names are never stored or uploaded, only the two counts. Commit messages are
+  never read.
   Commits made from inside Claude Code or OpenCode are marked as the agent's and don't count as
   you being there.
 - **Tokens.** When a Claude Code run finishes, the daemon reads the session transcript for
@@ -102,6 +115,10 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   the file changes) and records the same things as the hooks: each prompt's length and keyed
   hash, each tool call's name and line counts, and each run's tokens and model id. Nothing
   from a thread is stored. See [`adapters/zed`](adapters/zed/README.md#zeds-agent).
+- **Lines you typed stay on your computer.** The editor extensions send the text of lines you
+  typed to the daemon on your computer, which keeps only their keyed hashes, in a local-only
+  table, until a commit claims them (60 days at most). The text is never stored, and nothing
+  about these lines is uploaded except the count on each commit.
 - **Kept AI code: only the counts travel.** Keyed hashes of the lines the agent adds are kept
   in a local-only table, with each project's repo location. A week later the daemon checks
   whether those lines are still in the repo. The hashes and repo locations never leave your
