@@ -5,6 +5,10 @@
 //! matches its events, so history can't be rewritten once uploaded. Every batch is stamped
 //! with the server clock on receipt. After storing, the affected time is recomputed from
 //! the events (see [`crate::credit`]); clients never report totals.
+//!
+//! An event no genuine client produces (see [`set_aside_reason`]) is part of the chain all
+//! the same, so the upload is accepted as usual, but the event is kept in
+//! `set_aside_events` instead of `events` and nothing counts it.
 
 use std::collections::HashSet;
 
@@ -27,16 +31,18 @@ use crate::error::{AppError, AppResult};
 use crate::rollups;
 use crate::state::{AppState, SyncNotice};
 
-/// Events stamped further in the future than this are rejected (a clock that far off, or a
-/// forged timestamp). Rejecting stops the chain, so the margin is generous.
+/// Events stamped further in the future than this are set aside (a clock that far off, or a
+/// forged timestamp). Closer ones are stored but never credited (see
+/// [`credit::CLOCK_TOLERANCE`]).
 const MAX_CLOCK_AHEAD: Duration = Duration::days(1);
 
 /// Upper bounds for the free-form strings an event may carry. Real events are far below.
 const MAX_PROJECT_LEN: usize = 512;
 const MAX_SHORT_LEN: usize = 128;
 
-/// No Hindsight client existed before 2026-01-01 UTC, so an older event is forged. Without
-/// this floor, one event dated 1970 would make the server recompute 56 years of days.
+/// No Hindsight client existed before 2026-01-01 UTC, so an older event is forged (or its
+/// computer's clock is broken). Without this floor, one event dated 1970 would make the
+/// server recompute 56 years of days.
 pub const EARLIEST_EVENT_MS: i64 = 1_767_225_600_000;
 
 /// Ceilings for the numbers an event carries. Real values are orders of magnitude below:
@@ -85,26 +91,34 @@ fn check_numbers(e: &Event) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Check one event's shape. Unknown fields were already rejected while parsing.
+/// Check what an event may carry. Unknown fields were already rejected while parsing.
 ///
-/// Everything here is something no genuine client produces, so the whole upload is refused
-/// (and the device's chain stops until it is fixed).
-pub fn validate_event(e: &Event, now: DateTime<Utc>) -> Result<(), String> {
+/// A failure refuses the whole upload: these rules keep text out of places it mustn't be,
+/// and every genuine client checks them itself before storing an event.
+pub fn validate_event(e: &Event) -> Result<(), String> {
     if e.schema_version != SCHEMA_VERSION {
         return Err(format!(
             "event {} has schema_version {} (server speaks {SCHEMA_VERSION})",
             e.id, e.schema_version
         ));
     }
+    e.check_text()
+        .map_err(|why| format!("event {}: {why}", e.id))
+}
+
+/// Why `e` is set aside rather than counted, if it is: something no genuine client
+/// produces. A device's chain can't skip an event, so refusing it would stop the device's
+/// uploads for good; instead the upload is accepted and the event earns nothing.
+pub fn set_aside_reason(e: &Event, now: DateTime<Utc>) -> Option<&'static str> {
     if e.ts > now + MAX_CLOCK_AHEAD {
-        return Err(format!("event {} is dated in the future", e.id));
+        return Some("future");
     }
     if e.ts.timestamp_millis() < EARLIEST_EVENT_MS {
-        return Err(format!("event {} is dated before Hindsight existed", e.id));
+        return Some("before_hindsight");
     }
-    e.check_text()
-        .map_err(|why| format!("event {}: {why}", e.id))?;
-    check_numbers(e).map_err(|why| format!("event {}: {why}", e.id))?;
+    if check_numbers(e).is_err() {
+        return Some("numbers");
+    }
     let too_long = |v: &Option<String>, max: usize| v.as_ref().is_some_and(|s| s.len() > max);
     let m = &e.meta;
     if too_long(&e.project, MAX_PROJECT_LEN)
@@ -115,13 +129,13 @@ pub fn validate_event(e: &Event, now: DateTime<Utc>) -> Result<(), String> {
         || too_long(&m.entity_hash, MAX_SHORT_LEN)
         || matches!(&e.source, Source::Other(s) if s.len() > MAX_SHORT_LEN)
     {
-        return Err(format!("event {} has an oversized field", e.id));
+        return Some("oversized");
     }
-    Ok(())
+    None
 }
 
 /// Check the request as a whole and decode the batches. No database access.
-pub fn validate(req: UploadRequest, now: DateTime<Utc>) -> Result<Vec<Batch>, String> {
+pub fn validate(req: UploadRequest) -> Result<Vec<Batch>, String> {
     if req.schema_version != SCHEMA_VERSION {
         return Err(format!(
             "unsupported schema_version {} (server speaks {SCHEMA_VERSION})",
@@ -138,17 +152,13 @@ pub fn validate(req: UploadRequest, now: DateTime<Utc>) -> Result<Vec<Batch>, St
     if req.batches.windows(2).any(|w| w[1].seq != w[0].seq + 1) {
         return Err("batches must be consecutive and in order".into());
     }
-    let mut ids = HashSet::with_capacity(total);
     let mut out = Vec::with_capacity(req.batches.len());
     for wire in req.batches {
         if wire.seq == 0 || i64::try_from(wire.seq).is_err() {
             return Err("batch seq out of range".into());
         }
         for e in &wire.events {
-            validate_event(e, now)?;
-            if !ids.insert(e.id) {
-                return Err(format!("event {} appears twice", e.id));
-            }
+            validate_event(e)?;
         }
         out.push(
             wire.decode()
@@ -204,12 +214,22 @@ fn chain_error(e: ChainError, expected: u64) -> AppError {
     }
 }
 
-/// Store the batches that extend the chain. Returns the new ones.
+/// What an upload stored.
+struct Appended {
+    /// The batches that were new.
+    fresh: Vec<Batch>,
+    /// Their events that count: everything not set aside.
+    counted: Vec<Event>,
+    head: (u64, Hash),
+}
+
+/// Store the batches that extend the chain.
 async fn append(
     tx: &mut Transaction<'_, Postgres>,
     auth: &DeviceAuth,
     batches: Vec<Batch>,
-) -> AppResult<(Vec<Batch>, (u64, Hash))> {
+    now: DateTime<Utc>,
+) -> AppResult<Appended> {
     // One upload per device at a time, so two retries can't both append batch N.
     sqlx::query("SELECT 1 FROM devices WHERE id = $1 FOR UPDATE")
         .bind(auth.device_id)
@@ -254,42 +274,106 @@ async fn append(
         .await?;
     }
 
-    let (mut ids, mut seqs, mut idxs, mut tss, mut bodies) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // An id this device already sent can't count again: the earlier copy stands.
+    let sent: Vec<Uuid> = fresh.iter().flat_map(|b| &b.events).map(|e| e.id).collect();
+    let mut seen: HashSet<Uuid> = if sent.is_empty() {
+        HashSet::new()
+    } else {
+        sqlx::query_as::<_, (Uuid,)>(
+            "SELECT id FROM events WHERE device_id = $1 AND id = ANY($2)
+             UNION SELECT id FROM set_aside_events WHERE device_id = $1 AND id = ANY($2)",
+        )
+        .bind(auth.device_id)
+        .bind(&sent)
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .map(|(id,)| id)
+        .collect()
+    };
+
+    let mut kept = Rows::default();
+    let mut aside = Rows::default();
+    let mut counted = Vec::new();
     for b in &fresh {
         for (i, e) in b.events.iter().enumerate() {
-            ids.push(e.id);
-            seqs.push(b.seq as i64);
-            idxs.push(i as i32);
-            tss.push(e.ts);
-            bodies.push(serde_json::to_string(e).map_err(AppError::internal)?);
+            let reason = if seen.insert(e.id) {
+                set_aside_reason(e, now)
+            } else {
+                Some("repeated_id")
+            };
+            let rows = if reason.is_some() {
+                &mut aside
+            } else {
+                counted.push(e.clone());
+                &mut kept
+            };
+            rows.push(b.seq, i, e, reason.unwrap_or_default())?;
         }
     }
-    if !ids.is_empty() {
-        let inserted = sqlx::query(
+    if !kept.ids.is_empty() {
+        sqlx::query(
             "INSERT INTO events (device_id, id, user_id, batch_seq, idx, ts, body)
              SELECT $1, t.id, $2, t.seq, t.idx, t.ts, t.body::jsonb
              FROM UNNEST($3::uuid[], $4::bigint[], $5::int[], $6::timestamptz[], $7::text[])
-                  AS t(id, seq, idx, ts, body)
-             ON CONFLICT (device_id, id) DO NOTHING",
+                  AS t(id, seq, idx, ts, body)",
         )
         .bind(auth.device_id)
         .bind(auth.user_id)
-        .bind(&ids)
-        .bind(&seqs)
-        .bind(&idxs)
-        .bind(&tss)
-        .bind(&bodies)
+        .bind(&kept.ids)
+        .bind(&kept.seqs)
+        .bind(&kept.idxs)
+        .bind(&kept.tss)
+        .bind(&kept.bodies)
         .execute(&mut **tx)
-        .await?
-        .rows_affected();
-        if inserted != ids.len() as u64 {
-            return Err(AppError::conflict(
-                "an event in this upload was already uploaded in an earlier batch",
-            ));
-        }
+        .await?;
     }
-    Ok((fresh, (seq, hash)))
+    if !aside.ids.is_empty() {
+        sqlx::query(
+            "INSERT INTO set_aside_events (device_id, id, user_id, batch_seq, idx, reason, body)
+             SELECT $1, t.id, $2, t.seq, t.idx, t.reason, t.body::jsonb
+             FROM UNNEST($3::uuid[], $4::bigint[], $5::int[], $6::text[], $7::text[])
+                  AS t(id, seq, idx, reason, body)",
+        )
+        .bind(auth.device_id)
+        .bind(auth.user_id)
+        .bind(&aside.ids)
+        .bind(&aside.seqs)
+        .bind(&aside.idxs)
+        .bind(&aside.reasons)
+        .bind(&aside.bodies)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(Appended {
+        fresh,
+        counted,
+        head: (seq, hash),
+    })
+}
+
+/// Columns of events to insert, one vector each.
+#[derive(Default)]
+struct Rows {
+    ids: Vec<Uuid>,
+    seqs: Vec<i64>,
+    idxs: Vec<i32>,
+    tss: Vec<DateTime<Utc>>,
+    reasons: Vec<&'static str>,
+    bodies: Vec<String>,
+}
+
+impl Rows {
+    fn push(&mut self, seq: u64, idx: usize, e: &Event, reason: &'static str) -> AppResult<()> {
+        self.ids.push(e.id);
+        self.seqs.push(seq as i64);
+        self.idxs.push(idx as i32);
+        self.tss.push(e.ts);
+        self.reasons.push(reason);
+        self.bodies
+            .push(serde_json::to_string(e).map_err(AppError::internal)?);
+        Ok(())
+    }
 }
 
 pub async fn upload(
@@ -297,24 +381,25 @@ pub async fn upload(
     auth: DeviceAuth,
     Json(req): Json<UploadRequest>,
 ) -> AppResult<Json<UploadResponse>> {
-    let batches = validate(req, Utc::now()).map_err(AppError::bad_request)?;
+    let batches = validate(req).map_err(AppError::bad_request)?;
 
     let mut tx = s.pool.begin().await?;
-    let (fresh, head) = append(&mut tx, &auth, batches).await?;
+    let up = append(&mut tx, &auth, batches, Utc::now()).await?;
     let (received_at,): (DateTime<Utc>,) =
         sqlx::query_as("SELECT now()").fetch_one(&mut *tx).await?;
     tx.commit().await?;
 
-    let accepted_events: usize = fresh.iter().map(|b| b.events.len()).sum();
+    // Set-aside events are acknowledged like the rest.
+    let accepted_events: usize = up.fresh.iter().map(|b| b.events.len()).sum();
     // Old events (an offline stretch, or a whole history re-uploaded after logging in again)
     // can change days the rollup cache already holds as finished.
-    let oldest = fresh.iter().flat_map(|b| &b.events).map(|e| e.ts).min();
+    let oldest = up.counted.iter().map(|e| e.ts).min();
     if oldest.is_some_and(|t| t < received_at - Duration::days(RECOMPUTE_DAYS)) {
         rollups::forget_user(&s.pool, auth.user_id).await?;
     }
     // Recompute around the new events, and the last few minutes even when nothing is new:
     // runs that went quiet close and pending Watching settles as time passes.
-    let ranges = credit::affected_ranges(fresh.iter().flat_map(|b| &b.events), received_at);
+    let ranges = credit::affected_ranges(up.counted.iter(), received_at);
     credit::recompute(
         &s.pool,
         auth.user_id,
@@ -338,8 +423,8 @@ pub async fn upload(
 
     Ok(Json(UploadResponse {
         received_at,
-        head: server_head(&s, head),
-        accepted_batches: u32::try_from(fresh.len()).unwrap_or(u32::MAX),
+        head: server_head(&s, up.head),
+        accepted_batches: u32::try_from(up.fresh.len()).unwrap_or(u32::MAX),
         accepted_events,
     }))
 }
@@ -379,108 +464,128 @@ mod tests {
 
     #[test]
     fn accepts_a_normal_upload() {
-        let out = validate(req(chain_of(3)), now()).unwrap();
+        let out = validate(req(chain_of(3))).unwrap();
         assert_eq!(out.len(), 3);
         assert_eq!(chain::verify_chain(&out), Ok(()));
     }
 
     #[test]
     fn an_empty_upload_is_fine() {
-        assert!(validate(req(vec![]), now()).unwrap().is_empty());
+        assert!(validate(req(vec![])).unwrap().is_empty());
     }
 
     #[test]
     fn rejects_wrong_schema() {
         let mut r = req(chain_of(1));
         r.schema_version = 99;
-        assert!(validate(r, now()).is_err());
+        assert!(validate(r).is_err());
 
         let mut b = chain_of(1);
         b[0].events[0].schema_version = 99;
-        assert!(validate(req(b), now()).is_err());
+        assert!(validate(req(b)).is_err());
     }
 
     #[test]
     fn rejects_out_of_order_batches() {
         let mut b = chain_of(3);
         b.swap(1, 2);
-        assert!(validate(req(b), now()).is_err());
+        assert!(validate(req(b)).is_err());
     }
 
     #[test]
     fn rejects_bad_hex() {
         let mut b = chain_of(1);
         b[0].hash = "nope".into();
-        assert!(validate(req(b), now()).is_err());
+        assert!(validate(req(b)).is_err());
     }
 
     #[test]
-    fn rejects_future_events_and_duplicates() {
-        let future = Batch::seal(1, GENESIS, vec![ev(1_800_000_000 + 2 * 86_400)]);
-        assert!(validate(req(vec![WireBatch::from(&future)]), now()).is_err());
-
-        let e = ev(1_799_999_000);
-        let twice = Batch::seal(1, GENESIS, vec![e.clone(), e]);
-        assert!(validate(req(vec![WireBatch::from(&twice)]), now()).is_err());
-    }
-
-    #[test]
-    fn rejects_oversized_fields() {
+    fn text_where_it_doesnt_belong_refuses_the_upload() {
         let mut e = ev(1_799_999_000);
-        e.project = Some("x".repeat(MAX_PROJECT_LEN + 1));
-        assert!(validate_event(&e, now()).is_err());
-        e.project = Some("hindsight".into());
-        e.meta.tool_name = Some("x".repeat(MAX_SHORT_LEN + 1));
-        assert!(validate_event(&e, now()).is_err());
+        e.meta.checkin_text = Some("my prompt".into());
+        assert!(validate_event(&e).is_err());
+        let b = Batch::seal(1, GENESIS, vec![e]);
+        assert!(validate(req(vec![WireBatch::from(&b)])).is_err());
     }
 
     #[test]
-    fn rejects_events_from_before_hindsight_existed() {
-        let mut e = ev(0);
-        assert!(validate_event(&e, now()).is_err());
-        e.ts = DateTime::from_timestamp_millis(EARLIEST_EVENT_MS).unwrap();
-        assert_eq!(validate_event(&e, now()), Ok(()));
-    }
-
-    #[test]
-    fn rejects_numbers_no_client_sends() {
+    fn events_no_client_sends_are_accepted_but_set_aside() {
         let base = ev(1_799_999_000);
-        let check = |f: &dyn Fn(&mut Event)| {
+        let reason = |f: &dyn Fn(&mut Event)| {
             let mut e = base.clone();
             f(&mut e);
-            validate_event(&e, now())
+            // Never a reason to refuse the upload.
+            assert_eq!(validate_event(&e), Ok(()));
+            set_aside_reason(&e, now())
         };
-        assert!(check(&|e| e.meta.typed_permille = Some(1001)).is_err());
-        assert!(check(&|e| e.meta.text_len = Some(MAX_TEXT_LEN + 1)).is_err());
-        assert!(check(&|e| e.meta.duration_ms = Some(u64::MAX)).is_err());
-        assert!(check(&|e| e.meta.lines_added = Some(u32::MAX)).is_err());
+        assert_eq!(reason(&|_| {}), None);
+
+        // Dates.
+        let at = |ms: i64| DateTime::from_timestamp_millis(ms).unwrap();
+        assert_eq!(reason(&|e| e.ts = at(0)), Some("before_hindsight"));
+        assert_eq!(reason(&|e| e.ts = at(EARLIEST_EVENT_MS)), None);
+        assert_eq!(
+            reason(&|e| e.ts = now() + Duration::days(2)),
+            Some("future")
+        );
+        // A few hours ahead is stored, and left uncredited by crediting.
+        assert_eq!(reason(&|e| e.ts = now() + Duration::hours(3)), None);
+
+        // Oversized fields.
+        assert_eq!(
+            reason(&|e| e.project = Some("x".repeat(MAX_PROJECT_LEN + 1))),
+            Some("oversized")
+        );
+        assert_eq!(
+            reason(&|e| e.meta.tool_name = Some("x".repeat(MAX_SHORT_LEN + 1))),
+            Some("oversized")
+        );
+
+        // Numbers.
+        let numbers = Some("numbers");
+        assert_eq!(reason(&|e| e.meta.typed_permille = Some(1001)), numbers);
+        assert_eq!(
+            reason(&|e| e.meta.text_len = Some(MAX_TEXT_LEN + 1)),
+            numbers
+        );
+        assert_eq!(reason(&|e| e.meta.duration_ms = Some(u64::MAX)), numbers);
+        assert_eq!(reason(&|e| e.meta.lines_added = Some(u32::MAX)), numbers);
         // Tokens belong on a finished run, and only in sane amounts.
-        assert!(check(&|e| e.meta.output_tokens = Some(100)).is_err());
+        assert_eq!(reason(&|e| e.meta.output_tokens = Some(100)), numbers);
         let finished = |e: &mut Event| {
             e.kind = EventKind::AgentRunFinished;
             e.meta.output_tokens = Some(2_000);
             e.meta.cache_read_tokens = Some(40_000_000);
         };
-        assert_eq!(check(&finished), Ok(()));
-        assert!(check(&|e| {
-            finished(e);
-            e.meta.input_tokens = Some(u64::MAX);
-        })
-        .is_err());
+        assert_eq!(reason(&finished), None);
+        assert_eq!(
+            reason(&|e| {
+                finished(e);
+                e.meta.input_tokens = Some(u64::MAX);
+            }),
+            numbers
+        );
         // Real values pass.
         assert_eq!(
-            check(&|e| {
+            reason(&|e| {
                 e.meta.typed_permille = Some(1000);
                 e.meta.text_len = Some(5_000);
                 e.meta.duration_ms = Some(90_000);
             }),
-            Ok(())
+            None
         );
+    }
+
+    #[test]
+    fn an_id_sent_twice_is_not_refused() {
+        let e = ev(1_799_999_000);
+        let twice = Batch::seal(1, GENESIS, vec![e.clone(), e]);
+        assert!(validate(req(vec![WireBatch::from(&twice)])).is_ok());
     }
 
     #[test]
     fn rejects_oversized_uploads() {
         let many = chain_of(MAX_UPLOAD_BATCHES as u64 + 1);
-        assert!(validate(req(many), now()).is_err());
+        assert!(validate(req(many)).is_err());
     }
 }

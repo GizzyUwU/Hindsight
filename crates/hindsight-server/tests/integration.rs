@@ -890,7 +890,7 @@ async fn migrations_device_flow_uploads_and_stats() {
 }
 
 #[tokio::test]
-async fn forged_events_are_refused_or_left_uncredited() {
+async fn forged_events_are_accepted_but_never_credited() {
     let Ok(base_url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL not set; skipping Postgres integration test");
         return;
@@ -951,24 +951,48 @@ async fn forged_events_are_refused_or_left_uncredited() {
         }
     };
 
-    // --- numbers no client sends: the upload is refused and the chain doesn't move ------
+    let count = |table: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            let (n,): (i64,) = sqlx::query_as(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            n
+        }
+    };
+
+    // --- events no client sends: accepted like any other, set aside, never counted -------
     let mut forged = Event::new(Utc::now(), Source::ClaudeCode, EventKind::ToolUsed);
     forged.meta.output_tokens = Some(u64::MAX);
-    let (_, body) = upload(1, GENESIS, vec![forged]);
-    let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     let ancient = Event::new(
         chrono::DateTime::from_timestamp(0, 0).unwrap(),
         Source::Editor,
         EventKind::EditorActivity,
     );
-    let (_, body) = upload(1, GENESIS, vec![ancient]);
-    let (st, _) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (h0, body) = upload(1, GENESIS, vec![forged, ancient]);
+    let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["accepted_events"], 2);
+    assert_eq!(resp["head"]["seq"], 1);
+    assert_eq!(
+        (count("events").await, count("set_aside_events").await),
+        (0, 2)
+    );
+    let reasons: Vec<(String,)> =
+        sqlx::query_as("SELECT reason FROM set_aside_events ORDER BY idx")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        reasons,
+        [("numbers".to_string(),), ("before_hindsight".to_string(),)]
+    );
 
     // --- real editing an hour ago is credited --------------------------------------------
     let hour_ago = chrono::DateTime::from_timestamp(minute_ago(60), 0).unwrap();
-    let (h1, body) = upload(1, GENESIS, editing(hour_ago));
+    let honest = editing(hour_ago);
+    let (h1, body) = upload(2, h0, honest.clone());
     let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(
@@ -976,9 +1000,23 @@ async fn forged_events_are_refused_or_left_uncredited() {
         300
     );
 
+    // --- the same events sent again: accepted, set aside, the first copy stands ----------
+    let (h2, body) = upload(3, h1, honest[..4].to_vec());
+    let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["accepted_events"], 4);
+    assert_eq!(
+        (count("events").await, count("set_aside_events").await),
+        (16, 6)
+    );
+    assert_eq!(
+        credited(hour_ago, hour_ago + Duration::minutes(10)).await,
+        300
+    );
+
     // --- the same editing dated three hours ahead: stored, never credited ----------------
     let ahead = hour_ago + Duration::hours(4);
-    let (_, body) = upload(2, h1, editing(ahead));
+    let (_, body) = upload(4, h2, editing(ahead));
     let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(resp["accepted_events"], 16);

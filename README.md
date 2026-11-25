@@ -52,9 +52,9 @@ computers can't count the same minutes twice, and switching apps on one doesn't 
 clock on the other). A modified client can't report hours it didn't
 earn. When the server can't be reached, the app shows a local estimate and says so.
 
-The server also checks the events themselves. It refuses events no real client sends (dated
-before Hindsight existed, or with impossible counts). An event that reached the server before
-it happened is stored but earns nothing. Activity that looks forged is flagged for a person to
+The server also checks the events themselves. Events no real client sends (dated before
+Hindsight existed, or with impossible counts) earn nothing, and neither does an event that
+reached the server before it happened. Activity that looks forged is flagged for a person to
 review. A flag never changes your time by itself.
 
 Next to the time, the dashboard shows how the work went, so a project you fought through looks
