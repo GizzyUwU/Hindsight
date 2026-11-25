@@ -1,0 +1,37 @@
+name: Downstream builds
+
+# Some images compile the server's crates in. This starts their build on every push to
+# `main` that changes those crates, against the pushed commit, so they never lag behind.
+#
+# Configured with the DOWNSTREAM_REPO variable (owner/name of a repo whose `ci.yml` takes a
+# `hindsight_ref` input) and the DOWNSTREAM_TOKEN secret (a token allowed to run its
+# workflows). Without both, it does nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/hindsight-core/**
+      - crates/hindsight-server/**
+      - website/**
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start the downstream build
+        env:
+          GH_TOKEN: ${{ secrets.DOWNSTREAM_TOKEN }}
+          REPO: ${{ vars.DOWNSTREAM_REPO }}
+        run: |
+          if [ -z "$GH_TOKEN" ] || [ -z "$REPO" ]; then
+            echo "No downstream build configured."
+            exit 0
+          fi
+          gh workflow run ci.yml -R "$REPO" --ref main -f hindsight_ref="$GITHUB_SHA"
+          echo "Started $REPO's ci.yml against $GITHUB_SHA."
