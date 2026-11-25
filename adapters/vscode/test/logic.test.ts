@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { defaultDataDir, resolvePort } from '../src/daemon';
 import { EditBatch, REVIEW_DWELL_MS, ReviewTracker, formatEffort } from '../src/reports';
-import { KeystrokeCounter, REPEAT_ALLOWED, isKeystroke } from '../src/typing';
+import { KeystrokeCounter, LineTracker, REPEAT_ALLOWED, isKeystroke } from '../src/typing';
 
 const ins = (text: string, rangeLength = 0) => [{ text, rangeLength }];
 
@@ -153,4 +153,69 @@ test('the current project is named like the daemon names it', () => {
   assert.equal(currentProject(path.resolve('/notes/a.md'), { path: path.resolve('/notes'), name: 'notes' }, exists), 'notes');
   assert.equal(currentProject(undefined, { name: 'remote-folder' }, exists), 'remote-folder');
   assert.equal(currentProject(undefined, undefined, exists), undefined);
+});
+
+// ---- typed lines: the same cases as `LineTracker` in the daemon's typing.rs ---------------
+
+const typeInto = (t: LineTracker, line: number, text: string) => {
+  for (const ch of text) {
+    t.apply({ startLine: line, endLine: line, text: ch, rangeLength: 0 }, true);
+  }
+};
+const insert = (line: number, text: string) => ({ startLine: line, endLine: line, text, rangeLength: 0, around: [0, 0] as const });
+
+test('typed lines are reported once until they change', () => {
+  const t = new LineTracker();
+  typeInto(t, 0, 'let total = price * count;');
+  assert.deepEqual(t.takeTyped(() => 'let total = price * count;'), ['let total = price * count;']);
+  assert.deepEqual(t.takeTyped(() => 'let total = price * count;'), []);
+  typeInto(t, 0, 'amount');
+  assert.deepEqual(t.takeTyped(() => 'let total = price * amount;'), ['let total = price * amount;']);
+});
+
+test('pasted, suggested and agent-written lines are not yours', () => {
+  let t = new LineTracker();
+  t.apply(insert(0, 'fn pasted_function() {\n    do_the_thing();\n}\n'), false);
+  const doc = ['fn pasted_function() {', '    do_the_thing();', '}', ''];
+  assert.deepEqual(t.takeTyped((i) => doc[i]), []);
+
+  t = new LineTracker();
+  typeInto(t, 0, 'let mine = compute(a, b);');
+  t.apply({ startLine: 0, endLine: 0, text: 'let theirs = compute_all(a, b, c);', rangeLength: 25 }, false);
+  assert.deepEqual(t.takeTyped(() => 'let theirs = compute_all(a, b, c);'), []);
+
+  t = new LineTracker();
+  typeInto(t, 0, 'let x');
+  t.apply(insert(0, ' = suggested_by_the_editor(42);'), false);
+  assert.deepEqual(t.takeTyped(() => 'let x = suggested_by_the_editor(42);'), []);
+
+  // Typed most of it, completed a short name: yours.
+  t = new LineTracker();
+  typeInto(t, 0, 'let value = ');
+  t.apply(insert(0, 'compute'), false);
+  typeInto(t, 0, '(left, right);');
+  assert.deepEqual(t.takeTyped(() => 'let value = compute(left, right);'), ['let value = compute(left, right);']);
+});
+
+test('typed lines move with lines added and removed above them', () => {
+  const t = new LineTracker();
+  typeInto(t, 5, 'let typed_here = 1;');
+  t.apply(insert(0, 'a\nb\nc\n'), false);
+  t.apply({ startLine: 0, endLine: 2, text: '', rangeLength: 4, around: [0, 0] }, false);
+  assert.deepEqual(t.takeTyped((i) => (i === 6 ? 'let typed_here = 1;' : undefined)), ['let typed_here = 1;']);
+});
+
+test('Enter at the end of a typed line starts a fresh one; Enter in the middle splits it', () => {
+  let t = new LineTracker();
+  typeInto(t, 0, 'let first_line = 1;');
+  t.apply({ ...insert(0, '\n    '), around: [16, 0] }, true);
+  t.apply(insert(1, 'let pasted_line = 2;'), false);
+  let doc = ['let first_line = 1;', '    let pasted_line = 2;'];
+  assert.deepEqual(t.takeTyped((i) => doc[i]), ['let first_line = 1;']);
+
+  t = new LineTracker();
+  typeInto(t, 0, 'let a_value = 1; let b_value = 2;');
+  t.apply({ ...insert(0, '\n'), around: [13, 13] }, true);
+  doc = ['let a_value = 1;', 'let b_value = 2;'];
+  assert.deepEqual(t.takeTyped((i) => doc[i]), doc);
 });

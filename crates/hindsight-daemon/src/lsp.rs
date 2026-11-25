@@ -10,10 +10,14 @@
 //! reports (`crate::editor::record`), straight into the daemon's database, the way `emit`
 //! does. So edits count even while the daemon isn't running.
 //!
+//! It also remembers which lines you typed (`crate::typing::LineTracker`) and passes their
+//! text to the daemon's `lines` reports, so a commit can tell your lines from the agent's.
+//!
 //! **Privacy:** Zed sends file contents to every language server. This one keeps a copy of
-//! each open file in memory, only to know how many characters an edit replaced, and never
-//! writes it anywhere. Like the VS Code extension, it reports the file's path to the daemon,
-//! which hashes it and stores only counts.
+//! each open file in memory, to know how many characters an edit replaced and what the
+//! lines you typed say, and never writes it anywhere. Like the VS Code extension, it
+//! reports the file's path to the daemon, which hashes it and stores only counts, and the
+//! lines you typed, which it key-hashes and keeps on this computer only.
 //!
 //! stdout carries the protocol and nothing else; diagnostics go to stderr, which Zed shows
 //! in its language server log.
@@ -29,8 +33,8 @@ use serde_json::{json, Value};
 
 use crate::config::Config;
 use crate::db::Db;
-use crate::editor::{self, EditorReport};
-use crate::typing::{Change, EditBatch, KeystrokeCounter};
+use crate::editor::{self, EditorReport, ReportKind};
+use crate::typing::{visible_len, Change, EditBatch, KeystrokeCounter, LineEdit, LineTracker};
 
 /// Edits are stored this often while you type, so consecutive ones stay within the daemon's
 /// 35 second attention window.
@@ -79,6 +83,32 @@ fn position(v: &Value) -> (u64, u64) {
         v["line"].as_u64().unwrap_or(0),
         v["character"].as_u64().unwrap_or(0),
     )
+}
+
+/// Where one `contentChanges` entry lands in `text`, before it is applied, by line. `None`
+/// for a change without a range: it replaces the whole text.
+pub fn line_edit<'a>(text: &str, change: &'a Value, enc: Encoding) -> Option<LineEdit<'a>> {
+    let range = change.get("range").filter(|r| r.is_object())?;
+    let (sl, sc) = position(&range["start"]);
+    let (el, ec) = position(&range["end"]);
+    let mut s = offset(text, sl, sc, enc);
+    let mut e = offset(text, el, ec, enc);
+    if e < s {
+        std::mem::swap(&mut s, &mut e);
+    }
+    let line_start = text[..s].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[e..].find('\n').map_or(text.len(), |i| e + i);
+    let start_line = text[..s].matches('\n').count();
+    Some(LineEdit {
+        start_line,
+        end_line: start_line + text[s..e].matches('\n').count(),
+        text: change["text"].as_str().unwrap_or(""),
+        replaced: text[s..e].chars().count(),
+        around: Some((
+            visible_len(&text[line_start..s]),
+            visible_len(&text[e..line_end]),
+        )),
+    })
 }
 
 /// Apply one `contentChanges` entry to `text`, returning how many characters it replaced.
@@ -215,6 +245,7 @@ fn write_message(w: &mut impl Write, v: &Value) -> io::Result<()> {
 struct Doc {
     text: String,
     counter: KeystrokeCounter,
+    lines: LineTracker,
 }
 
 /// Stores reports in the daemon's database, opened on first use.
@@ -281,6 +312,7 @@ fn clone_report(r: &EditorReport) -> EditorReport {
         typed_chars: r.typed_chars,
         other_chars: r.other_chars,
         app: r.app.clone(),
+        lines: r.lines.clone(),
     }
 }
 
@@ -303,7 +335,8 @@ enum Next {
 impl Server {
     fn flush(&mut self) {
         self.last_flush = Instant::now();
-        let reports = self.batch.drain();
+        let mut reports = self.batch.drain();
+        reports.extend(self.typed_lines());
         if !reports.is_empty() || !self.store.retry.is_empty() {
             self.store.save(reports);
         }
@@ -349,6 +382,43 @@ impl Server {
         })
     }
 
+    /// A `lines` report for each open file with lines you typed since the last one.
+    fn typed_lines(&mut self) -> Vec<EditorReport> {
+        let windows = cfg!(windows);
+        let now = Utc::now().timestamp_millis();
+        let mut out = Vec::new();
+        for (uri, doc) in &mut self.docs {
+            if doc.lines.is_empty() {
+                continue;
+            }
+            let text: Vec<&str> = doc
+                .text
+                .split('\n')
+                .map(|l| l.strip_suffix('\r').unwrap_or(l))
+                .collect();
+            let lines = doc.lines.take_typed(|i| text.get(i).copied());
+            if lines.is_empty() {
+                continue;
+            }
+            let file = uri_path(uri, windows);
+            let workspace = file
+                .as_deref()
+                .and_then(|f| workspace_of(&self.folders, f, windows))
+                .map(str::to_string);
+            out.push(EditorReport {
+                kind: ReportKind::Lines,
+                ts: Some(now),
+                file,
+                workspace,
+                typed_chars: 0,
+                other_chars: 0,
+                app: None,
+                lines,
+            });
+        }
+        out
+    }
+
     fn did_change(&mut self, params: &Value) {
         let Some(uri) = params["textDocument"]["uri"].as_str() else {
             return;
@@ -361,9 +431,13 @@ impl Server {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        let mut edits = Vec::with_capacity(changes.len());
         let replaced: Vec<usize> = changes
             .iter()
-            .map(|c| apply(&mut doc.text, c, self.encoding))
+            .map(|c| {
+                edits.push(line_edit(&doc.text, c, self.encoding));
+                apply(&mut doc.text, c, self.encoding)
+            })
             .collect();
         let changes: Vec<Change> = changes
             .iter()
@@ -375,6 +449,12 @@ impl Server {
             .collect();
         let now = Utc::now().timestamp_millis();
         let counts = doc.counter.add(&changes, now);
+        for edit in &edits {
+            match edit {
+                Some(e) => doc.lines.apply(e, counts.typed > 0),
+                None => doc.lines.clear(),
+            }
+        }
         let windows = cfg!(windows);
         let file = uri_path(uri, windows);
         let workspace = file
@@ -412,6 +492,7 @@ impl Server {
                             Doc {
                                 text: text.to_string(),
                                 counter: KeystrokeCounter::default(),
+                                lines: LineTracker::default(),
                             },
                         );
                     }
@@ -661,6 +742,8 @@ mod tests {
             }),
         );
         assert_eq!(s.docs[uri].text, "# Todo\n- milk and eggs");
+        // Mostly pasted: not a line you typed.
+        assert!(s.typed_lines().is_empty());
 
         let reports = s.batch.drain();
         assert_eq!(reports.len(), 1);
@@ -677,6 +760,48 @@ mod tests {
             Some("notes")
         );
         let _ = std::fs::remove_dir_all(&s.store.cfg.data_dir);
+    }
+
+    #[test]
+    fn lines_typed_in_zed_are_reported_with_their_text() {
+        let mut s = server();
+        let uri = "file:///home/me/notes/main.rs";
+        notify(
+            &mut s,
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "rust", "version": 0, "text": "fn main() {\n}\n"}}),
+        );
+        let typed = "let typed_in_zed = 1;";
+        // Enter after `{`, then the line one key at a time.
+        let mut version = 1;
+        let mut change = |s: &mut Server, line: u64, ch: u64, text: &str| {
+            let pos = json!({"line": line, "character": ch});
+            version += 1;
+            notify(
+                s,
+                "textDocument/didChange",
+                json!({
+                    "textDocument": {"uri": uri, "version": version},
+                    "contentChanges": [{"range": {"start": pos, "end": pos}, "text": text}],
+                }),
+            );
+        };
+        change(&mut s, 0, 11, "\n    ");
+        for (i, ch) in typed.chars().enumerate() {
+            change(&mut s, 1, 4 + i as u64, &ch.to_string());
+        }
+        // The agent adds a line below it, which isn't yours.
+        change(&mut s, 2, 0, "    let the_agent_wrote = 2;\n");
+        assert_eq!(
+            s.docs[uri].text,
+            format!("fn main() {{\n    {typed}\n    let the_agent_wrote = 2;\n}}\n")
+        );
+        let reports = s.typed_lines();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].kind, ReportKind::Lines);
+        assert_eq!(reports[0].lines, [typed]);
+        // Reported once.
+        assert!(s.typed_lines().is_empty());
     }
 
     #[test]

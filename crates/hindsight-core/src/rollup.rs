@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
-pub const VERSION: i64 = 7;
+pub const VERSION: i64 = 8;
 /// Events from this long before a day go into [`compute`] too, so runs that started before
 /// midnight are complete.
 pub const LOOKBEHIND: Duration = Duration::hours(6);
@@ -64,7 +64,8 @@ pub struct ProjectDay {
     /// Prompts that sent the agent back to change a file it had already changed that day.
     #[serde(default)]
     pub rework_rounds: u64,
-    /// Lines this day's commits added to code files: written by the agent, and not.
+    /// Lines this day's commits added to code files: not typed by you (the agent's, pasted
+    /// or generated), and typed by you. Only commits that say what you typed count.
     #[serde(default)]
     pub agent_lines: u64,
     #[serde(default)]
@@ -160,8 +161,9 @@ pub struct DayRollup {
     /// iteration you drove, as opposed to a one-shot.
     #[serde(default)]
     pub rework_rounds: u64,
-    /// Lines this day's commits added to code files: written by the agent, and not (yours,
-    /// or the agent's reworked by you).
+    /// Lines this day's commits added to code files: not typed by you (the agent's, pasted
+    /// or generated), and typed by you in an editor with the Hindsight extension. Commits
+    /// from before typed lines were tracked say nothing about either and are left out.
     #[serde(default)]
     pub agent_lines: u64,
     #[serde(default)]
@@ -586,10 +588,12 @@ pub fn compute(
         match e.kind {
             EventKind::DiffReviewed => day.diffs_reviewed += 1,
             EventKind::Commit => {
-                let (agent, own) = (
-                    u64::from(e.meta.agent_lines.unwrap_or(0)),
-                    u64::from(e.meta.own_lines.unwrap_or(0)),
-                );
+                // Only commits that say what you typed. Older ones counted everything the
+                // agent's editing tools didn't write as yours (`own_lines`): unknown now.
+                let (agent, own) = match e.meta.typed_lines {
+                    Some(typed) => (u64::from(e.meta.agent_lines.unwrap_or(0)), u64::from(typed)),
+                    None => (0, 0),
+                };
                 day.commits += 1;
                 day.agent_lines += agent;
                 day.own_lines += own;
@@ -849,14 +853,19 @@ mod tests {
 
     #[test]
     fn commits_add_up_who_wrote_the_lines() {
-        let commit = |secs, agent, own| {
+        let commit = |secs, agent, typed| {
             let mut c =
                 Event::new(ts(secs), Source::Git, EventKind::Commit).with_project(Some("a".into()));
             c.meta.agent_lines = Some(agent);
-            c.meta.own_lines = Some(own);
+            c.meta.typed_lines = Some(typed);
             c
         };
-        let d = day(&[commit(100, 40, 10), commit(200, 5, 25)]);
+        // A commit from before typed lines were tracked: its "own" lines weren't proven
+        // yours, so it counts for neither side.
+        let mut old = commit(300, 7, 0);
+        old.meta.typed_lines = None;
+        old.meta.own_lines = Some(500);
+        let d = day(&[commit(100, 40, 10), commit(200, 5, 25), old]);
         assert_eq!((d.agent_lines, d.own_lines), (45, 35));
         assert_eq!(
             (d.projects[0].agent_lines, d.projects[0].own_lines),

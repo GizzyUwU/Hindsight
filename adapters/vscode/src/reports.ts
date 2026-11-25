@@ -4,7 +4,9 @@
 import type { Counts } from './typing';
 
 export interface Report {
-  kind: 'edit' | 'review';
+  /** `lines`: the text of lines you typed (see `LineTracker`), which the daemon key-hashes
+   *  and keeps on this computer only, to tell your committed lines from the agent's. */
+  kind: 'edit' | 'review' | 'lines';
   /** Unix ms: the last change in the batch, or when the review was done. */
   ts: number;
   /** Absolute path, sent only to the daemon on this computer, which hashes it. */
@@ -13,6 +15,8 @@ export interface Report {
   workspace?: string;
   typed_chars?: number;
   other_chars?: number;
+  /** `lines` reports only. */
+  lines?: string[];
   /** The editor this runs in (`vscode.env.appName`: "Visual Studio Code", "Cursor"...),
    *  so the dashboard can name it. Added by `Daemon.send`. */
   app?: string;

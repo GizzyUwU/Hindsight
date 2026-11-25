@@ -1,7 +1,8 @@
 //! Local SQLite storage: events, hash-chained batches and a tiny key/value table, plus
 //! local-only tables that never leave this computer: where each project's repo lives,
-//! keyed hashes of lines the agent wrote (to measure how much of it you kept), cached
-//! per-day rollups and the day summaries your own AI wrote.
+//! keyed hashes of lines the agent wrote (to measure how much of it you kept) and of lines
+//! you typed (to tell which committed lines are yours), cached per-day rollups and the day
+//! summaries your own AI wrote.
 //!
 //! One shared connection behind a mutex. Operations are sub-millisecond, so they are
 //! called directly from async code (the daemon runs on a single-threaded runtime).
@@ -65,6 +66,18 @@ CREATE TABLE IF NOT EXISTS ai_lines (
 );
 CREATE INDEX IF NOT EXISTS ai_lines_unchecked ON ai_lines(added_ts) WHERE kept IS NULL;
 
+-- Local only. Keyed hashes of lines you typed in an editor with the Hindsight extension.
+-- `available` is how many times the line was typed and not yet claimed by a commit, so a
+-- line typed once credits one committed copy of it, not every copy the agent makes later.
+CREATE TABLE IF NOT EXISTS typed_lines (
+    project   TEXT NOT NULL,
+    line_hash TEXT NOT NULL,
+    available INTEGER NOT NULL,
+    typed_ts  INTEGER NOT NULL,
+    PRIMARY KEY (project, line_hash)
+);
+CREATE INDEX IF NOT EXISTS typed_lines_ts ON typed_lines(typed_ts);
+
 -- Local only. Rollups of finished days, so history isn't recomputed on every request.
 CREATE TABLE IF NOT EXISTS day_cache (
     date      TEXT PRIMARY KEY,
@@ -79,6 +92,9 @@ CREATE TABLE IF NOT EXISTS day_summaries (
     created_at INTEGER NOT NULL
 );
 ";
+
+/// How long a typed line that no commit has claimed is remembered.
+pub const TYPED_LINES_KEPT_DAYS: i64 = 60;
 
 /// Checked agent-written lines: (project, hour they were written, lines, lines kept).
 pub type KeptRow = (String, DateTime<Utc>, u64, u64);
@@ -316,22 +332,55 @@ impl Db {
         Ok(ms.and_then(DateTime::from_timestamp_millis))
     }
 
-    /// Which of `hashes` are lines the agent added to `project`.
-    pub fn agent_written(
+    /// Remember lines you typed in `project`, once per time they were reported. Lines typed
+    /// longer than [`TYPED_LINES_KEPT_DAYS`] ago and never committed are forgotten.
+    pub fn add_typed_lines(
         &self,
         project: &str,
         hashes: &[String],
-    ) -> Result<std::collections::HashSet<String>> {
-        let conn = self.conn();
-        let mut stmt =
-            conn.prepare("SELECT 1 FROM ai_lines WHERE project = ?1 AND line_hash = ?2")?;
-        let mut out = std::collections::HashSet::new();
-        for h in hashes {
-            if !out.contains(h) && stmt.exists(params![project, h])? {
-                out.insert(h.clone());
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO typed_lines(project, line_hash, available, typed_ts)
+                 VALUES(?1, ?2, 1, ?3)
+                 ON CONFLICT(project, line_hash) DO UPDATE
+                 SET available = min(available + 1, 1000), typed_ts = max(typed_ts, excluded.typed_ts)",
+            )?;
+            for h in hashes {
+                stmt.execute(params![project, h, at.timestamp_millis()])?;
             }
+            let cutoff = at - chrono::Duration::days(TYPED_LINES_KEPT_DAYS);
+            tx.execute(
+                "DELETE FROM typed_lines WHERE typed_ts < ?1",
+                [cutoff.timestamp_millis()],
+            )?;
         }
-        Ok(out)
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Of the lines a commit adds to `project` (`hashes`, a line added twice listed twice),
+    /// how many you typed. Each one claims a typed copy of its line, so the same line in a
+    /// later commit counts as yours only if you typed it again.
+    pub fn claim_typed_lines(&self, project: &str, hashes: &[String]) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut typed = 0;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE typed_lines SET available = available - 1
+                 WHERE project = ?1 AND line_hash = ?2 AND available > 0",
+            )?;
+            for h in hashes {
+                typed += stmt.execute(params![project, h])?;
+            }
+            tx.execute("DELETE FROM typed_lines WHERE available <= 0", [])?;
+        }
+        tx.commit()?;
+        Ok(typed)
     }
 
     /// Projects that have AI lines added before `before` and not yet checked.
@@ -799,6 +848,38 @@ mod tests {
         let by_hour = db.kept_by_hour().unwrap();
         assert_eq!(by_hour.len(), 1);
         assert_eq!((by_hour[0].2, by_hour[0].3), (2, 1));
+    }
+
+    #[test]
+    fn a_typed_line_credits_one_committed_copy() {
+        let db = Db::open_in_memory().unwrap();
+        let t = |s| Utc.timestamp_opt(s, 0).unwrap();
+        db.add_typed_lines("p", &["a".into(), "b".into()], t(1_000_000))
+            .unwrap();
+        db.add_typed_lines("p", &["a".into()], t(1_000_100))
+            .unwrap(); // typed twice
+        let h = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Another project's commit doesn't see them.
+        assert_eq!(db.claim_typed_lines("q", &h(&["a", "b"])).unwrap(), 0);
+        // Three copies of `a`, typed twice: two are yours. `c` was never typed.
+        assert_eq!(
+            db.claim_typed_lines("p", &h(&["a", "a", "a", "b", "c"]))
+                .unwrap(),
+            3
+        );
+        // All claimed: the same lines again are not yours.
+        assert_eq!(db.claim_typed_lines("p", &h(&["a", "b"])).unwrap(), 0);
+    }
+
+    #[test]
+    fn typed_lines_never_committed_are_forgotten() {
+        let db = Db::open_in_memory().unwrap();
+        let day = |d: i64| Utc.timestamp_opt(1_800_000_000 + d * 86_400, 0).unwrap();
+        db.add_typed_lines("p", &["old".into()], day(0)).unwrap();
+        db.add_typed_lines("p", &["new".into()], day(TYPED_LINES_KEPT_DAYS + 1))
+            .unwrap();
+        let h = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(db.claim_typed_lines("p", &h(&["old", "new"])).unwrap(), 1);
     }
 
     #[test]

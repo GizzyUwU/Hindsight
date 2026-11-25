@@ -5,7 +5,7 @@ the Hindsight daemon on your own computer.
 
 ## What it sends
 
-Two kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
+Three kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
 
 - **edit**: you typed in a file. Edits are batched per file and sent every 15 seconds while
   you type, on save, and when VS Code loses focus. Each report says how many **keystrokes**
@@ -16,6 +16,12 @@ Two kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
 - **review**: a diff (Source Control, or one the agent opened) was on screen for 15
   seconds with VS Code focused, and you scrolled or clicked in it. Each diff counts once;
   if the agent changes the file, the new diff counts again.
+- **lines**: the lines you typed, so a commit can tell your lines from the agent's ("Code by
+  you" on the dashboard). The extension follows every line of a file you type in, as lines
+  above it come and go, and keeps count of how many of its characters you typed and how many
+  got there some other way. A line where at least half are keystrokes, and that is at least
+  12 characters long, is sent along with the edits (and when you close the file), and again
+  only if it changes.
 
 Every report also names the editor (`vscode.env.appName`: Visual Studio Code, Cursor,
 Windsurf...), so the dashboard shows your time under its name instead of "Editor". The
@@ -28,7 +34,9 @@ mistaken for you. A held-down key counts 3 times, not 30 times a second.
 
 ## Privacy
 
-- **No file contents, ever.** Only counts leave the editor.
+- **Only the lines you typed, and only to the daemon on this computer.** The daemon keeps a
+  keyed hash of each one, never the text, and uses it only to count which lines of your
+  commits are yours. Only that count is uploaded. Everything else is counts.
 - **The file path goes to the daemon, which never stores it.** It works out the project
   (the git repo's folder name, or the workspace folder's) and the language from it, and
   stores only a keyed hash of the path. Nothing leaves your computer that a WakaTime

@@ -124,7 +124,8 @@ pub enum CheckinKind {
     Question,
     /// A free-form note the user chose to write.
     Note,
-    /// A manual "snapshot" marker (no screen capture, ever).
+    /// A manual "snapshot" marker. Its picture stays on the computer that took it; the event
+    /// never carries one.
     Snapshot,
 }
 
@@ -191,13 +192,21 @@ pub struct EventMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_changed: Option<u32>,
     /// Commits only: of the lines the commit adds to code files (lines long enough to tell
-    /// apart), how many the agent wrote with its editing tools, and how many it didn't (you
-    /// wrote or reworked them). Worked out on your computer from keyed line hashes; only the
-    /// two counts travel.
+    /// apart), how many you typed in an editor with the Hindsight extension
+    /// ([`Self::typed_lines`]) and how many you didn't (`agent_lines`: the agent wrote them,
+    /// with its editing tools or its shell, or they were pasted or generated). Worked out on
+    /// your computer from keyed line hashes; only the counts travel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_lines: Option<u32>,
+    /// Superseded by [`Self::typed_lines`]: commits recorded before it counted every line
+    /// the agent's editing tools didn't write as yours, which credited you with lines the
+    /// agent wrote through its shell. Still accepted so old events parse; ignored in
+    /// rollups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_lines: Option<u32>,
+    /// Commits only: added lines you typed yourself. Set together with `agent_lines`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_lines: Option<u32>,
     /// The app you were in (`VS Code`, `Zed`, `Terminal`), on input, focus and editor
     /// events only. Always one of the names in [`crate::app`], never the raw app name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,7 +320,8 @@ impl Event {
 
     fn check_git_fields(&self) -> Result<(), &'static str> {
         let m = &self.meta;
-        if (m.agent_lines.is_some() || m.own_lines.is_some()) && self.kind != EventKind::Commit {
+        let says_who = m.agent_lines.is_some() || m.own_lines.is_some() || m.typed_lines.is_some();
+        if says_who && self.kind != EventKind::Commit {
             return Err("only commits may say who wrote their lines");
         }
         if m.git_branch.is_none() && m.commit_hash.is_none() {
@@ -438,8 +448,14 @@ mod tests {
         commit.meta.agent_lines = Some(12);
         commit.meta.own_lines = Some(30);
         assert_eq!(commit.check_text(), Ok(()));
+        commit.meta.typed_lines = Some(30);
+        assert_eq!(commit.check_text(), Ok(()));
         snap.meta.own_lines = Some(1);
         assert!(snap.check_text().is_err());
+        snap.meta.own_lines = None;
+        snap.meta.typed_lines = Some(1);
+        assert!(snap.check_text().is_err());
+        snap.meta.typed_lines = None;
 
         commit.meta.commit_hash = Some("not hex!".into());
         assert!(commit.check_text().is_err());

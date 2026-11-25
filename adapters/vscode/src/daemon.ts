@@ -62,6 +62,8 @@ export class Daemon {
   private token: string | undefined;
   private outbox: Report[] = [];
   private sending = false;
+  /** The daemon doesn't know `lines` reports. */
+  private linesRefused = false;
   connection: Connection = 'unreachable';
 
   /** @param app The editor's name, sent with every report. */
@@ -74,6 +76,7 @@ export class Daemon {
   configure(settings: DaemonSettings): void {
     this.settings = settings;
     this.token = undefined;
+    this.linesRefused = false;
   }
 
   get baseUrl(): string {
@@ -125,7 +128,8 @@ export class Daemon {
 
   /** Queue reports and try to send everything queued. */
   async send(reports: Report[]): Promise<void> {
-    this.outbox.push(...reports.map((r) => (this.app ? { ...r, app: this.app } : r)));
+    const wanted = this.linesRefused ? reports.filter((r) => r.kind !== 'lines') : reports;
+    this.outbox.push(...wanted.map((r) => (this.app ? { ...r, app: this.app } : r)));
     if (this.outbox.length > OUTBOX_MAX) {
       this.outbox.splice(0, this.outbox.length - OUTBOX_MAX);
     }
@@ -150,6 +154,13 @@ export class Daemon {
           // A daemon from before reports named the editor: send them without it.
           this.app = undefined;
           this.outbox = this.outbox.map(({ app: _app, ...r }) => r);
+          continue;
+        }
+        if (refusal.includes('unknown variant `lines`') && batch.some((r) => r.kind === 'lines')) {
+          // A daemon from before typed lines were tracked: keep sending everything else.
+          this.linesRefused = true;
+          this.outbox = this.outbox.filter((r) => r.kind !== 'lines');
+          this.log('the daemon is too old to tell typed lines apart; update it');
           continue;
         }
         this.outbox.splice(0, batch.length);

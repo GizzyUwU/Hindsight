@@ -3,8 +3,8 @@
 //!
 //! **Privacy:** only counts, the branch name and the abbreviated commit hash are recorded.
 //! Commit messages are never read. A commit's added lines are read on this computer only to
-//! hash them and count how many the agent wrote (file names only to skip lockfiles); the
-//! lines, hashes and names are never stored or uploaded.
+//! hash them and count how many you typed (file names only to skip lockfiles); the lines,
+//! hashes and names are never stored or uploaded.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,6 +49,16 @@ pub fn head(root: &Path) -> (Option<String>, Option<String>) {
     let branch = run(root, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD");
     let commit = run(root, &["rev-parse", "--short", "HEAD"]);
     (branch, commit)
+}
+
+/// Whether a rebase is replaying commits in `root`. Git runs `post-commit` for every commit
+/// a rebase re-applies, but each was recorded when it was first made: counting the replays
+/// would add commits and lines nobody just wrote, every one of them a sign you were there.
+pub fn rebasing(root: &Path) -> bool {
+    ["rebase-merge", "rebase-apply"].iter().any(|d| {
+        // `--git-path` also finds a linked worktree's own rebase state.
+        run(root, &["rev-parse", "--git-path", d]).is_some_and(|p| root.join(p).is_dir())
+    })
 }
 
 /// Files with uncommitted changes (including untracked ones).
@@ -373,6 +383,21 @@ diff --git a/web/package-lock.json b/web/package-lock.json
             std::fs::read_to_string(dir.join(".git/hooks/post-commit")).unwrap(),
             "#!/bin/sh\necho mine\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rebase_in_progress_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("hindsight-rebase-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(git(&dir).arg("init").output().unwrap().status.success());
+        assert!(!rebasing(&dir));
+        for state in ["rebase-merge", "rebase-apply"] {
+            std::fs::create_dir_all(dir.join(".git").join(state)).unwrap();
+            assert!(rebasing(&dir), "{state}");
+            std::fs::remove_dir_all(dir.join(".git").join(state)).unwrap();
+        }
+        assert!(!rebasing(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

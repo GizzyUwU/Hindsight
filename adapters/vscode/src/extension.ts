@@ -1,7 +1,10 @@
-// The Hindsight extension: tells the daemon when you type in a file or review a diff.
+// The Hindsight extension: tells the daemon when you type in a file or review a diff, and
+// which lines you typed.
 //
 // It sends nothing else: no cursor moves, no file opens, no scrolling (the daemon already
-// sees that you're at the computer), and never file contents. See README.md.
+// sees that you're at the computer). The only text it sends is the lines you typed
+// yourself, to the daemon on this computer, which key-hashes them to count which committed
+// lines are yours and never stores or uploads the text. See README.md.
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -12,7 +15,7 @@ import { Daemon, DaemonSettings } from './daemon';
 import { currentProject, projectDay } from './project';
 import { EditBatch, ReviewTracker, Report, fnv1a, formatEffort } from './reports';
 import { ProjectDay, Slices, ThemeKind, effort, ringSvg, summary } from './ring';
-import { KeystrokeCounter } from './typing';
+import { KeystrokeCounter, LineTracker, visibleLength } from './typing';
 
 function themeKind(): ThemeKind {
   switch (vscode.window.activeColorTheme.kind) {
@@ -69,6 +72,32 @@ function workspaceOf(uri: vscode.Uri): string | undefined {
   return folder ? (filePath(folder.uri) ?? folder.name) : undefined;
 }
 
+/** Feed one document change event to its line tracker. */
+function trackLines(tracker: LineTracker, e: vscode.TextDocumentChangeEvent, typed: boolean): void {
+  const doc = e.document;
+  // VS Code applies an event's changes one after another, each against the text the one
+  // before it left, so the tracker takes them in the same order.
+  for (const c of e.contentChanges) {
+    const pieces = c.text.split('\n');
+    const k = pieces.length - 1;
+    let around: [number, number] | undefined;
+    // A single change that splits a line: the document now shows how much of the old line
+    // went to each half.
+    if (k > 0 && e.contentChanges.length === 1 && c.range.start.line + k < doc.lineCount) {
+      const first = doc.lineAt(c.range.start.line).text;
+      const last = doc.lineAt(c.range.start.line + k).text;
+      around = [
+        Math.max(0, visibleLength(first) - visibleLength(pieces[0])),
+        Math.max(0, visibleLength(last) - visibleLength(pieces[k])),
+      ];
+    }
+    tracker.apply(
+      { startLine: c.range.start.line, endLine: c.range.end.line, text: c.text, rangeLength: c.rangeLength, around },
+      typed,
+    );
+  }
+}
+
 /** The text diff on screen, keyed by what it shows. */
 function activeDiff(): { key: string; modified: vscode.Uri } | undefined {
   const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
@@ -88,6 +117,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const daemon = new Daemon(cfg, log, vscode.env.appName);
   const edits = new EditBatch();
   const counters = new Map<string, KeystrokeCounter>();
+  const trackers = new Map<string, LineTracker>();
   const reviews = new ReviewTracker();
   let diffOnScreen: vscode.Uri | undefined;
   let lastFlush = Date.now();
@@ -96,9 +126,27 @@ export function activate(context: vscode.ExtensionContext): void {
   status.command = 'hindsight.refresh';
   status.name = 'Hindsight';
 
+  /** A `lines` report of what you typed in `doc` since the last one, if anything. */
+  const typedLines = (doc: vscode.TextDocument, at: number): Report | undefined => {
+    const tracker = trackers.get(doc.uri.toString());
+    if (!tracker || tracker.size === 0) {
+      return undefined;
+    }
+    const lines = tracker.takeTyped((i) => (i < doc.lineCount ? doc.lineAt(i).text : undefined));
+    return lines.length === 0
+      ? undefined
+      : { kind: 'lines', ts: at, file: filePath(doc.uri), workspace: workspaceOf(doc.uri), lines };
+  };
+
   const flush = () => {
     lastFlush = Date.now();
     const reports = edits.drain();
+    for (const doc of vscode.workspace.textDocuments) {
+      const r = typedLines(doc, lastFlush);
+      if (r) {
+        reports.push(r);
+      }
+    }
     if (reports.length > 0 || daemon.queued > 0) {
       void daemon.send(reports).then(renderStatus);
     }
@@ -180,30 +228,47 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.workspace.onDidChangeTextDocument((e) => {
       const doc = e.document;
-      // Only the file you're looking at, while the window is focused: the agent rewriting
-      // some other open file isn't you.
-      if (
-        !cfg.enabled ||
-        !vscode.window.state.focused ||
-        vscode.window.activeTextEditor?.document !== doc ||
-        !SCHEMES.has(doc.uri.scheme) ||
-        e.contentChanges.length === 0
-      ) {
+      if (!cfg.enabled || !SCHEMES.has(doc.uri.scheme) || e.contentChanges.length === 0) {
         return;
       }
       const key = doc.uri.toString();
-      let counter = counters.get(key);
-      if (!counter) {
-        counter = new KeystrokeCounter();
-        counters.set(key, counter);
+      // Only the file you're looking at, while the window is focused, can be typing: the
+      // agent rewriting some other open file isn't you.
+      const yours = vscode.window.state.focused && vscode.window.activeTextEditor?.document === doc;
+      let typed = false;
+      if (yours) {
+        let counter = counters.get(key);
+        if (!counter) {
+          counter = new KeystrokeCounter();
+          counters.set(key, counter);
+        }
+        const undoRedo =
+          e.reason === vscode.TextDocumentChangeReason.Undo || e.reason === vscode.TextDocumentChangeReason.Redo;
+        const now = Date.now();
+        const counts = counter.add(e.contentChanges, now, undoRedo);
+        typed = counts.typed > 0;
+        edits.add(key, filePath(doc.uri), workspaceOf(doc.uri), counts, now);
       }
-      const undoRedo =
-        e.reason === vscode.TextDocumentChangeReason.Undo || e.reason === vscode.TextDocumentChangeReason.Redo;
-      const now = Date.now();
-      edits.add(key, filePath(doc.uri), workspaceOf(doc.uri), counter.add(e.contentChanges, now, undoRedo), now);
+      // Every change to a file you've typed in moves its lines, whoever made it.
+      let tracker = trackers.get(key);
+      if (!tracker && yours) {
+        tracker = new LineTracker();
+        trackers.set(key, tracker);
+      }
+      if (tracker) {
+        trackLines(tracker, e, typed);
+      }
     }),
 
-    vscode.workspace.onDidCloseTextDocument((doc) => counters.delete(doc.uri.toString())),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      const key = doc.uri.toString();
+      const r = cfg.enabled ? typedLines(doc, Date.now()) : undefined;
+      if (r) {
+        report(r);
+      }
+      counters.delete(key);
+      trackers.delete(key);
+    }),
     vscode.workspace.onDidSaveTextDocument(() => flush()),
 
     vscode.window.onDidChangeWindowState((state) => {

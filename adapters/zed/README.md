@@ -21,6 +21,10 @@ predictions, formatting, or the agent rewriting the file you have open. A file w
 typed nothing isn't recorded at all. As in VS Code, fewer than 20 keystrokes only count for
 a minute either side, and a held-down key counts 3 times, not 30 times a second.
 
+**Lines you typed**: as in VS Code, the language server follows each line of a file you
+type in and remembers how much of it you typed. A line that is at least half keystrokes is
+recorded (as a keyed hash) so a commit can tell your lines from the agent's.
+
 The language server writes these straight into the daemon's database, the way the Claude
 Code hooks do, so edits count even while the daemon isn't running.
 
@@ -66,9 +70,11 @@ your Claude Code hooks; the rest don't count yet.
 
 ## Privacy
 
-- **No file contents leave the language server.** Zed sends file contents to every language
-  server. This one keeps a copy of each open file in memory only to measure how much an edit
-  replaced, and never writes it anywhere.
+- **No file contents leave the language server, except the lines you typed, and those only
+  as keyed hashes.** Zed sends file contents to every language server. This one keeps a copy
+  of each open file in memory, to measure how much an edit replaced and to read the lines
+  you typed, and never writes it anywhere. The daemon's database keeps only a keyed hash of
+  each typed line, and only the count of them in each commit is uploaded.
 - **The file path goes to the daemon's database, which never stores it.** The daemon works
   out the project (the git repo's folder name, or the Zed project folder's) and the language
   from it, and stores only a keyed hash of the path.

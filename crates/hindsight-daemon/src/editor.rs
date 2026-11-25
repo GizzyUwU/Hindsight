@@ -11,6 +11,11 @@
 //!   and the typed share as `typed_permille`, so an edit is judged like a prompt: a few
 //!   typed characters reach only a minute (see `hindsight_core::attention`).
 //! * `review`: you spent a while looking at a diff you hadn't looked at yet.
+//! * `lines`: the text of lines you typed (mostly keystrokes, not pasted, completed or
+//!   written by the agent). Not an event: each line is key-hashed into the local
+//!   `typed_lines` table and the text dropped, so a commit can count which of its lines
+//!   are yours (see `claim_typed_lines` in `crate::db`). Nothing about them is uploaded but
+//!   that count.
 //!
 //! The extension sends the file's path so the daemon can name the project and language and
 //! key-hash the path. The path itself is never stored. It also says which editor it runs
@@ -41,6 +46,7 @@ const MAX_AGE_MIN: i64 = 10;
 pub enum ReportKind {
     Edit,
     Review,
+    Lines,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +72,50 @@ pub struct EditorReport {
     /// name is dropped.
     #[serde(default)]
     pub app: Option<String>,
+    /// `lines` reports only: the lines you typed, as they read now. Hashed, never stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+}
+
+/// Most lines in one `lines` report.
+pub const MAX_LINES: usize = 2_000;
+
+/// The keyed hashes of the lines a `lines` report says you typed (short lines left out, as
+/// commits leave them out), or why it was rejected.
+fn typed_line_hashes(
+    r: &EditorReport,
+    now: DateTime<Utc>,
+    hasher: &Hasher,
+) -> Result<(DateTime<Utc>, Vec<String>), &'static str> {
+    let ts = report_ts(r, now)?;
+    if r.typed_chars != 0 || r.other_chars != 0 {
+        return Err("a lines report has no character counts");
+    }
+    if r.lines.len() > MAX_LINES {
+        return Err("too many lines in one report");
+    }
+    let hashes = r
+        .lines
+        .iter()
+        .filter_map(|l| hook::tracked_line(l))
+        .filter(|l| l.chars().count() <= crate::typing::MAX_TYPED_LINE_CHARS)
+        .map(|l| hook::line_hash(hasher, l))
+        .collect();
+    Ok((ts, hashes))
+}
+
+fn report_ts(r: &EditorReport, now: DateTime<Utc>) -> Result<DateTime<Utc>, &'static str> {
+    let ts = match r.ts {
+        Some(ms) => Utc.timestamp_millis_opt(ms).single().ok_or("invalid ts")?,
+        None => now,
+    };
+    if ts > now + Duration::minutes(1) {
+        return Err("ts is in the future");
+    }
+    if ts < now - Duration::minutes(MAX_AGE_MIN) {
+        return Err("ts is too old");
+    }
+    Ok(ts)
 }
 
 /// The project a report belongs to: the file's git repo, else its workspace folder, else
@@ -83,21 +133,15 @@ fn project(r: &EditorReport) -> Option<String> {
         .or_else(|| dir.and_then(name))
 }
 
-/// Map a report to an event, or explain why it was rejected.
+/// Map an `edit` or `review` report to an event, or explain why it was rejected.
 pub fn to_event(
     r: &EditorReport,
     now: DateTime<Utc>,
     hasher: &Hasher,
 ) -> Result<Event, &'static str> {
-    let ts = match r.ts {
-        Some(ms) => Utc.timestamp_millis_opt(ms).single().ok_or("invalid ts")?,
-        None => now,
-    };
-    if ts > now + Duration::minutes(1) {
-        return Err("ts is in the future");
-    }
-    if ts < now - Duration::minutes(MAX_AGE_MIN) {
-        return Err("ts is too old");
+    let ts = report_ts(r, now)?;
+    if !r.lines.is_empty() {
+        return Err("only a lines report carries lines");
     }
 
     let mut meta = EventMeta::default();
@@ -117,6 +161,7 @@ pub fn to_event(
             }
             EventKind::DiffReviewed
         }
+        ReportKind::Lines => return Err("a lines report is not an event"),
     };
     meta.app = r
         .app
@@ -150,22 +195,39 @@ pub fn record(db: &Db, reports: &[EditorReport], now: DateTime<Utc>) -> Result<u
         )));
     }
     let hasher = db.hasher()?;
-    let mut events = reports
+    let (line_reports, event_reports): (Vec<_>, Vec<_>) =
+        reports.iter().partition(|r| r.kind == ReportKind::Lines);
+    let mut events = event_reports
         .iter()
         .map(|r| to_event(r, now, &hasher))
         .collect::<Result<Vec<_>, _>>()
         .map_err(ApiError::bad_request)?;
+    let typed = line_reports
+        .iter()
+        .map(|r| Ok((project(r), typed_line_hashes(r, now, &hasher)?)))
+        .collect::<Result<Vec<_>, &'static str>>()
+        .map_err(ApiError::bad_request)?;
     // An untitled buffer, or a file outside any folder: the project you were last in.
-    if events.iter().any(|e| e.project.is_none()) {
-        let recent = db.recent_project(now - Duration::minutes(PROJECT_LOOKBACK_MIN))?;
-        for e in events.iter_mut().filter(|e| e.project.is_none()) {
-            e.project = recent.clone();
-        }
+    let recent =
+        if events.iter().any(|e| e.project.is_none()) || typed.iter().any(|(p, _)| p.is_none()) {
+            db.recent_project(now - Duration::minutes(PROJECT_LOOKBACK_MIN))?
+        } else {
+            None
+        };
+    for e in events.iter_mut().filter(|e| e.project.is_none()) {
+        e.project = recent.clone();
     }
     for e in &events {
         db.insert_event(e)?;
     }
-    Ok(events.len())
+    for (p, (ts, hashes)) in &typed {
+        if let Some(p) = p.as_ref().or(recent.as_ref()) {
+            if !hashes.is_empty() {
+                db.add_typed_lines(p, hashes, *ts)?;
+            }
+        }
+    }
+    Ok(events.len() + typed.len())
 }
 
 #[cfg(test)]
@@ -260,6 +322,51 @@ mod tests {
         }));
         assert_eq!(project(&r).as_deref(), Some("myrepo"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typed_lines_are_hashed_into_the_project_and_claimed_by_a_commit() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("hs-lines-{}", uuid::Uuid::now_v7()));
+        let repo = dir.join("myrepo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let file = repo.join("src").join("a.rs");
+        let r = report(json!({
+            "kind": "lines", "file": file.to_string_lossy(),
+            "lines": ["let typed_by_hand = 42;", "short", "    let also_typed = true;"]
+        }));
+        assert_eq!(record(&db, &[r], Utc::now()).ok(), Some(1));
+        // Not an event: nothing to upload.
+        assert!(db
+            .recent_project(Utc::now() - Duration::hours(1))
+            .unwrap()
+            .is_none());
+        let hasher = db.hasher().unwrap();
+        let h = |l: &str| hook::line_hash(&hasher, l);
+        let commit = [
+            h("let typed_by_hand = 42;"),
+            h("let also_typed = true;"),
+            h("let the_agent_wrote_this = 1;"),
+        ];
+        assert_eq!(db.claim_typed_lines("myrepo", &commit).unwrap(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lines_only_travel_in_lines_reports() {
+        let db = Db::open_in_memory().unwrap();
+        let bad = [
+            json!({"kind": "edit", "typed_chars": 1, "lines": ["let x = something();"]}),
+            json!({"kind": "lines", "typed_chars": 1, "lines": ["let x = something();"]}),
+        ];
+        for b in bad {
+            assert!(record(&db, &[report(b)], Utc::now()).is_err());
+        }
+        let many: Vec<String> = (0..=MAX_LINES)
+            .map(|i| format!("let line_{i} = 0;"))
+            .collect();
+        let r = report(json!({"kind": "lines", "lines": many}));
+        assert!(record(&db, &[r], Utc::now()).is_err());
     }
 
     #[test]

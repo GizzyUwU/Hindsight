@@ -2,8 +2,12 @@
 //! server (`crate::lsp`). The same rules as the VS Code extension's
 //! `adapters/vscode/src/typing.ts` and `EditBatch`, so an hour typed in either editor counts
 //! the same.
+//!
+//! [`LineTracker`] goes one step further and remembers which lines you typed, so a commit
+//! can tell your lines from the agent's (see `claim_typed_lines` in `crate::db`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 
 use crate::editor::{EditorReport, ReportKind};
 
@@ -31,7 +35,7 @@ pub const REPEAT_GAP_MS: i64 = 150;
 /// ...so only this many in a row count. Enough for `///` or `===`, not a held key.
 pub const REPEAT_ALLOWED: u32 = 3;
 
-fn visible_len(text: &str) -> usize {
+pub fn visible_len(text: &str) -> usize {
     text.chars().filter(|c| !c.is_whitespace()).count()
 }
 
@@ -114,6 +118,169 @@ impl KeystrokeCounter {
     }
 }
 
+/// A line is reported as typed only if at least this share of it was typed (as a fraction):
+/// the rest pasted, completed or written by the agent.
+const TYPED_SHARE_MIN: (u64, u64) = (1, 2);
+/// Longest line reported; longer ones are minified or generated, not typed.
+pub const MAX_TYPED_LINE_CHARS: usize = 2_000;
+/// Most lines reported for one document at a time; the rest go next time.
+pub const MAX_TYPED_LINES: usize = 1_000;
+
+/// One change to a document, located by line: lines `start_line..=end_line` of the
+/// document as it was are replaced, from somewhere in the first to somewhere in the last.
+#[derive(Debug, Clone, Copy)]
+pub struct LineEdit<'a> {
+    pub start_line: usize,
+    pub end_line: usize,
+    pub text: &'a str,
+    /// Characters it replaced.
+    pub replaced: usize,
+    /// Visible characters the first line keeps before the change, and the last line keeps
+    /// after it, when the editor can tell. They decide how a line split in two shares what
+    /// was known about it; without them the second half starts with nothing known.
+    pub around: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LineState {
+    /// Visible characters typed into the line, and put there some other way.
+    typed: u64,
+    other: u64,
+    /// A hash of the text last reported for this line.
+    sent: Option<u64>,
+}
+
+impl LineState {
+    fn is_typed(&self) -> bool {
+        let (num, den) = TYPED_SHARE_MIN;
+        self.typed > 0 && self.typed * den >= (self.typed + self.other) * num
+    }
+}
+
+/// Which lines of one document you typed. Every change to the document goes through
+/// [`Self::apply`], typed or not, so lines keep their history as lines above them come
+/// and go. A line nothing is known about (it was there before the editor opened the file)
+/// is never reported.
+#[derive(Debug, Default)]
+pub struct LineTracker {
+    lines: BTreeMap<usize, LineState>,
+}
+
+fn text_hash(text: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+impl LineTracker {
+    /// Apply one change. `typed`: it was a counted keystroke (see [`KeystrokeCounter`]).
+    pub fn apply(&mut self, e: &LineEdit, typed: bool) {
+        let (s, end) = (e.start_line, e.end_line.max(e.start_line));
+        let pieces: Vec<&str> = e.text.split('\n').collect();
+        let k = pieces.len() - 1;
+
+        // The lines it replaced become one, minus what it removed, in proportion: the
+        // characters removed could be typed ones or not.
+        let mut replaced = self.lines.split_off(&s);
+        let below = replaced.split_off(&(end + 1));
+        let mut merged = LineState {
+            sent: replaced.get(&s).and_then(|l| l.sent),
+            ..LineState::default()
+        };
+        for l in replaced.values() {
+            merged.typed += l.typed;
+            merged.other += l.other;
+        }
+        let total = merged.typed + merged.other;
+        let removed = e.replaced as u64;
+        // Removing nothing from nothing lands here too, so `total` is never 0 below.
+        if removed >= total {
+            (merged.typed, merged.other) = (0, 0);
+        } else {
+            let (t, o) = (merged.typed, merged.other);
+            merged.typed -= removed * t / total;
+            merged.other -= removed * o / total;
+        }
+
+        // A line split in two shares what is known about it by how much of it each half
+        // keeps.
+        let mut head = merged;
+        let mut tail = LineState::default();
+        if k > 0 {
+            if let Some((pre, suf)) = e.around.filter(|(p, s)| p + s > 0) {
+                let (pre, suf) = (pre as u64, suf as u64);
+                tail.typed = merged.typed * suf / (pre + suf);
+                tail.other = merged.other * suf / (pre + suf);
+                head.typed -= tail.typed;
+                head.other -= tail.other;
+            }
+        }
+        let mut put = |line: usize, mut st: LineState, piece: &str| {
+            let v = visible_len(piece) as u64;
+            if typed {
+                st.typed += v;
+            } else {
+                st.other += v;
+            }
+            if st.typed + st.other > 0 {
+                self.lines.insert(line, st);
+            }
+        };
+        put(s, head, pieces[0]);
+        for (i, piece) in pieces.iter().enumerate().take(k).skip(1) {
+            put(s + i, LineState::default(), piece);
+        }
+        if k > 0 {
+            put(s + k, tail, pieces[k]);
+        }
+
+        // Lines below move up or down.
+        let delta = k as i64 - (end - s) as i64;
+        for (line, st) in below {
+            let moved = line as i64 + delta;
+            if moved >= 0 {
+                self.lines.insert(moved as usize, st);
+            }
+        }
+    }
+
+    /// Forget everything: the whole document was replaced.
+    pub fn clear(&mut self) {
+        self.lines.clear();
+    }
+
+    /// Nothing is known about any line.
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// The text of lines you mostly typed, trimmed, that changed since they were last
+    /// reported, marking them reported. `line(i)` is line `i` of the document now.
+    pub fn take_typed<'t>(&mut self, line: impl Fn(usize) -> Option<&'t str>) -> Vec<String> {
+        let mut out = Vec::new();
+        for (&i, st) in self.lines.iter_mut() {
+            if out.len() >= MAX_TYPED_LINES {
+                break;
+            }
+            if !st.is_typed() {
+                continue;
+            }
+            let Some(text) = line(i).and_then(crate::hook::tracked_line) else {
+                continue;
+            };
+            if text.chars().count() > MAX_TYPED_LINE_CHARS {
+                continue;
+            }
+            let h = text_hash(text);
+            if st.sent != Some(h) {
+                st.sent = Some(h);
+                out.push(text.to_string());
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug)]
 struct Pending {
     file: Option<String>,
@@ -172,6 +339,7 @@ impl EditBatch {
                 other_chars: p.other,
                 // Only the Zed language server batches edits here.
                 app: Some("Zed".into()),
+                lines: Vec::new(),
             })
             .collect()
     }
@@ -247,6 +415,154 @@ mod tests {
             })
             .sum();
         assert_eq!(typed, 8);
+    }
+
+    /// Type `text` into line `line` one character at a time, a keystroke each.
+    fn type_into(t: &mut LineTracker, line: usize, text: &str) {
+        for ch in text.chars() {
+            let s = ch.to_string();
+            t.apply(
+                &LineEdit {
+                    start_line: line,
+                    end_line: line,
+                    text: &s,
+                    replaced: 0,
+                    around: None,
+                },
+                true,
+            );
+        }
+    }
+
+    fn insert(line: usize, text: &str) -> LineEdit<'_> {
+        LineEdit {
+            start_line: line,
+            end_line: line,
+            text,
+            replaced: 0,
+            around: Some((0, 0)),
+        }
+    }
+
+    #[test]
+    fn typed_lines_are_reported_once_until_they_change() {
+        let mut t = LineTracker::default();
+        type_into(&mut t, 0, "let total = price * count;");
+        let now = |text: &'static str| move |i: usize| (i == 0).then_some(text);
+        assert_eq!(
+            t.take_typed(now("let total = price * count;")),
+            ["let total = price * count;"]
+        );
+        assert!(t.take_typed(now("let total = price * count;")).is_empty());
+        type_into(&mut t, 0, "amount");
+        assert_eq!(
+            t.take_typed(now("let total = price * amount;")),
+            ["let total = price * amount;"]
+        );
+    }
+
+    #[test]
+    fn pasted_and_agent_written_lines_are_not_yours() {
+        let mut t = LineTracker::default();
+        // A paste of three lines: none of them typed.
+        t.apply(
+            &insert(0, "fn pasted_function() {\n    do_the_thing();\n}\n"),
+            false,
+        );
+        let doc = ["fn pasted_function() {", "    do_the_thing();", "}", ""];
+        assert!(t.take_typed(|i| doc.get(i).copied()).is_empty());
+
+        // A line you typed, then rewritten by the agent: its own text now.
+        let mut t = LineTracker::default();
+        type_into(&mut t, 0, "let mine = compute(a, b);");
+        t.apply(
+            &LineEdit {
+                start_line: 0,
+                end_line: 0,
+                text: "let theirs = compute_all(a, b, c);",
+                replaced: 25,
+                around: None,
+            },
+            false,
+        );
+        assert!(t
+            .take_typed(|_| Some("let theirs = compute_all(a, b, c);"))
+            .is_empty());
+
+        // Typed a little, then accepted a long inline suggestion: not yours.
+        let mut t = LineTracker::default();
+        type_into(&mut t, 0, "let x");
+        t.apply(&insert(0, " = suggested_by_the_editor(42);"), false);
+        assert!(t
+            .take_typed(|_| Some("let x = suggested_by_the_editor(42);"))
+            .is_empty());
+
+        // Typed most of it, completed a short name: yours.
+        let mut t = LineTracker::default();
+        type_into(&mut t, 0, "let value = ");
+        t.apply(&insert(0, "compute"), false);
+        type_into(&mut t, 0, "(left, right);");
+        assert_eq!(
+            t.take_typed(|_| Some("let value = compute(left, right);")),
+            ["let value = compute(left, right);"]
+        );
+    }
+
+    #[test]
+    fn typed_lines_move_with_lines_added_and_removed_above() {
+        let mut t = LineTracker::default();
+        type_into(&mut t, 5, "let typed_here = 1;");
+        // Three lines pasted above it, then the first two deleted.
+        t.apply(&insert(0, "a\nb\nc\n"), false);
+        t.apply(
+            &LineEdit {
+                start_line: 0,
+                end_line: 2,
+                text: "",
+                replaced: 4,
+                around: Some((0, 0)),
+            },
+            false,
+        );
+        let line = |i| (i == 6).then_some("let typed_here = 1;");
+        assert_eq!(t.take_typed(line), ["let typed_here = 1;"]);
+    }
+
+    #[test]
+    fn enter_at_the_end_of_a_typed_line_starts_a_fresh_one() {
+        let mut t = LineTracker::default();
+        type_into(&mut t, 0, "let first_line = 1;");
+        // Enter, with indentation: the new line knows nothing yet.
+        t.apply(
+            &LineEdit {
+                around: Some((16, 0)),
+                ..insert(0, "\n    ")
+            },
+            true,
+        );
+        // Pasting into it doesn't make it yours.
+        t.apply(&insert(1, "let pasted_line = 2;"), false);
+        let doc = ["let first_line = 1;", "    let pasted_line = 2;"];
+        assert_eq!(
+            t.take_typed(|i| doc.get(i).copied()),
+            ["let first_line = 1;"]
+        );
+    }
+
+    #[test]
+    fn a_typed_line_split_in_two_stays_yours() {
+        let mut t = LineTracker::default();
+        type_into(&mut t, 0, "let a_value = 1; let b_value = 2;");
+        // Enter in the middle: both halves keep their share.
+        t.apply(
+            &LineEdit {
+                around: Some((13, 13)),
+                ..insert(0, "\n")
+            },
+            true,
+        );
+        let doc = ["let a_value = 1;", "let b_value = 2;"];
+        assert_eq!(t.take_typed(|i| doc.get(i).copied()), doc);
     }
 
     #[test]

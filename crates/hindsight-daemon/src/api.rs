@@ -233,8 +233,10 @@ async fn post_note(
     Ok(Json(serde_json::json!({ "recorded": true })))
 }
 
-/// A manual marker that says "I am here and working". No screen capture, ever. When the
-/// project's repo is known it also notes the branch, commit and how many files are changed.
+/// A manual marker that says "I am here and working". When the project's repo is known it
+/// also notes the branch, commit and how many files are changed. The desktop app keeps a
+/// picture of the screen next to it, on this computer only: the event never carries one.
+/// Answers with the event's time (`ts`, ms), which names that picture.
 async fn post_snapshot(State(s): State<AppState>) -> ApiResult<serde_json::Value> {
     let mut event = checkin_event(&s.db, CheckinKind::Snapshot, "")?;
     let root = match &event.project {
@@ -259,7 +261,9 @@ async fn post_snapshot(State(s): State<AppState>) -> ApiResult<serde_json::Value
     }
     s.db.insert_event(&event)?;
     s.history.invalidate();
-    Ok(Json(serde_json::json!({ "recorded": true })))
+    Ok(Json(
+        serde_json::json!({ "recorded": true, "ts": event.ts.timestamp_millis() }),
+    ))
 }
 
 async fn post_snooze(

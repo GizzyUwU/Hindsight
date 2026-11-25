@@ -343,6 +343,9 @@ fn git_hook() -> Result<()> {
     let cfg = Config::load()?;
     let cwd = std::env::current_dir()?;
     let root = git::repo_root(&cwd).unwrap_or(cwd);
+    if git::rebasing(&root) {
+        return Ok(()); // a replay of commits already recorded
+    }
     // Claude Code's shell sets CLAUDECODE and OpenCode's sets OPENCODE_SESSION_ID: then the
     // agent made this commit, not you.
     let agent = git::agent_from_env(|name| std::env::var_os(name).is_some());
@@ -350,16 +353,17 @@ fn git_hook() -> Result<()> {
     let db = Db::open(&cfg.db_path())?;
     if let Some(p) = &event.project {
         db.upsert_repo(p, &root.to_string_lossy())?;
-        // Who wrote the lines this commit adds: the agent (its editing tools left a keyed
-        // hash of each line) or not. Lines and hashes stay here; only the counts are kept.
+        // Who wrote the lines this commit adds: you, only if you typed them in an editor
+        // with the Hindsight extension (it left a keyed hash of each line you typed).
+        // Everything else (the agent's edits and shell commands, pastes, generated code)
+        // isn't yours. Lines and hashes stay here; only the counts are kept.
         if let Some(lines) = git::added_lines(&root) {
             let hasher = db.hasher()?;
             let hashes: Vec<String> = lines.iter().map(|l| hook::line_hash(&hasher, l)).collect();
-            let agent = db.agent_written(p, &hashes)?;
-            let by_agent = hashes.iter().filter(|h| agent.contains(*h)).count();
+            let typed = db.claim_typed_lines(p, &hashes)?;
             let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-            event.meta.agent_lines = Some(count(by_agent));
-            event.meta.own_lines = Some(count(hashes.len() - by_agent));
+            event.meta.typed_lines = Some(count(typed));
+            event.meta.agent_lines = Some(count(hashes.len() - typed));
         }
     }
     event.check_text().map_err(|e| anyhow::anyhow!(e))?;
