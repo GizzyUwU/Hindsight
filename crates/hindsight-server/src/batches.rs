@@ -15,7 +15,7 @@ use hindsight_core::api::{
     ServerHead, UploadRequest, UploadResponse, MAX_UPLOAD_BATCHES, MAX_UPLOAD_EVENTS,
 };
 use hindsight_core::chain::{self, Batch, ChainError, Hash, GENESIS};
-use hindsight_core::event::{Event, Source};
+use hindsight_core::event::{Event, EventKind, Source};
 use hindsight_core::rollup::RECOMPUTE_DAYS;
 use hindsight_core::SCHEMA_VERSION;
 use sqlx::{Postgres, Transaction};
@@ -35,7 +35,60 @@ const MAX_CLOCK_AHEAD: Duration = Duration::days(1);
 const MAX_PROJECT_LEN: usize = 512;
 const MAX_SHORT_LEN: usize = 128;
 
+/// No Hindsight client existed before 2026-01-01 UTC, so an older event is forged. Without
+/// this floor, one event dated 1970 would make the server recompute 56 years of days.
+pub const EARLIEST_EVENT_MS: i64 = 1_767_225_600_000;
+
+/// Ceilings for the numbers an event carries. Real values are orders of magnitude below:
+/// they are here so forged counts can't overflow the sums behind stats and costs.
+const MAX_RUN_TOKENS: u64 = 10_000_000_000;
+const MAX_LINES: u32 = 100_000_000;
+const MAX_TEXT_LEN: u32 = 10_000_000;
+const MAX_DURATION_MS: u64 = 7 * 24 * 3_600_000;
+
+/// Numbers no real client sends: out-of-range counts, or token counts on anything but the
+/// finished run they describe.
+fn check_numbers(e: &Event) -> Result<(), &'static str> {
+    let m = &e.meta;
+    if m.typed_permille.is_some_and(|p| p > 1000) {
+        return Err("typed_permille is over 1000");
+    }
+    if m.text_len.is_some_and(|n| n > MAX_TEXT_LEN) {
+        return Err("text_len is out of range");
+    }
+    if m.duration_ms.is_some_and(|n| n > MAX_DURATION_MS) {
+        return Err("duration_ms is out of range");
+    }
+    let lines = [
+        m.lines_added,
+        m.lines_removed,
+        m.files_changed,
+        m.agent_lines,
+        m.own_lines,
+        m.typed_lines,
+    ];
+    if lines.into_iter().flatten().any(|n| n > MAX_LINES) {
+        return Err("a line or file count is out of range");
+    }
+    let tokens = [
+        m.input_tokens,
+        m.output_tokens,
+        m.cache_read_tokens,
+        m.cache_write_tokens,
+    ];
+    if tokens.iter().any(Option::is_some) && e.kind != EventKind::AgentRunFinished {
+        return Err("token counts may only be on a finished agent run");
+    }
+    if tokens.into_iter().flatten().any(|n| n > MAX_RUN_TOKENS) {
+        return Err("a token count is out of range");
+    }
+    Ok(())
+}
+
 /// Check one event's shape. Unknown fields were already rejected while parsing.
+///
+/// Everything here is something no genuine client produces, so the whole upload is refused
+/// (and the device's chain stops until it is fixed).
 pub fn validate_event(e: &Event, now: DateTime<Utc>) -> Result<(), String> {
     if e.schema_version != SCHEMA_VERSION {
         return Err(format!(
@@ -46,8 +99,12 @@ pub fn validate_event(e: &Event, now: DateTime<Utc>) -> Result<(), String> {
     if e.ts > now + MAX_CLOCK_AHEAD {
         return Err(format!("event {} is dated in the future", e.id));
     }
+    if e.ts.timestamp_millis() < EARLIEST_EVENT_MS {
+        return Err(format!("event {} is dated before Hindsight existed", e.id));
+    }
     e.check_text()
         .map_err(|why| format!("event {}: {why}", e.id))?;
+    check_numbers(e).map_err(|why| format!("event {}: {why}", e.id))?;
     let too_long = |v: &Option<String>, max: usize| v.as_ref().is_some_and(|s| s.len() > max);
     let m = &e.meta;
     if too_long(&e.project, MAX_PROJECT_LEN)
@@ -375,6 +432,50 @@ mod tests {
         e.project = Some("hindsight".into());
         e.meta.tool_name = Some("x".repeat(MAX_SHORT_LEN + 1));
         assert!(validate_event(&e, now()).is_err());
+    }
+
+    #[test]
+    fn rejects_events_from_before_hindsight_existed() {
+        let mut e = ev(0);
+        assert!(validate_event(&e, now()).is_err());
+        e.ts = DateTime::from_timestamp_millis(EARLIEST_EVENT_MS).unwrap();
+        assert_eq!(validate_event(&e, now()), Ok(()));
+    }
+
+    #[test]
+    fn rejects_numbers_no_client_sends() {
+        let base = ev(1_799_999_000);
+        let check = |f: &dyn Fn(&mut Event)| {
+            let mut e = base.clone();
+            f(&mut e);
+            validate_event(&e, now())
+        };
+        assert!(check(&|e| e.meta.typed_permille = Some(1001)).is_err());
+        assert!(check(&|e| e.meta.text_len = Some(MAX_TEXT_LEN + 1)).is_err());
+        assert!(check(&|e| e.meta.duration_ms = Some(u64::MAX)).is_err());
+        assert!(check(&|e| e.meta.lines_added = Some(u32::MAX)).is_err());
+        // Tokens belong on a finished run, and only in sane amounts.
+        assert!(check(&|e| e.meta.output_tokens = Some(100)).is_err());
+        let finished = |e: &mut Event| {
+            e.kind = EventKind::AgentRunFinished;
+            e.meta.output_tokens = Some(2_000);
+            e.meta.cache_read_tokens = Some(40_000_000);
+        };
+        assert_eq!(check(&finished), Ok(()));
+        assert!(check(&|e| {
+            finished(e);
+            e.meta.input_tokens = Some(u64::MAX);
+        })
+        .is_err());
+        // Real values pass.
+        assert_eq!(
+            check(&|e| {
+                e.meta.typed_permille = Some(1000);
+                e.meta.text_len = Some(5_000);
+                e.meta.duration_ms = Some(90_000);
+            }),
+            Ok(())
+        );
     }
 
     #[test]

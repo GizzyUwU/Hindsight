@@ -888,3 +888,118 @@ async fn migrations_device_flow_uploads_and_stats() {
 
     db.drop().await;
 }
+
+#[tokio::test]
+async fn forged_events_are_refused_or_left_uncredited() {
+    let Ok(base_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping Postgres integration test");
+        return;
+    };
+    let db = TestDb::create(&base_url).await;
+    hindsight_server::prepare_database(&db.pool)
+        .await
+        .expect("migrations");
+    let cfg = Config::for_tests(db.url.clone());
+    let attention = cfg.attention();
+    let state = AppState::new(db.pool.clone(), cfg).unwrap();
+    let app = hindsight_server::router(state);
+
+    let (user_id,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO users (hca_id, username) VALUES ('ident!forger', 'forger') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let key = "hsd_forger_device_key";
+    sqlx::query("INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, 'pc', $2)")
+        .bind(user_id)
+        .bind(blake3::hash(key.as_bytes()).as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let upload = |seq: u64, prev, events: Vec<Event>| {
+        let batch = Batch::seal(seq, prev, events);
+        let body = json!({"schema_version": 1, "batches": [WireBatch::from(&batch)]});
+        (batch.hash, body)
+    };
+    // Five minutes of editing, one edit every 20 seconds, starting at `from`.
+    let editing = |from: chrono::DateTime<Utc>| -> Vec<Event> {
+        (0..16)
+            .map(|i| {
+                Event::new(
+                    from + Duration::seconds(20 * i),
+                    Source::Editor,
+                    EventKind::EditorActivity,
+                )
+                .with_project(Some("farm".into()))
+            })
+            .collect()
+    };
+    let credited = |from: chrono::DateTime<Utc>, to: chrono::DateTime<Utc>| {
+        let pool = db.pool.clone();
+        async move {
+            let (s,): (i64,) = sqlx::query_as(
+                "SELECT COALESCE(SUM(hands_on_s + watching_s), 0)::bigint FROM credited_minutes
+                 WHERE minute >= $1 AND minute < $2",
+            )
+            .bind(from)
+            .bind(to)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            s
+        }
+    };
+
+    // --- numbers no client sends: the upload is refused and the chain doesn't move ------
+    let mut forged = Event::new(Utc::now(), Source::ClaudeCode, EventKind::ToolUsed);
+    forged.meta.output_tokens = Some(u64::MAX);
+    let (_, body) = upload(1, GENESIS, vec![forged]);
+    let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    let ancient = Event::new(
+        chrono::DateTime::from_timestamp(0, 0).unwrap(),
+        Source::Editor,
+        EventKind::EditorActivity,
+    );
+    let (_, body) = upload(1, GENESIS, vec![ancient]);
+    let (st, _) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // --- real editing an hour ago is credited --------------------------------------------
+    let hour_ago = chrono::DateTime::from_timestamp(minute_ago(60), 0).unwrap();
+    let (h1, body) = upload(1, GENESIS, editing(hour_ago));
+    let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(
+        credited(hour_ago, hour_ago + Duration::minutes(10)).await,
+        300
+    );
+
+    // --- the same editing dated three hours ahead: stored, never credited ----------------
+    let ahead = hour_ago + Duration::hours(4);
+    let (_, body) = upload(2, h1, editing(ahead));
+    let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["accepted_events"], 16);
+    assert_eq!(credited(ahead, ahead + Duration::minutes(10)).await, 0);
+    // Even once that time has come (recomputed as if it were then), it earns nothing.
+    let later = ahead + Duration::minutes(30);
+    hindsight_server::credit::recompute(
+        &db.pool,
+        user_id,
+        &[(ahead - Duration::minutes(1), later)],
+        &attention,
+        later,
+    )
+    .await
+    .unwrap();
+    assert_eq!(credited(ahead, ahead + Duration::minutes(10)).await, 0);
+    // The honest hour is untouched.
+    assert_eq!(
+        credited(hour_ago, hour_ago + Duration::minutes(10)).await,
+        300
+    );
+
+    db.drop().await;
+}

@@ -22,6 +22,11 @@ use crate::auth::DeviceAuth;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
+/// How far ahead of its batch's arrival an event may be dated and still be credited: room
+/// for a clock that is a little fast. A real event can only be reported after it happens, so
+/// anything later earns nothing (it is still stored).
+pub const CLOCK_TOLERANCE: Duration = Duration::minutes(5);
+
 /// Events loaded from before a span, so agent runs that started earlier are complete. It is
 /// also how far back a new event can change credit (by ending a run that began earlier).
 const LOOKBEHIND: Duration = Duration::hours(6);
@@ -133,21 +138,25 @@ async fn load_events(
     user_id: Uuid,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
-) -> AppResult<DeviceEvents> {
+) -> sqlx::Result<DeviceEvents> {
     let rows: Vec<(Uuid, SqlJson<Event>)> = sqlx::query_as(
         // An event two devices uploaded (a re-login re-uploads the whole history, a copied
         // data folder uploads it again from another device) counts once, on the device that
-        // registered first.
+        // registered first. An event that reached the server before it happened earns
+        // nothing (see [`CLOCK_TOLERANCE`]).
         "SELECT device_id, body FROM (
-             SELECT DISTINCT ON (id) device_id, body, ts FROM events
-             WHERE user_id = $1 AND ts >= $2 AND ts < $3
-             ORDER BY id, device_id
+             SELECT DISTINCT ON (e.id) e.device_id, e.body, e.ts FROM events e
+             JOIN chain_batches b ON b.device_id = e.device_id AND b.seq = e.batch_seq
+             WHERE e.user_id = $1 AND e.ts >= $2 AND e.ts < $3
+               AND e.ts <= b.received_at + make_interval(secs => $4)
+             ORDER BY e.id, e.device_id
          ) e
          ORDER BY ts",
     )
     .bind(user_id)
     .bind(from)
     .bind(to)
+    .bind(CLOCK_TOLERANCE.num_seconds() as f64)
     .fetch_all(conn)
     .await?;
     // Number the devices in this result; only "same device or not" matters.
@@ -160,6 +169,19 @@ async fn load_events(
             })
             .collect(),
     ))
+}
+
+/// The events of `user_id` in `[from, to)` that crediting counts, from all their devices,
+/// in time order.
+pub async fn credited_events(
+    pool: &PgPool,
+    user_id: Uuid,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> sqlx::Result<Vec<Event>> {
+    let mut conn = pool.acquire().await?;
+    let events = load_events(&mut conn, user_id, from, to).await?;
+    Ok(events.0.into_iter().map(|(_, e)| e).collect())
 }
 
 /// Recompute and replace the stored minutes of `user_id` in `ranges`.
@@ -273,7 +295,8 @@ async fn recompute_span(
 
 /// How the server picks the events it credits, on top of [`attention::RULES_VERSION`].
 /// 2: an event uploaded by two devices counts once.
-const SERVER_LOGIC_VERSION: u32 = 2;
+/// 3: an event that reached the server before it happened earns nothing.
+const SERVER_LOGIC_VERSION: u32 = 3;
 
 /// The rules stored minutes are credited with: the logic versions and the configured
 /// windows. Any difference means stored minutes may be wrong.

@@ -142,8 +142,11 @@ async fn device_days(
     let mut computed: HashMap<String, DayRollup> = HashMap::new();
     if let (Some(lo), Some(hi)) = (missing.first(), missing.last()) {
         let events: Vec<Event> = sqlx::query_as::<_, (SqlJson<Event>,)>(
+            // Like crediting, leaves out events that reached the server before they happened.
             "SELECT e.body FROM events e
+             JOIN chain_batches b ON b.device_id = e.device_id AND b.seq = e.batch_seq
              WHERE e.user_id = $4 AND e.device_id = $1 AND e.ts >= $2 AND e.ts < $3
+               AND e.ts <= b.received_at + make_interval(secs => $6)
                AND NOT EXISTS (
                    SELECT 1 FROM events o
                    WHERE o.user_id = $4 AND o.id = e.id AND o.device_id <> e.device_id
@@ -155,6 +158,7 @@ async fn device_days(
         .bind(hi.end + LOOKAHEAD)
         .bind(c.user_id)
         .bind(c.viewer)
+        .bind(crate::credit::CLOCK_TOLERANCE.num_seconds() as f64)
         .fetch_all(pool)
         .await?
         .into_iter()
