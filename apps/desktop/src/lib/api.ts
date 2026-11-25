@@ -228,7 +228,40 @@ export const daemonInfo = () => invoke<DaemonInfo>('daemon_info');
 /** Starts the installed daemon if it isn't running; true if it was started. */
 export const startDaemon = () => invoke<boolean>('start_daemon');
 
-export const onBytePrompt = (cb: (p: BytePrompt) => void): Promise<UnlistenFn> =>
+// ---- account (daemon `account.rs`) ----
+
+/** Where a sign in from Settings stands; a finished one shows as `logged_in` in the status. */
+export type LoginState =
+  | { state: 'idle' }
+  | { state: 'waiting'; user_code: string; verification_uri: string; expires_at: string }
+  | { state: 'failed'; error: string };
+
+export interface SignedOut {
+  /** The last upload went through. */
+  synced: boolean;
+  /** The server ended this computer's key. */
+  revoked: boolean;
+  /** Events only on this computer; they upload after the next sign in. */
+  pending_events: number;
+}
+
+export interface SyncResult {
+  uploaded_events: number;
+  uploaded_batches: number;
+}
+
+/** Gets a sign-in code; the daemon opens the approval page in the browser. */
+export const loginStart = () => invoke<LoginState>('login_start');
+export const loginState = () => invoke<LoginState>('login_state');
+export const loginOpen = () => invoke<void>('login_open');
+export const loginCancel = () => invoke<void>('login_cancel');
+export const logout = () => invoke<SignedOut>('logout');
+export const syncNow = () => invoke<SyncResult>('sync_now');
+/** Null when this build can't start at login (a development build). */
+export const getStartAtLogin = () => invoke<boolean | null>('get_start_at_login');
+export const setStartAtLogin = (on: boolean) => invoke<boolean>('set_start_at_login', { on });
+
+export const onBytePrompt =(cb: (p: BytePrompt) => void): Promise<UnlistenFn> =>
   listen<BytePrompt>('byte:prompt', (e) => cb(e.payload));
 
 /** `3725` -> `1h 02m`; `540` -> `9m`; `0` -> `0m`. */

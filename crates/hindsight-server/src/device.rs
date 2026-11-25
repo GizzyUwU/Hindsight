@@ -17,7 +17,7 @@ use hindsight_core::api::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::auth::{hash_token, random_hex, OptionalSession};
+use crate::auth::{hash_token, random_hex, DeviceAuth, OptionalSession};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -103,6 +103,16 @@ pub async fn code(
         }
     }
     Err(AppError::internal("could not allocate a user code"))
+}
+
+/// `POST /api/v1/device/revoke`: a device signing out ends its own key. What it uploaded
+/// stays and keeps counting; the key just stops working.
+pub async fn revoke(State(s): State<AppState>, auth: DeviceAuth) -> AppResult<StatusCode> {
+    sqlx::query("UPDATE devices SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
+        .bind(auth.device_id)
+        .execute(&s.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn device_error(error: DeviceTokenError) -> Response {

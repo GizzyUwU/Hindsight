@@ -29,6 +29,8 @@ use crate::history::{Settings, SETTINGS_CHANGED_KEY};
 /// Once a minute, so the server (and any page built on it) is never more than a minute behind.
 pub const SYNC_INTERVAL: StdDuration = StdDuration::from_secs(60);
 
+static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Where the last rules the server sent are kept.
 const RULES_KEY: &str = "credit_rules";
 
@@ -84,6 +86,9 @@ pub async fn sync_once(
     cfg: &Config,
     client: &reqwest::Client,
 ) -> Result<Option<SyncOutcome>> {
+    // The minute loop, the recap and Sync now all sync; one at a time, so two never
+    // upload the same batches over each other.
+    let _one_at_a_time = SYNC_LOCK.lock().await;
     db.seal_pending().context("sealing batch")?;
 
     let Some(device) = Device::load(cfg) else {

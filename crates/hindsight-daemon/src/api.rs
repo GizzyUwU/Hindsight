@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::config::{Config, Device};
 use crate::db::Db;
 use crate::history::{self, HistoryPayload, Settings};
-use crate::{byte, editor, git, recap, sync, wakatime};
+use crate::{account, byte, editor, git, recap, sync, wakatime};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -36,6 +36,7 @@ pub struct AppState {
     pub started: Instant,
     pub today: Arc<recap::Today>,
     pub history: Arc<history::History>,
+    pub account: Arc<account::Account>,
 }
 
 /// Errors surfaced to API clients. Internal details are logged, not returned.
@@ -76,6 +77,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/connections", get(get_connections))
         .route("/v1/settings", get(get_settings).post(post_settings))
         .route("/v1/byte/next", get(byte_next))
+        .route("/v1/login", get(get_login).post(post_login))
+        .route("/v1/login/open", post(post_login_open))
+        .route("/v1/login/cancel", post(post_login_cancel))
+        .route("/v1/logout", post(post_logout))
+        .route("/v1/sync", post(post_sync))
         .merge(wakatime::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .with_state(state)
@@ -304,6 +310,101 @@ async fn post_settings(
     req.save(&s.db)?;
     s.history.invalidate();
     Ok(Json(Settings::load(&s.db)?))
+}
+
+// ---- account: sign in, sign out, sync now (`account`) ------------------------------------
+
+async fn get_login(State(s): State<AppState>) -> ApiResult<account::LoginState> {
+    Ok(Json(s.account.state()))
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct LoginRequest {
+    /// Open the approval page in the default browser.
+    #[serde(default)]
+    open_browser: bool,
+}
+
+async fn post_login(
+    State(s): State<AppState>,
+    body: Option<Json<LoginRequest>>,
+) -> ApiResult<account::LoginState> {
+    if Device::load(&s.cfg).is_some() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this computer is already signed in".into(),
+        ));
+    }
+    let open_browser = body.is_some_and(|Json(b)| b.open_browser);
+    match s
+        .account
+        .start_login(
+            s.db.clone(),
+            s.cfg.clone(),
+            s.history.clone(),
+            s.today.clone(),
+            open_browser,
+        )
+        .await
+    {
+        Ok(state) => Ok(Json(state)),
+        Err(e) => {
+            tracing::warn!("could not start sign in: {e:#}");
+            Err(ApiError(
+                StatusCode::BAD_GATEWAY,
+                "couldn't reach the Hindsight server to sign in".into(),
+            ))
+        }
+    }
+}
+
+async fn post_login_open(State(s): State<AppState>) -> ApiResult<serde_json::Value> {
+    Ok(Json(serde_json::json!({ "opened": s.account.open_page() })))
+}
+
+async fn post_login_cancel(State(s): State<AppState>) -> ApiResult<account::LoginState> {
+    s.account.cancel_login();
+    Ok(Json(s.account.state()))
+}
+
+async fn post_logout(State(s): State<AppState>) -> ApiResult<account::SignedOut> {
+    Ok(Json(
+        s.account
+            .sign_out(&s.db, &s.cfg, &s.history, &s.today)
+            .await?,
+    ))
+}
+
+async fn post_sync(State(s): State<AppState>) -> ApiResult<account::Synced> {
+    match s
+        .account
+        .sync_now(&s.db, &s.cfg, &s.history, &s.today)
+        .await
+    {
+        Ok(Some(r)) => Ok(Json(r)),
+        Ok(None) => Err(ApiError(
+            StatusCode::CONFLICT,
+            "this computer isn't signed in".into(),
+        )),
+        Err(e) => {
+            tracing::warn!("sync now failed: {e:#}");
+            Err(ApiError(StatusCode::BAD_GATEWAY, sync_error(&e)))
+        }
+    }
+}
+
+/// A sync failure in words for Settings; the details stay in the log.
+fn sync_error(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    if text.contains("contacting server") {
+        "couldn't reach the Hindsight server".into()
+    } else if text.contains("HTTP 401") {
+        "the server no longer accepts this computer's sign in; sign out and in again".into()
+    } else if text.contains("differs from the one on the server") || text.contains("was the local database replaced") {
+        "this computer's history doesn't match what the server holds".into()
+    } else {
+        "the server didn't accept the upload; it retries every minute".into()
+    }
 }
 
 /// One thing that feeds Hindsight, and whether it is working.
@@ -629,6 +730,7 @@ mod tests {
             started: Instant::now(),
             today: Arc::new(recap::Today::new().unwrap()),
             history: Arc::new(history::History::new().unwrap()),
+            account: Arc::new(account::Account::new().unwrap()),
         });
         (router, db)
     }
@@ -665,6 +767,66 @@ mod tests {
         ));
         assert!(!check_auth("Basic !!!", TOKEN));
         assert!(!check_auth("", TOKEN));
+    }
+
+    /// Settings' account routes, against a server nobody answers on.
+    #[tokio::test]
+    async fn sign_out_forgets_the_device_even_offline() {
+        let dir = std::env::temp_dir().join(format!("hindsight-test-signout-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            data_dir: dir.clone(),
+            port: 0,
+            server_url: "http://127.0.0.1:9".into(),
+        };
+        Device {
+            server_url: cfg.server_url.clone(),
+            api_key: "hsd_test".into(),
+            device_id: Uuid::now_v7(),
+            username: "orpheus".into(),
+            slack_id: None,
+        }
+        .save(&cfg)
+        .unwrap();
+        let app = router(AppState {
+            db: Db::open_in_memory().unwrap(),
+            token: Arc::from(TOKEN),
+            cfg: Arc::new(cfg.clone()),
+            started: Instant::now(),
+            today: Arc::new(recap::Today::new().unwrap()),
+            history: Arc::new(history::History::new().unwrap()),
+            account: Arc::new(account::Account::new().unwrap()),
+        });
+        let bearer = format!("Bearer {TOKEN}");
+        let call = |method: &str, uri: &str| {
+            app.clone().oneshot(req(method, uri, Some(&bearer), "{}"))
+        };
+        let json = |r: Response| async move {
+            let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+
+        let r = call("GET", "/v1/login").await.unwrap();
+        assert_eq!(json(r).await["state"], "idle");
+        let r = call("POST", "/v1/login").await.unwrap();
+        assert_eq!(r.status(), StatusCode::CONFLICT, "already signed in");
+
+        let r = call("POST", "/v1/sync").await.unwrap();
+        assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(json(r).await["error"], "couldn't reach the Hindsight server");
+
+        let r = call("POST", "/v1/logout").await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let out = json(r).await;
+        assert_eq!(out["synced"], false);
+        assert_eq!(out["revoked"], false);
+        assert!(Device::load(&cfg).is_none(), "the device file is gone");
+
+        let r = call("POST", "/v1/sync").await.unwrap();
+        assert_eq!(r.status(), StatusCode::CONFLICT, "nothing to sync as");
+        let r = call("POST", "/v1/logout").await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "signing out twice is fine");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -791,6 +953,7 @@ mod project_attribution_tests {
             started: Instant::now(),
             today: Arc::new(recap::Today::new().unwrap()),
             history: Arc::new(history::History::new().unwrap()),
+            account: Arc::new(account::Account::new().unwrap()),
         }
     }
 

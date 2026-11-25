@@ -1,4 +1,5 @@
-//! `hindsight-daemon login`: device-code flow against the Hindsight server.
+//! Device-code flow against the Hindsight server: `hindsight-daemon login` in a terminal, and
+//! the app's Sign in button through the local API (`account`).
 
 use std::time::{Duration, Instant};
 
@@ -20,20 +21,7 @@ pub async fn login(
         .unwrap_or_else(|| cfg.server_url.clone());
     let client = crate::sync::client()?;
 
-    let code: DeviceCodeResponse = client
-        .post(format!("{server}/device/code"))
-        .json(&DeviceCodeRequest {
-            device_name: hostname(),
-            platform: std::env::consts::OS.to_string(),
-        })
-        .send()
-        .await
-        .with_context(|| format!("contacting {server}"))?
-        .error_for_status()
-        .context("server refused the device-code request")?
-        .json()
-        .await?;
-
+    let code = request_code(&client, &server).await?;
     println!(
         "To link this device, open:\n\n    {}\n",
         code.verification_uri
@@ -45,11 +33,44 @@ pub async fn login(
     }
     println!("Waiting for approval...");
 
+    let device = wait_for_approval(&client, &server, &code).await?;
+    device.save(cfg)?;
+    println!(
+        "Logged in as {}. Syncing starts with `hindsight-daemon run`.",
+        device.username
+    );
+    Ok(())
+}
+
+/// Ask the server for a code the person approves in their browser.
+pub async fn request_code(client: &reqwest::Client, server: &str) -> Result<DeviceCodeResponse> {
+    client
+        .post(format!("{server}/device/code"))
+        .json(&DeviceCodeRequest {
+            device_name: hostname(),
+            platform: std::env::consts::OS.to_string(),
+        })
+        .send()
+        .await
+        .with_context(|| format!("contacting {server}"))?
+        .error_for_status()
+        .context("server refused the device-code request")?
+        .json()
+        .await
+        .context("decoding the device-code response")
+}
+
+/// Poll until the code is approved and return this device's credentials (not yet saved).
+pub async fn wait_for_approval(
+    client: &reqwest::Client,
+    server: &str,
+    code: &DeviceCodeResponse,
+) -> Result<Device> {
     let deadline = Instant::now() + Duration::from_secs(code.expires_in);
     let mut interval = Duration::from_secs(code.interval.max(1));
     loop {
         if Instant::now() >= deadline {
-            bail!("the code expired before it was approved; run `login` again");
+            bail!("the code expired before it was approved; sign in again");
         }
         tokio::time::sleep(interval).await;
 
@@ -64,26 +85,20 @@ pub async fn login(
 
         if resp.status().is_success() {
             let tok: DeviceTokenResponse = resp.json().await?;
-            Device {
-                server_url: server,
+            return Ok(Device {
+                server_url: server.to_string(),
                 api_key: tok.api_key,
                 device_id: tok.device_id,
-                username: tok.username.clone(),
-                slack_id: tok.slack_id.clone(),
-            }
-            .save(cfg)?;
-            println!(
-                "Logged in as {}. Syncing starts with `hindsight-daemon run`.",
-                tok.username
-            );
-            return Ok(());
+                username: tok.username,
+                slack_id: tok.slack_id,
+            });
         }
 
         match resp.json::<DeviceErrorBody>().await.map(|b| b.error) {
             Ok(DeviceTokenError::AuthorizationPending) => {}
             Ok(DeviceTokenError::SlowDown) => interval += Duration::from_secs(5),
-            Ok(DeviceTokenError::ExpiredToken) => bail!("the code expired; run `login` again"),
-            Ok(DeviceTokenError::AccessDenied) => bail!("login was denied"),
+            Ok(DeviceTokenError::ExpiredToken) => bail!("the code expired; sign in again"),
+            Ok(DeviceTokenError::AccessDenied) => bail!("sign-in was denied"),
             Err(e) => bail!("unexpected response from server: {e}"),
         }
     }

@@ -199,11 +199,21 @@ async fn post<B: Serialize + Sync>(
     } else {
         req = req.header("content-type", "application/json").body("{}");
     }
-    req.send()
+    let resp = req
+        .send()
         .await
-        .map_err(|_| "cannot reach the Hindsight daemon".to_string())?
-        .error_for_status()
-        .map_err(|e| format!("daemon error: {e}"))
+        .map_err(|_| "cannot reach the Hindsight daemon".to_string())?;
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    // The daemon says what went wrong in `{"error": "..."}`; pass that on in its words.
+    let status = resp.status();
+    let said = resp
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|v| v["error"].as_str().map(String::from));
+    Err(said.unwrap_or_else(|| format!("daemon error: HTTP {status}")))
 }
 
 // ---- windows ----------------------------------------------------------------------------------
@@ -540,6 +550,67 @@ async fn snooze_byte(app: AppHandle, minutes: u32) {
     snooze(&app, minutes).await;
 }
 
+// ---- account: Settings' sign in, sign out and sync now (daemon `account.rs`) -------------
+
+/// Ask the server for a sign-in code; the daemon opens its page in the browser. Returns
+/// `LoginState` in `src/lib/api.ts`.
+#[tauri::command]
+async fn login_start(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    post_for(
+        &state.slow_client,
+        "/v1/login",
+        Some(&serde_json::json!({ "open_browser": true })),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn login_state(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    get_json(&state.client, "/v1/login").await
+}
+
+/// Open the approval page of the sign in under way again.
+#[tauri::command]
+async fn login_open(state: State<'_, AppState>) -> Result<(), String> {
+    post_json::<()>(&state.client, "/v1/login/open", None).await
+}
+
+#[tauri::command]
+async fn login_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    post_json::<()>(&state.client, "/v1/login/cancel", None).await
+}
+
+/// Upload what's waiting, end this computer's key and forget it. Returns `SignedOut`.
+#[tauri::command]
+async fn logout(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let out = post_for::<serde_json::Value, ()>(&state.slow_client, "/v1/logout", None).await?;
+    if let Ok(mut g) = state.slack.lock() {
+        *g = None;
+    }
+    Ok(out)
+}
+
+/// Upload now. Returns `SyncResult`.
+#[tauri::command]
+async fn sync_now(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    post_for::<serde_json::Value, ()>(&state.slow_client, "/v1/sync", None).await
+}
+
+/// Whether the app starts at login; `None` when it can't (a development build).
+#[tauri::command]
+fn get_start_at_login(app: AppHandle) -> Option<bool> {
+    supervisor::installed().then(|| app.autolaunch().is_enabled().unwrap_or(false))
+}
+
+/// Turn starting at login on or off; returns the state it ended in.
+#[tauri::command]
+fn set_start_at_login(app: AppHandle, on: bool) -> Result<bool, String> {
+    if !supervisor::installed() {
+        return Err("only the installed app can start at login".into());
+    }
+    Ok(set_login_item(&app, on))
+}
+
 /// Mirrors `SnapshotTaken` in `src/lib/api.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotTaken {
@@ -701,8 +772,14 @@ fn handle_menu(app: &AppHandle, event: MenuEvent) {
 struct LoginItem(CheckMenuItem<tauri::Wry>);
 
 fn toggle_start_at_login(app: &AppHandle) {
+    let on = !app.autolaunch().is_enabled().unwrap_or(false);
+    set_login_item(app, on);
+}
+
+/// Start at login, or stop; the tray's check and Settings' switch both come here. Returns
+/// the state it ended in.
+fn set_login_item(app: &AppHandle, on: bool) -> bool {
     let autolaunch = app.autolaunch();
-    let on = !autolaunch.is_enabled().unwrap_or(false);
     let result = if on {
         autolaunch.enable()
     } else {
@@ -714,9 +791,11 @@ fn toggle_start_at_login(app: &AppHandle) {
         }
     }
     // Show the real state, whether or not the change worked.
+    let now = autolaunch.is_enabled().unwrap_or(false);
     if let Some(item) = app.try_state::<LoginItem>() {
-        let _ = item.0.set_checked(autolaunch.is_enabled().unwrap_or(false));
+        let _ = item.0.set_checked(now);
     }
+    now
 }
 
 /// An installed app starts at login unless the user turned that off.
@@ -816,7 +895,15 @@ pub fn run() {
             delete_snapshot_picture,
             snooze_byte,
             daemon_info,
-            start_daemon
+            start_daemon,
+            login_start,
+            login_state,
+            login_open,
+            login_cancel,
+            logout,
+            sync_now,
+            get_start_at_login,
+            set_start_at_login
         ])
         // Closing a window only hides it: the app lives in the tray until "Quit".
         .on_window_event(|window, event| {

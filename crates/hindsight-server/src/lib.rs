@@ -49,6 +49,7 @@ pub fn router(state: AppState) -> Router {
         .route("/device/token", post(device::token))
         .route("/device", get(device::page))
         .route("/device/approve", post(device::approve))
+        .route("/api/v1/device/revoke", post(device::revoke))
         .route("/api/v1/batches/head", get(batches::head))
         .route(
             "/api/v1/batches",

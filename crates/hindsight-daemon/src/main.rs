@@ -17,6 +17,7 @@
 //! Designed for old laptops: single-threaded runtime, a small SQLite cache, no screen
 //! capture, and no work at all between events.
 
+mod account;
 mod api;
 mod byte;
 mod config;
@@ -488,6 +489,7 @@ async fn run(cfg: Config) -> Result<()> {
         started: Instant::now(),
         today: Arc::new(recap::Today::new()?),
         history: Arc::new(history::History::new()?),
+        account: Arc::new(account::Account::new()?),
     };
     tokio::spawn(sync::run_loop(db.clone(), cfg.clone()));
     tokio::spawn(history::run_loop(

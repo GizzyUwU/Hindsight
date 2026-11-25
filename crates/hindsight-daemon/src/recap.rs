@@ -95,6 +95,11 @@ impl Today {
         })
     }
 
+    /// Drop the cached recap (signed in or out, or just uploaded).
+    pub fn invalidate(&self) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub async fn get(&self, db: &Db, cfg: &Config) -> Result<Recap> {
         let now = Utc::now();
         let today = local_date(local_day_start(now));

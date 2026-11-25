@@ -886,6 +886,18 @@ async fn migrations_device_flow_uploads_and_stats() {
         .unwrap();
     assert_eq!(legacy, 0);
 
+    // --- sign out: the device ends its own key -----------------------------------------
+    let (st, _) = call(&app, "POST", "/api/v1/device/revoke", Some(&api_key), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call(&app, "GET", "/api/v1/batches/head", Some(&api_key), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "a signed-out key is refused");
+    let (st, _) = call(&app, "POST", "/api/v1/device/revoke", Some(&api_key), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    // Its history stays: the public stats still count it.
+    let (st, stats) = call(&app, "GET", "/api/v1/users/orpheus/stats", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(stats["data"]["human_seconds"], 30.0);
+
     db.drop().await;
 }
 
