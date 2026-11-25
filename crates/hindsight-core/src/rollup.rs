@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::app;
 use crate::attention::{self, AttentionConfig, CreditKind, CreditedInterval};
 use crate::event::{CheckinKind, OPENCODE, ZED_AGENT};
 use crate::pricing::Tokens;
@@ -17,7 +18,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
-pub const VERSION: i64 = 6;
+pub const VERSION: i64 = 7;
 /// Events from this long before a day go into [`compute`] too, so runs that started before
 /// midnight are complete.
 pub const LOOKBEHIND: Duration = Duration::hours(6);
@@ -35,6 +36,8 @@ const BLOCK_GAP_MS: i64 = 10 * 60 * 1000;
 const MIN_AWAY_BLOCK_MS: i64 = 2 * 60 * 1000;
 /// How far back a minute of effort looks for the language being worked on.
 const LANGUAGE_LOOKBACK_MS: i64 = 15 * 60 * 1000;
+/// How far from a minute of Hands-on in a terminal to look for the agent running there.
+const AGENT_NEARBY_MS: i64 = 15 * 60 * 1000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectDay {
@@ -272,15 +275,16 @@ fn min_some(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     }
 }
 
-/// What a person's input in a given app is called on the dashboard.
+/// What a source is called on the dashboard, when its events don't name an app.
 fn tool_label(source: &Source) -> String {
     match source {
         Source::ClaudeCode => "Claude Code".into(),
+        // An editor plugin that didn't say which editor (WakaTime, older extensions).
         Source::Editor => "Editor".into(),
         Source::Browser => "Browser".into(),
         Source::Desktop => "Byte".into(),
-        // Presence: typing or clicking while an agent app (terminal, editor, Claude) had focus.
-        Source::Daemon => "Agent apps".into(),
+        // Presence from before it recorded the app: a terminal or an editor.
+        Source::Daemon => "Terminal or editor".into(),
         Source::Git => "Git".into(),
         Source::Other(name) if name == OPENCODE => "OpenCode".into(),
         Source::Other(name) if name == ZED_AGENT => "Zed agent".into(),
@@ -374,9 +378,31 @@ fn attribute(
                 .find(|ev| ev.kind.is_agent_signal())
                 .or_else(|| sorted[idx..].iter().find(|ev| ev.kind.is_agent_signal()))
                 .map_or_else(|| "Agents".to_string(), |ev| tool_label(&ev.source)),
-            CreditKind::HandsOn => before()
-                .find(|ev| ev.is_human_signal())
-                .map_or_else(|| "Agent apps".to_string(), |ev| tool_label(&ev.source)),
+            // The app you were in, from the newest sign of you. In a terminal (or where the
+            // app wasn't recorded) that's the agent you were working with there, if any.
+            CreditKind::HandsOn => {
+                let agent = || {
+                    before()
+                        .take_while(|ev| ms(ev.ts) >= mid - AGENT_NEARBY_MS)
+                        .find(|ev| ev.source.is_agent())
+                        .or_else(|| {
+                            sorted[idx..]
+                                .iter()
+                                .take_while(|ev| ms(ev.ts) <= mid + AGENT_NEARBY_MS)
+                                .find(|ev| ev.source.is_agent())
+                        })
+                        .map(|ev| tool_label(&ev.source))
+                };
+                match before().find(|ev| ev.is_human_signal()) {
+                    Some(ev) if ev.source.is_agent() => tool_label(&ev.source),
+                    Some(ev) => match ev.meta.app.as_deref() {
+                        Some(app::TERMINAL) => agent().unwrap_or_else(|| app::TERMINAL.into()),
+                        Some(app) => app.to_string(),
+                        None => agent().unwrap_or_else(|| tool_label(&ev.source)),
+                    },
+                    None => agent().unwrap_or_else(|| "Other".into()),
+                }
+            }
         };
         *tools.entry(tool).or_default() += secs;
         t = slice_end;
@@ -915,6 +941,58 @@ mod tests {
         assert_eq!(
             tools.into_iter().collect::<Vec<_>>(),
             vec![("Agents".to_string(), 120)]
+        );
+    }
+
+    #[test]
+    fn hands_on_is_named_after_the_app_you_were_in() {
+        let iv = CreditedInterval {
+            start: ts(1000),
+            end: ts(1060),
+            project: None,
+            kind: CreditKind::HandsOn,
+        };
+        let label = |events: &[Event]| {
+            let sorted: Vec<&Event> = events.iter().collect();
+            let times: Vec<i64> = sorted.iter().map(|e| ms(e.ts)).collect();
+            let (mut languages, mut tools) = (BTreeMap::new(), BTreeMap::new());
+            attribute(
+                &iv,
+                (0, i64::MAX),
+                &sorted,
+                &times,
+                &mut languages,
+                &mut tools,
+            );
+            tools.into_keys().collect::<Vec<_>>()
+        };
+        let input = |source, app: Option<&str>| {
+            let mut e = Event::new(ts(1010), source, EventKind::UserActive);
+            e.meta.app = app.map(str::to_string);
+            e
+        };
+        let claude = Event::new(ts(900), Source::ClaudeCode, EventKind::ToolUsed);
+
+        assert_eq!(label(&[input(Source::Daemon, Some("Zed"))]), ["Zed"]);
+        assert_eq!(label(&[input(Source::Editor, Some("Cursor"))]), ["Cursor"]);
+        // Typing in a terminal is the agent running there, else just the terminal.
+        assert_eq!(
+            label(&[claude.clone(), input(Source::Daemon, Some(app::TERMINAL))]),
+            ["Claude Code"]
+        );
+        assert_eq!(
+            label(&[input(Source::Daemon, Some(app::TERMINAL))]),
+            ["Terminal"]
+        );
+        // Older events without an app.
+        assert_eq!(
+            label(&[claude, input(Source::Daemon, None)]),
+            ["Claude Code"]
+        );
+        assert_eq!(label(&[input(Source::Editor, None)]), ["Editor"]);
+        assert_eq!(
+            label(&[input(Source::Daemon, None)]),
+            ["Terminal or editor"]
         );
     }
 

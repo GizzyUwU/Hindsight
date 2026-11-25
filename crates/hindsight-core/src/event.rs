@@ -198,6 +198,10 @@ pub struct EventMeta {
     pub agent_lines: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_lines: Option<u32>,
+    /// The app you were in (`VS Code`, `Zed`, `Terminal`), on input, focus and editor
+    /// events only. Always one of the names in [`crate::app`], never the raw app name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
 /// Longest Byte answer or note, in characters.
@@ -263,10 +267,23 @@ impl Event {
 
     /// Text may only travel as a Byte answer or note, and only up to
     /// [`MAX_CHECKIN_TEXT_CHARS`]; a branch name and commit hash only on commits and
-    /// snapshots; a model name only on a finished run. Checked by the daemon before storing
-    /// and by the server before accepting.
+    /// snapshots; a model name only on a finished run; an app's name only on input and
+    /// editor events, and only a name from [`crate::app`]. Checked by the daemon before
+    /// storing and by the server before accepting.
     pub fn check_text(&self) -> Result<(), &'static str> {
         self.check_git_fields()?;
+        if let Some(app) = &self.meta.app {
+            let ok_kind = matches!(
+                self.kind,
+                EventKind::UserActive
+                    | EventKind::FocusLost
+                    | EventKind::EditorActivity
+                    | EventKind::DiffReviewed
+            );
+            if !ok_kind || !crate::app::is_known(app) {
+                return Err("an app may only be a known app's name on input or editor events");
+            }
+        }
         if let Some(model) = &self.meta.model {
             let ok_chars = model
                 .chars()
@@ -455,6 +472,18 @@ mod tests {
         let mut tool = Event::new(Utc::now(), Source::ClaudeCode, EventKind::ToolUsed);
         tool.meta.model = Some("claude-opus-5-5".into());
         assert!(tool.check_text().is_err());
+    }
+
+    #[test]
+    fn app_only_on_input_and_editor_events_and_only_known_names() {
+        let mut input = Event::new(Utc::now(), Source::Daemon, EventKind::UserActive);
+        input.meta.app = Some("VS Code".into());
+        assert_eq!(input.check_text(), Ok(()));
+        input.meta.app = Some("Secret Project - Notes".into());
+        assert!(input.check_text().is_err());
+        let mut prompt = Event::new(Utc::now(), Source::ClaudeCode, EventKind::PromptSubmitted);
+        prompt.meta.app = Some("VS Code".into());
+        assert!(prompt.check_text().is_err());
     }
 
     #[test]

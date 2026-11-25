@@ -14,9 +14,14 @@
 //! `FocusLost`, which closes the attention window right there. Input in other apps is
 //! ignored.
 //!
+//! Each event says which agent app it was (`VS Code`, `Zed`, `Terminal`...), so the
+//! dashboard can say where the time went.
+//!
 //! **Privacy:** the app's name is compared against the list and thrown away. Only the
-//! yes/no answer and the time since the last input are used. Which keys, which window and
-//! what is on screen never leave the OS, and the app name is never stored.
+//! yes/no answer, the app's name as the dashboard shows it (one of a fixed list, see
+//! `hindsight_core::app`, and only for agent apps) and the time since the last input are
+//! used. Which keys, which window and what is on screen never leave the OS, and the name of
+//! any other app is never stored.
 //!
 //! Set `HINDSIGHT_PRESENCE=off` to disable it. `HINDSIGHT_AGENT_APPS` (comma separated
 //! executable or app names) replaces the default list.
@@ -29,7 +34,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use hindsight_core::{Event, EventKind, Source};
+use hindsight_core::{app, Event, EventKind, Source};
 
 use crate::api::PROJECT_LOOKBACK_MIN;
 use crate::db::Db;
@@ -162,8 +167,9 @@ fn parse_agent_apps(var: Option<&str>) -> Vec<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
-    /// An agent app owns the focused window.
-    Agent,
+    /// An agent app owns the focused window, named as the dashboard shows it when it's one
+    /// Hindsight knows (an app added through `HINDSIGHT_AGENT_APPS` may not be).
+    Agent(Option<&'static str>),
     /// Some other app is focused, or nothing is (locked screen, all minimized).
     Other,
     /// This platform can't tell. Any input counts, as before focus tracking existed.
@@ -192,7 +198,7 @@ fn classify<S: AsRef<str>>(names: &[S], apps: &[String]) -> Focus {
         !name.is_empty() && apps.iter().any(|a| *a == name || *a == last)
     };
     if names.iter().any(matches) {
-        Focus::Agent
+        Focus::Agent(app::from_names(names))
     } else {
         Focus::Other
     }
@@ -285,13 +291,16 @@ fn new_input(
     }
 }
 
+/// An event to write: when, what, and in which agent app.
+type Sampled = (DateTime<Utc>, EventKind, Option<&'static str>);
+
 /// Turns a stream of (time, idle, focus) samples into events.
 #[derive(Debug, Default)]
 struct Sampler {
     /// Newest input already looked at, whether recorded, pending or ignored.
     seen: Option<DateTime<Utc>>,
-    /// Newest input in the agent app that hasn't been written yet.
-    pending: Option<DateTime<Utc>>,
+    /// Newest input in the agent app that hasn't been written yet, and that app.
+    pending: Option<(DateTime<Utc>, Option<&'static str>)>,
     last_recorded: Option<DateTime<Utc>>,
     focus: Option<Focus>,
     /// Focus just came back to the agent app: write the next input right away.
@@ -299,12 +308,7 @@ struct Sampler {
 }
 
 impl Sampler {
-    fn step(
-        &mut self,
-        now: DateTime<Utc>,
-        idle: Option<Duration>,
-        focus: Focus,
-    ) -> Vec<(DateTime<Utc>, EventKind)> {
+    fn step(&mut self, now: DateTime<Utc>, idle: Option<Duration>, focus: Focus) -> Vec<Sampled> {
         let mut out = Vec::new();
         let input = idle.and_then(|idle| new_input(now, idle, self.seen));
         if input.is_some() {
@@ -314,31 +318,35 @@ impl Sampler {
 
         match focus {
             Focus::Other => {
-                if previous == Some(Focus::Agent) {
+                if let Some(Focus::Agent(app)) = previous {
                     // Keep the last input from the agent app, then close the window.
-                    if let Some(t) = self.pending.take() {
-                        out.push((t, EventKind::UserActive));
+                    if let Some((t, in_app)) = self.pending.take() {
+                        out.push((t, EventKind::UserActive, in_app));
                         self.last_recorded = Some(t);
                     }
-                    out.push((now, EventKind::FocusLost));
+                    out.push((now, EventKind::FocusLost, app));
                 }
                 // Input in another app (including the click that switched to it) is ignored.
                 self.pending = None;
             }
-            Focus::Agent | Focus::Unknown => {
+            Focus::Agent(_) | Focus::Unknown => {
+                let app = match focus {
+                    Focus::Agent(app) => app,
+                    _ => None,
+                };
                 if previous == Some(Focus::Other) {
                     self.returned = true;
                 }
-                if input.is_some() {
-                    self.pending = input;
+                if let Some(t) = input {
+                    self.pending = Some((t, app));
                 }
-                if let Some(t) = self.pending {
+                if let Some((t, in_app)) = self.pending {
                     let due = self.returned
                         || self
                             .last_recorded
                             .is_none_or(|l| (now - l).num_seconds() >= RECORD_EVERY_SECS);
                     if due {
-                        out.push((t, EventKind::UserActive));
+                        out.push((t, EventKind::UserActive, in_app));
                         self.last_recorded = Some(t);
                         self.pending = None;
                         self.returned = false;
@@ -351,13 +359,15 @@ impl Sampler {
 }
 
 /// Store the sampler's events, tagged with the project of recent work.
-fn write(db: &Db, now: DateTime<Utc>, events: &[(DateTime<Utc>, EventKind)]) -> Result<()> {
+fn write(db: &Db, now: DateTime<Utc>, events: &[Sampled]) -> Result<()> {
     if events.is_empty() {
         return Ok(());
     }
     let project = db.recent_project(now - chrono::Duration::minutes(PROJECT_LOOKBACK_MIN))?;
-    for &(at, kind) in events {
-        db.insert_event(&Event::new(at, Source::Daemon, kind).with_project(project.clone()))?;
+    for &(at, kind, app) in events {
+        let mut e = Event::new(at, Source::Daemon, kind).with_project(project.clone());
+        e.meta.app = app.map(str::to_string);
+        db.insert_event(&e)?;
     }
     Ok(())
 }
@@ -406,9 +416,10 @@ pub async fn check() -> Result<()> {
             Window::Unknown => "unknown".into(),
         };
         let verdict = match focus_of(window, &apps) {
-            Focus::Agent => "agent app: input counts",
-            Focus::Other => "other app: input ignored",
-            Focus::Unknown => "can't tell: any input counts",
+            Focus::Agent(Some(app)) => format!("agent app ({app}): input counts"),
+            Focus::Agent(None) => "agent app: input counts".into(),
+            Focus::Other => "other app: input ignored".into(),
+            Focus::Unknown => "can't tell: any input counts".into(),
         };
         println!("idle {idle:>8}  |  {verdict}  |  {seen}");
     }
@@ -418,8 +429,13 @@ pub async fn check() -> Result<()> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use EventKind::{FocusLost, UserActive};
-    use Focus::{Agent, Other, Unknown};
+    use Focus::{Other, Unknown};
+
+    const VS: Option<&str> = Some("VS Code");
+    /// VS Code is focused.
+    const AGENT: Focus = Focus::Agent(VS);
+    const UA: EventKind = EventKind::UserActive;
+    const FL: EventKind = EventKind::FocusLost;
 
     fn ts(secs: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(secs, 0).unwrap()
@@ -445,7 +461,7 @@ mod tests {
     #[test]
     fn input_in_the_agent_app_is_recorded() {
         let mut s = Sampler::default();
-        assert_eq!(s.step(ts(1000), secs(2), Agent), [(ts(998), UserActive)]);
+        assert_eq!(s.step(ts(1000), secs(2), AGENT), [(ts(998), UA, VS)]);
     }
 
     #[test]
@@ -460,36 +476,32 @@ mod tests {
         let mut s = Sampler::default();
         let mut out = Vec::new();
         for t in (1000..=1035).step_by(5) {
-            out.extend(s.step(ts(t), secs(1), Agent));
+            out.extend(s.step(ts(t), secs(1), AGENT));
         }
         // First input right away, then the newest input once 15s have passed, twice.
         assert_eq!(
             out,
-            [
-                (ts(999), UserActive),
-                (ts(1014), UserActive),
-                (ts(1029), UserActive)
-            ]
+            [(ts(999), UA, VS), (ts(1014), UA, VS), (ts(1029), UA, VS)]
         );
     }
 
     #[test]
     fn a_held_back_input_is_written_once_its_turn_comes() {
         let mut s = Sampler::default();
-        assert_eq!(s.step(ts(1000), secs(0), Agent).len(), 1);
-        assert!(s.step(ts(1005), secs(0), Agent).is_empty()); // input at 1005, held back
-        assert!(s.step(ts(1010), secs(5), Agent).is_empty()); // no new input
-        assert_eq!(s.step(ts(1015), secs(10), Agent), [(ts(1005), UserActive)]);
+        assert_eq!(s.step(ts(1000), secs(0), AGENT).len(), 1);
+        assert!(s.step(ts(1005), secs(0), AGENT).is_empty()); // input at 1005, held back
+        assert!(s.step(ts(1010), secs(5), AGENT).is_empty()); // no new input
+        assert_eq!(s.step(ts(1015), secs(10), AGENT), [(ts(1005), UA, VS)]);
     }
 
     #[test]
     fn switching_away_flushes_the_last_input_and_marks_focus_lost() {
         let mut s = Sampler::default();
-        s.step(ts(1000), secs(0), Agent);
-        s.step(ts(1005), secs(1), Agent); // 1004, held back
+        s.step(ts(1000), secs(0), AGENT);
+        s.step(ts(1005), secs(1), AGENT); // 1004, held back
         assert_eq!(
             s.step(ts(1010), secs(1), Other),
-            [(ts(1004), UserActive), (ts(1010), FocusLost)]
+            [(ts(1004), UA, VS), (ts(1010), FL, VS)]
         );
         // Still away: nothing more.
         assert!(s.step(ts(1015), secs(1), Other).is_empty());
@@ -498,32 +510,51 @@ mod tests {
     #[test]
     fn minimizing_with_no_input_still_marks_focus_lost() {
         let mut s = Sampler::default();
-        s.step(ts(1000), secs(0), Agent);
-        assert_eq!(s.step(ts(1005), secs(60), Other), [(ts(1005), FocusLost)]);
+        s.step(ts(1000), secs(0), AGENT);
+        assert_eq!(s.step(ts(1005), secs(60), Other), [(ts(1005), FL, VS)]);
+    }
+
+    #[test]
+    fn held_back_input_keeps_the_app_it_happened_in() {
+        let zed = Focus::Agent(Some("Zed"));
+        let mut s = Sampler::default();
+        s.step(ts(1000), secs(0), AGENT);
+        s.step(ts(1005), secs(1), AGENT); // 1004 in VS Code, held back
+        s.step(ts(1010), secs(30), zed); // switched to Zed, no new input
+        assert_eq!(s.step(ts(1015), secs(30), zed), [(ts(1004), UA, VS)]);
+        assert_eq!(
+            s.step(ts(1020), secs(1), Other),
+            [(ts(1020), FL, Some("Zed"))]
+        );
     }
 
     #[test]
     fn coming_back_records_the_first_input_immediately() {
         let mut s = Sampler::default();
-        s.step(ts(1000), secs(0), Agent);
+        s.step(ts(1000), secs(0), AGENT);
         s.step(ts(1005), secs(0), Other);
-        assert_eq!(s.step(ts(1010), secs(1), Agent), [(ts(1009), UserActive)]);
+        assert_eq!(s.step(ts(1010), secs(1), AGENT), [(ts(1009), UA, VS)]);
     }
 
     #[test]
     fn unknown_focus_counts_any_input() {
         let mut s = Sampler::default();
-        assert_eq!(s.step(ts(1000), secs(1), Unknown), [(ts(999), UserActive)]);
+        assert_eq!(s.step(ts(1000), secs(1), Unknown), [(ts(999), UA, None)]);
         // No FocusLost ever comes from an unknown platform.
         assert!(s.step(ts(1005), secs(100), Unknown).is_empty());
+    }
+
+    /// An agent app, named as the dashboard shows it.
+    fn agent(app: &'static str) -> Focus {
+        Focus::Agent(Some(app))
     }
 
     #[test]
     fn agent_apps_are_matched_by_exe_or_display_name() {
         let apps = parse_agent_apps(None);
-        assert_eq!(classify(&["Code", "Visual Studio Code"], &apps), Agent);
-        assert_eq!(classify(&["WindowsTerminal", ""], &apps), Agent);
-        assert_eq!(classify(&["Electron", "iTerm2"], &apps), Agent);
+        assert_eq!(classify(&["Code", "Visual Studio Code"], &apps), AGENT);
+        assert_eq!(classify(&["WindowsTerminal", ""], &apps), agent("Terminal"));
+        assert_eq!(classify(&["Electron", "iTerm2"], &apps), agent("Terminal"));
         assert_eq!(classify(&["chrome", "Google Chrome"], &apps), Other);
         assert_eq!(classify(&["", ""], &apps), Other);
         assert_eq!(classify::<&str>(&[], &apps), Other);
@@ -533,12 +564,21 @@ mod tests {
     fn linux_app_ids_and_window_classes_match() {
         let apps = parse_agent_apps(None);
         // Wayland app ids and GNOME's desktop file ids are reverse-DNS.
-        assert_eq!(classify(&["org.gnome.Ptyxis"], &apps), Agent);
-        assert_eq!(classify(&["org.kde.konsole.desktop"], &apps), Agent);
-        assert_eq!(classify(&["com.mitchellh.ghostty"], &apps), Agent);
-        assert_eq!(classify(&["code.desktop"], &apps), Agent);
+        assert_eq!(classify(&["org.gnome.Ptyxis"], &apps), agent("Terminal"));
+        assert_eq!(
+            classify(&["org.kde.konsole.desktop"], &apps),
+            agent("Terminal")
+        );
+        assert_eq!(
+            classify(&["com.mitchellh.ghostty"], &apps),
+            agent("Terminal")
+        );
+        assert_eq!(classify(&["code.desktop"], &apps), AGENT);
         // JetBrains runs as java; the window class names the IDE.
-        assert_eq!(classify(&["java", "jetbrains-rustrover"], &apps), Agent);
+        assert_eq!(
+            classify(&["java", "jetbrains-rustrover"], &apps),
+            agent("RustRover")
+        );
         assert_eq!(classify(&["firefox", "org.mozilla.firefox"], &apps), Other);
         // A trailing dot leaves an empty last part, which matches nothing.
         assert_eq!(classify(&["code."], &apps), Other);
@@ -547,10 +587,20 @@ mod tests {
     #[test]
     fn what_the_os_reports_becomes_a_focus() {
         let apps = parse_agent_apps(None);
-        assert_eq!(focus_of(Window::App(vec!["kitty".into()]), &apps), Agent);
+        assert_eq!(
+            focus_of(Window::App(vec!["kitty".into()]), &apps),
+            agent("Terminal")
+        );
         assert_eq!(focus_of(Window::App(vec!["slack".into()]), &apps), Other);
         assert_eq!(focus_of(Window::Nothing, &apps), Other);
         assert_eq!(focus_of(Window::Unknown, &apps), Unknown);
+    }
+
+    #[test]
+    fn every_default_agent_app_has_a_name_to_show() {
+        for name in DEFAULT_AGENT_APPS {
+            assert!(app::from_name(name).is_some(), "{name}");
+        }
     }
 
     #[test]
@@ -558,7 +608,8 @@ mod tests {
         let apps = parse_agent_apps(Some(" Foo.exe , bar,, "));
         assert_eq!(apps, ["foo", "bar"]);
         assert_eq!(classify(&["code", ""], &apps), Other);
-        assert_eq!(classify(&["FOO", ""], &apps), Agent);
+        // An app Hindsight doesn't know counts, but isn't named.
+        assert_eq!(classify(&["FOO", ""], &apps), Focus::Agent(None));
         assert_eq!(parse_agent_apps(Some("  ")), parse_agent_apps(None));
     }
 
@@ -577,18 +628,19 @@ mod tests {
         // 40 minutes after the last real project event, presence has no project to claim,
         // and its own events must not keep "old" alive afterwards.
         let at = now - chrono::Duration::seconds(1);
-        write(&db, now, &[(at, UserActive)]).unwrap();
+        write(&db, now, &[(at, UA, VS)]).unwrap();
         let evs = db.events_since(now - chrono::Duration::minutes(1)).unwrap();
         assert_eq!(evs.len(), 1);
-        assert_eq!(evs[0].kind, UserActive);
+        assert_eq!(evs[0].kind, UA);
         assert_eq!(evs[0].project, None);
+        assert_eq!(evs[0].meta.app.as_deref(), VS);
 
         // Within the lookback it inherits the project.
         let db = Db::open_in_memory().unwrap();
         work.ts = now - chrono::Duration::minutes(5);
         work.id = uuid::Uuid::now_v7();
         db.insert_event(&work).unwrap();
-        write(&db, now, &[(at, UserActive)]).unwrap();
+        write(&db, now, &[(at, UA, VS)]).unwrap();
         let evs = db.events_since(now - chrono::Duration::minutes(1)).unwrap();
         assert_eq!(evs[0].project.as_deref(), Some("old"));
     }

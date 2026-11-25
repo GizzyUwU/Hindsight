@@ -1,5 +1,6 @@
 //! Shared types and logic for Hindsight.
 //!
+//! - [`app`]: the apps you work in, by the names the dashboard shows
 //! - [`event`]: the versioned event schema (privacy-safe by construction)
 //! - [`privacy`]: the only sanctioned way to turn user text into event metadata
 //! - [`chain`]: the tamper-evident hash chain over event batches
@@ -10,6 +11,7 @@
 //! - [`api`]: wire types shared by daemon, server and desktop app
 
 pub mod api;
+pub mod app;
 pub mod attention;
 pub mod chain;
 pub mod event;

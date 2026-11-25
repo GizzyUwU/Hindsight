@@ -64,9 +64,11 @@ export class Daemon {
   private sending = false;
   connection: Connection = 'unreachable';
 
+  /** @param app The editor's name, sent with every report. */
   constructor(
     private settings: DaemonSettings,
     private log: (line: string) => void,
+    private app?: string,
   ) {}
 
   configure(settings: DaemonSettings): void {
@@ -123,7 +125,7 @@ export class Daemon {
 
   /** Queue reports and try to send everything queued. */
   async send(reports: Report[]): Promise<void> {
-    this.outbox.push(...reports);
+    this.outbox.push(...reports.map((r) => (this.app ? { ...r, app: this.app } : r)));
     if (this.outbox.length > OUTBOX_MAX) {
       this.outbox.splice(0, this.outbox.length - OUTBOX_MAX);
     }
@@ -143,10 +145,17 @@ export class Daemon {
         if (!res) {
           break; // Keep them for the next try.
         }
+        const refusal = res.ok ? '' : await res.text();
+        if (refusal.includes('unknown field `app`') && batch.some((r) => r.app !== undefined)) {
+          // A daemon from before reports named the editor: send them without it.
+          this.app = undefined;
+          this.outbox = this.outbox.map(({ app: _app, ...r }) => r);
+          continue;
+        }
         this.outbox.splice(0, batch.length);
         if (!res.ok) {
           // Refused: retrying wouldn't help, and would hold up everything after it.
-          this.log(`daemon refused ${batch.length} report(s): ${res.status} ${await res.text()}`);
+          this.log(`daemon refused ${batch.length} report(s): ${res.status} ${refusal}`);
         }
       }
     } finally {

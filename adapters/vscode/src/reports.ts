@@ -13,6 +13,9 @@ export interface Report {
   workspace?: string;
   typed_chars?: number;
   other_chars?: number;
+  /** The editor this runs in (`vscode.env.appName`: "Visual Studio Code", "Cursor"...),
+   *  so the dashboard can name it. Added by `Daemon.send`. */
+  app?: string;
 }
 
 interface Pending {

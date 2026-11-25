@@ -117,14 +117,17 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   prompts, tokens, commits, languages, timeline and notes. Like your check-ins, only your
   own devices can read any of it back.
 - **The editor extension counts keystrokes, not keys.** It sends the daemon how many
-  keystrokes changed a file and the file's path. The daemon names the project and language
-  from the path, then keeps only a keyed hash of it. See
+  keystrokes changed a file, the file's path and which editor it is (VS Code, Cursor...).
+  The daemon names the project and language from the path, then keeps only a keyed hash of
+  it. See
   [`adapters/vscode`](adapters/vscode/README.md) and [`adapters/zed`](adapters/zed/README.md).
 - **Presence is a timer, not a keylogger.** Every 5 seconds the daemon asks the OS how long
   it has been since the last keyboard or mouse input, and whether the focused app is one of
   your agent apps (terminals, editors, Claude, OpenCode). The app name is compared
-  against that list and thrown away. Only the yes/no answer and the idle duration are used,
-  never which keys or what is on screen. It is what lets reading the agent's output count as
+  against that list and thrown away. Only the yes/no answer, the idle duration and, for an
+  agent app, its name from a fixed list (`VS Code`, `Zed`, `Terminal`...) are kept, so the
+  dashboard can say where your time went. Never which keys, which window or what is on
+  screen, and never the name of any other app. It is what lets reading the agent's output count as
   effort. Set `HINDSIGHT_AGENT_APPS=code,windowsterminal,...` to replace the app list, or
   `HINDSIGHT_PRESENCE=off` to turn presence off. Run `hindsight-daemon presence` to watch
   what it sees, live, without recording anything.

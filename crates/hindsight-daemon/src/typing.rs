@@ -170,6 +170,8 @@ impl EditBatch {
                 workspace: p.workspace,
                 typed_chars: p.typed,
                 other_chars: p.other,
+                // Only the Zed language server batches edits here.
+                app: Some("Zed".into()),
             })
             .collect()
     }

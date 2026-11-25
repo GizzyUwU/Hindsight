@@ -280,6 +280,7 @@ fn clone_report(r: &EditorReport) -> EditorReport {
         workspace: r.workspace.clone(),
         typed_chars: r.typed_chars,
         other_chars: r.other_chars,
+        app: r.app.clone(),
     }
 }
 

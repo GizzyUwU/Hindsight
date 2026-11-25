@@ -13,7 +13,8 @@
 //! * `review`: you spent a while looking at a diff you hadn't looked at yet.
 //!
 //! The extension sends the file's path so the daemon can name the project and language and
-//! key-hash the path. The path itself is never stored.
+//! key-hash the path. The path itself is never stored. It also says which editor it runs
+//! in, so the dashboard can say VS Code or Cursor rather than "Editor".
 
 use std::path::Path;
 
@@ -21,7 +22,7 @@ use axum::extract::State;
 use axum::Json;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use hindsight_core::privacy::{typed_permille, Hasher};
-use hindsight_core::{Event, EventKind, EventMeta, Source};
+use hindsight_core::{app, Event, EventKind, EventMeta, Source};
 use serde::Deserialize;
 
 use crate::api::PROJECT_LOOKBACK_MIN;
@@ -60,6 +61,11 @@ pub struct EditorReport {
     /// Characters changed some other way: pasted, completed, or rewritten from outside.
     #[serde(default)]
     pub other_chars: u32,
+    /// The editor, by its own name (VS Code's `env.appName`: `Visual Studio Code`,
+    /// `Cursor`...). Stored only as one of the names in `hindsight_core::app`; any other
+    /// name is dropped.
+    #[serde(default)]
+    pub app: Option<String>,
 }
 
 /// The project a report belongs to: the file's git repo, else its workspace folder, else
@@ -112,6 +118,11 @@ pub fn to_event(
             EventKind::DiffReviewed
         }
     };
+    meta.app = r
+        .app
+        .as_deref()
+        .and_then(app::from_name)
+        .map(str::to_string);
     if let Some(file) = r.file.as_deref() {
         meta.entity_hash = Some(hasher.hash(file));
         meta.language = hook::language_from_path(file).map(str::to_string);
@@ -189,6 +200,22 @@ mod tests {
         assert!(e.meta.entity_hash.is_some());
         let json = serde_json::to_string(&e).unwrap();
         assert!(!json.contains("lib.rs") && !json.contains("/home/me"));
+    }
+
+    #[test]
+    fn the_editor_is_named_only_from_the_known_list() {
+        let named = |app: &str| {
+            event(json!({"kind": "edit", "typed_chars": 1, "app": app}))
+                .unwrap()
+                .meta
+                .app
+        };
+        assert_eq!(named("Visual Studio Code").as_deref(), Some("VS Code"));
+        assert_eq!(named("Cursor").as_deref(), Some("Cursor"));
+        // An editor Hindsight doesn't know still counts, just unnamed.
+        assert_eq!(named("My Fork of Code"), None);
+        let old = event(json!({"kind": "edit", "typed_chars": 1})).unwrap();
+        assert_eq!(old.meta.app, None);
     }
 
     #[test]

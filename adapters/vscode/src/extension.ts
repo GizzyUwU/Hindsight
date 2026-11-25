@@ -85,7 +85,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const out = vscode.window.createOutputChannel('Hindsight');
   const log = (line: string) => out.appendLine(`[${new Date().toISOString()}] ${line}`);
   let cfg = settings();
-  const daemon = new Daemon(cfg, log);
+  const daemon = new Daemon(cfg, log, vscode.env.appName);
   const edits = new EditBatch();
   const counters = new Map<string, KeystrokeCounter>();
   const reviews = new ReviewTracker();

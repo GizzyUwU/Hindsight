@@ -17,6 +17,10 @@ Two kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
   seconds with VS Code focused, and you scrolled or clicked in it. Each diff counts once;
   if the agent changes the file, the new diff counts again.
 
+Every report also names the editor (`vscode.env.appName`: Visual Studio Code, Cursor,
+Windsurf...), so the dashboard shows your time under its name instead of "Editor". The
+daemon keeps it only if it's one of the editors it knows.
+
 Nothing else: no cursor moves, no opening files, no scrolling elsewhere (the daemon's
 presence check already sees you're at the computer). Only the file you're looking at
 counts, and only while VS Code is focused, so the agent editing other open files isn't
