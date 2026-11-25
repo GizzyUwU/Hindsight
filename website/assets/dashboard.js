@@ -17,6 +17,9 @@
 const root = document.documentElement;
 const shell = document.querySelector('.dash');
 const SIGNED_IN_HINT = 'hs-signed-in';
+const SLACK_HINT = 'hs-slack';
+/** A picture belongs to the snapshot recorded within this long of it (the app's rule). */
+const MATCH_MS = 5_000;
 const DAY = 86_400_000;
 
 const store = {
@@ -290,7 +293,8 @@ function recaps(m, from, to) {
 function snapshots(m) {
   return m.days.flatMap((d) => d.markers.filter((k) => k.kind === 'snapshot').map((k) => {
     const block = d.blocks.find((b) => b.counted && b.start <= k.ts + 60_000 && b.end >= k.ts - 60_000);
-    return { date: d.date, at: hhmm(k.ts), ts: k.ts, project: projectName(k.project), branch: k.branch ?? '', commit: k.commit ?? '', files: k.files_changed ?? 0, window: block ? `${hhmm(block.start)}–${hhmm(block.end)}` : '–' };
+    const picture = state.pictures.find((t) => Math.abs(t - k.ts) < MATCH_MS) ?? null;
+    return { date: d.date, at: hhmm(k.ts), ts: k.ts, picture, project: projectName(k.project), branch: k.branch ?? '', commit: k.commit ?? '', files: k.files_changed ?? 0, window: block ? `${hhmm(block.start)}–${hhmm(block.end)}` : '–' };
   })).sort((a, b) => b.ts - a.ts);
 }
 
@@ -365,16 +369,15 @@ function calendar(days, from) {
   const end = todayIso();
   const byDate = new Map(days.map((d) => [d.date, d.hand + d.ai]));
   const tracking = days.find((d) => d.hand + d.ai > 0)?.date ?? days[0]?.date ?? end;
-  const start = addDays(end, -7 * 52 + 1);
-  let first = start; while (localDate(first).getDay() !== 1) first = addDays(first, -1);
+  // One square per day since tracking started, as in the app.
+  let first = tracking; while (localDate(first).getDay() !== 1) first = addDays(first, -1);
   const weeks = [];
   for (let d = first; d <= end || localDate(d).getDay() !== 1; d = addDays(d, 1)) {
     if (localDate(d).getDay() === 1) weeks.push([]);
     const s = byDate.get(d) ?? 0, h = s / 3600;
     weeks.at(-1).push({ date: d, seconds: s, future: d > end, tracked: d >= tracking && byDate.has(d), level: !s ? 0 : h < 1 ? 1 : h < 2 ? 2 : h < 3.5 ? 3 : 4 });
   }
-  // The first two weeks carry no month name: it would run under the weekday column.
-  const months = weeks.map((w, i) => { const f = i > 1 && w.find((c) => c.date.endsWith('-01')); return f ? fmt(f.date, { month: 'short' }) : ''; });
+  const months = weeks.map((w) => { const f = w.find((c) => c.date.endsWith('-01')); return f ? fmt(f.date, { month: 'short' }) : ''; });
   const counted = days.filter((d) => d.hand + d.ai > 0).length;
   const since = daysBetween(tracking, end) + 1;
   const cells = [];
@@ -425,6 +428,7 @@ const state = {
   me: null, model: null, error: null, tab: 'home',
   homeRange: '7d', project: null, projectRange: '30d', query: '', sort: store.get('projects.sort') || 'recent',
   recapUnit: 'week', recapOffset: 0, snapView: 'day', snapProject: null,
+  slack: null, pictures: [], viewing: null,
 };
 
 function greeting() {
@@ -432,7 +436,9 @@ function greeting() {
   return h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
 }
 
-const firstName = () => state.me.display_name?.split(/\s+/)[0] || state.me.username;
+/** Your Slack name, as the app shows it; your username until (or unless) Slack answers. */
+const shownName = () => state.slack?.display_name?.trim() || state.me.username;
+const firstName = () => shownName().split(/\s+/)[0];
 
 function homeView(m) {
   const o = overview(m, state.homeRange);
@@ -635,7 +641,7 @@ function projectView(m) {
     </dl>
   </section>
   <div class="ds-duo">
-    <section class="ds-card" aria-labelledby="p-log"><div class="ds-card__head"><h2 id="p-log" class="ds-card__title">Recent work</h2></div>${workLog(p.log, m.end)}</section>
+    <section class="ds-card ds-card--log" aria-labelledby="p-log"><div class="ds-card__head"><h2 id="p-log" class="ds-card__title">Recent work</h2></div>${workLog(p.log, m.end)}</section>
     <section class="ds-card" aria-labelledby="p-steer"><div class="ds-card__head"><h2 id="p-steer" class="ds-card__title ds-card__title--sm">How you steer it</h2></div>
       <div class="ds-lead" title="Prompts after the first, per agent session"><span class="ds-lead__value">${reprompts === null ? '–' : reprompts.toFixed(1)}</span><span class="ds-lead__label">reprompts per session</span></div>
       <dl class="ds-kv">
@@ -659,18 +665,100 @@ function projectView(m) {
   <section class="ds-card" aria-labelledby="p-cal"><div class="ds-card__head"><h2 id="p-cal" class="ds-card__title">Every day on ${esc(name)}</h2></div>${calendar(p.rows, span ? slice[0]?.date : null)}</section>`;
 }
 
+// What happened in one project, newest first: the app's ProjectLog. The days scroll freely in a
+// window as tall as the card; the pills jump to the start of the day they name. Seven days are
+// drawn at a time, and more join as the scroll nears the end.
+const LOG_STEP = 7;
+const CHEVRON = (dir) => `<svg class="chev chev-${dir}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${dir === 'up' ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'}"/></svg>`;
+
+const logDayLabel = (s, end) => (s === end ? 'Today' : s === addDays(end, -1) ? 'Yesterday' : shortDay(s));
+
+function logEntry(e) {
+  if (e.kind === 'session' && e.counted) return `<span class="main"><b class="mono">${dur(e.seconds)}</b> session</span><span class="sub mono">${e.at}–${e.end}${e.prompts ? ` · ${plural(e.prompts, 'prompt')}` : ''}</span>`;
+  if (e.kind === 'session') return `<span class="main quiet">Agent ran alone for ${dur(e.seconds)}</span><span class="sub">Not counted: nobody was there</span>`;
+  if (e.kind === 'commit') return `<span class="main">Commit <code class="mono">${esc(e.commit || 'without a hash')}</code>${e.by_agent ? '<span class="tag">agent</span>' : ''}</span>${e.lines_added != null || e.lines_removed != null ? `<span class="sub mono"><span class="plus">+${e.lines_added ?? 0}</span> <span>−${e.lines_removed ?? 0}</span></span>` : ''}`;
+  if (e.kind === 'snapshot') return `<span class="main">Snapshot on <b>${esc(e.branch || 'a detached head')}</b></span><span class="sub mono">${plural(e.files_changed ?? 0, 'file')} changed${e.commit ? ` · ${esc(e.commit)}` : ''}</span>`;
+  if (e.text) return `<span class="main note">${esc(e.text)}</span><span class="sub">${e.kind === 'note' ? 'Note' : 'Check-in'}</span>`;
+  return `<span class="main">${e.kind === 'note' ? 'Wrote a note' : 'Answered a check-in'}</span>`;
+}
+
+function logDay(day, end) {
+  return `<li class="day"><h3 class="day-head"><span>${logDayLabel(day.date, end)}</span><span class="mono day-total">${day.seconds ? dur(day.seconds) : 'nothing counted'}</span></h3><ol class="entries">${[...day.entries].reverse().map((e) => `<li class="entry"><span class="at mono">${e.at}</span><span class="glyph g-${e.kind}${e.kind === 'session' && !e.counted ? ' g-away' : ''}" aria-hidden="true"></span><span class="body">${logEntry(e)}</span></li>`).join('')}</ol></li>`;
+}
+
 function workLog(log, end) {
   if (!log.length) return '<p class="ds-sub">Sessions, commits and check-ins show up here as you work on it.</p>';
-  const dayLabel = (s) => (s === end ? 'Today' : s === addDays(end, -1) ? 'Yesterday' : shortDay(s));
-  const entry = (e) => {
-    if (e.kind === 'session' && e.counted) return `<span class="main"><b class="mono">${dur(e.seconds)}</b> session</span><span class="sub mono">${e.at}–${e.end}${e.prompts ? ` · ${plural(e.prompts, 'prompt')}` : ''}</span>`;
-    if (e.kind === 'session') return `<span class="main quiet">Agent ran alone for ${dur(e.seconds)}</span><span class="sub">Not counted: nobody was there</span>`;
-    if (e.kind === 'commit') return `<span class="main">Commit <code class="mono">${esc(e.commit || 'without a hash')}</code>${e.by_agent ? ' <span class="ds-tag">agent</span>' : ''}</span>${e.lines_added != null || e.lines_removed != null ? `<span class="sub mono"><span class="plus">+${e.lines_added ?? 0}</span> −${e.lines_removed ?? 0}</span>` : ''}`;
-    if (e.kind === 'snapshot') return `<span class="main">Snapshot on <b>${esc(e.branch || 'a detached head')}</b></span><span class="sub mono">${plural(e.files_changed ?? 0, 'file')} changed${e.commit ? ` · ${esc(e.commit)}` : ''}</span>`;
-    if (e.text) return `<span class="main note">${esc(e.text)}</span><span class="sub">${e.kind === 'note' ? 'Note' : 'Check-in'}</span>`;
-    return `<span class="main">${e.kind === 'note' ? 'Wrote a note' : 'Answered a check-in'}</span>`;
+  state.log = { log, end };
+  return `<div class="ds-log" data-log>
+    <div class="ds-log__scroller" tabindex="0" role="region" aria-label="Recent work, newest day first"><ol class="ds-log__days">${log.slice(0, LOG_STEP).map((d) => logDay(d, end)).join('')}</ol></div>
+    <div class="ds-log__top hidden" inert><button type="button" class="ds-jump" data-logjump="prev"></button></div>
+    <div class="ds-log__fade hidden"><button type="button" class="ds-jump" data-logjump="next"></button></div>
+  </div>`;
+}
+
+/** The scroll behaviour of a drawn log: which day is at the top, and where the pills go. */
+function wireLog(box) {
+  const { log, end } = state.log;
+  const scroller = box.querySelector('.ds-log__scroller');
+  const list = box.querySelector('.ds-log__days');
+  const top = box.querySelector('.ds-log__top'), fade = box.querySelector('.ds-log__fade');
+  const prevBtn = top.querySelector('button'), nextBtn = fade.querySelector('button');
+  let shown = Math.min(LOG_STEP, log.length);
+  let prev = null, next = null;
+
+  const days = () => list.children;
+  const more = (upTo) => {
+    if (upTo <= shown) return;
+    list.insertAdjacentHTML('beforeend', log.slice(shown, upTo).map((d) => logDay(d, end)).join(''));
+    shown = upTo;
   };
-  return `<div class="ds-log" tabindex="0" role="region" aria-label="Recent work, newest day first"><ol class="ds-log__days">${log.map((day) => `<li><h3 class="ds-log__day"><span>${dayLabel(day.date)}</span><span class="mono">${day.seconds ? dur(day.seconds) : 'nothing counted'}</span></h3><ol class="ds-log__entries">${[...day.entries].reverse().map((e) => `<li><span class="at mono">${e.at}</span><span class="glyph g-${e.kind}${e.kind === 'session' && !e.counted ? ' g-away' : ''}" aria-hidden="true"></span><span class="body">${entry(e)}</span></li>`).join('')}</ol></li>`).join('')}</ol></div>`;
+  const label = (i, dir) => `${CHEVRON(dir)}${logDayLabel(log[i].date, end)}${log[i].seconds ? `<span class="mono jump-dur">${dur(log[i].seconds)}</span>` : ''}`;
+
+  function measure() {
+    const t = scroller.scrollTop;
+    // A day whose heading is within a heading's height of the top counts as the current one.
+    let idx = 0;
+    const els = days();
+    for (let k = 0; k < els.length; k++) {
+      if (els[k].offsetTop <= t + 44) idx = k;
+      else break;
+    }
+    const mid = !!els[idx] && t > els[idx].offsetTop + 4;
+    const atTop = t <= 4;
+    const bottom = t + scroller.clientHeight;
+    if (shown < log.length && bottom > scroller.scrollHeight - 600) more(Math.min(log.length, shown + LOG_STEP));
+    const atEnd = shown >= log.length && bottom >= scroller.scrollHeight - 4;
+    const p = atTop ? null : mid ? idx : Math.max(0, idx - 1);
+    const n = atEnd || idx + 1 >= log.length ? null : idx + 1;
+    if (p !== prev) {
+      prev = p;
+      top.classList.toggle('hidden', p === null);
+      top.inert = p === null;
+      if (p !== null) { prevBtn.innerHTML = label(p, 'up'); prevBtn.setAttribute('aria-label', `Back to ${logDayLabel(log[p].date, end)}`); }
+    }
+    if (n !== next) {
+      next = n;
+      fade.classList.toggle('hidden', n === null);
+      nextBtn.hidden = n === null;
+      if (n !== null) { nextBtn.innerHTML = label(n, 'down'); nextBtn.setAttribute('aria-label', `On to ${logDayLabel(log[n].date, end)}`); }
+    }
+  }
+
+  function go(target) {
+    if (target === null) return;
+    if (target >= shown) more(Math.min(log.length, target + LOG_STEP));
+    const el = days()[target];
+    if (!el) return;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    scroller.scrollTo({ top: el.offsetTop, behavior: reduce ? 'auto' : 'smooth' });
+  }
+
+  prevBtn.addEventListener('click', () => go(prev));
+  nextBtn.addEventListener('click', () => go(next));
+  scroller.addEventListener('scroll', measure, { passive: true });
+  // The window's height follows the card, so measure again when it changes.
+  new ResizeObserver(() => measure()).observe(scroller);
+  requestAnimationFrame(measure);
 }
 
 function periodOf(unit, off, today) {
@@ -751,6 +839,18 @@ function recapsView(m) {
   </section>`;
 }
 
+const pictureUrl = (p, file) => `/api/v1/snapshots/${p}/${file}`;
+const snapRef = (s) => (s.commit ? `${s.branch || 'detached'} · ${s.commit}` : `Session ${s.window}`);
+const snapFiles = (n) => (n === 0 ? 'Clean' : plural(n, 'file') + ' changed');
+
+/** A snapshot's picture in its frame; the commit (or the time) stands in when it has none. */
+function snapFrame(s, size = 'sm') {
+  const cls = `ds-frame${size === 'lg' ? ' ds-frame--lg' : ''}${s.picture ? ' has-pic' : ''}`;
+  if (!s.picture) return `<span class="${cls}" aria-hidden="true"><span class="mono">${esc(s.commit || s.at)}</span></span>`;
+  const alt = `Your screen on ${formatDay(s.date)} at ${s.at}, ${s.project}`;
+  return `<span class="${cls}"><img src="${pictureUrl(s.picture, size === 'sm' ? 'thumb.jpg' : 'full.jpg')}" alt="${esc(alt)}"${size === 'sm' ? ' loading="lazy"' : ''} decoding="async" draggable="false"></span>`;
+}
+
 function snapshotsView(m) {
   const all = snapshots(m);
   const weekFrom = addDays(m.end, -((localDate(m.end).getDay() + 6) % 7));
@@ -758,29 +858,81 @@ function snapshotsView(m) {
   const projects = [...all.reduce((map, s) => map.set(s.project, [...(map.get(s.project) ?? []), s]), new Map())].map(([name, items]) => ({ name, items }));
   const active = state.snapProject;
   const list = active ? all.filter((s) => s.project === active) : all;
-  const files = (n) => (n === 0 ? 'Clean' : plural(n, 'file') + ' changed');
-  const ref = (s) => (s.commit ? `${s.branch || 'detached'} · ${s.commit}` : `Session ${s.window}`);
-  const frame = (s) => `<span class="ds-frame" aria-hidden="true"><span class="mono">${esc(s.commit || s.at)}</span></span>`;
+  state.snapOrder = list;
   const actions = projects.length > 1 && !active ? segmented('Show snapshots by', [{ id: 'day', label: 'Days' }, { id: 'project', label: 'Projects' }], state.snapView, 'data-snapview') : '';
   let body;
   if (!all.length) {
-    body = `<section class="ds-snap-empty"><img src="img/byte-nerd.png" alt="" width="96" height="92"><h2 class="ds-card__title">Catch it while it works</h2><p>A snapshot keeps the branch and commit you were on, with a picture of your screen. Take one from the app; pictures stay on the computer that took them.</p></section>`;
+    body = `<section class="ds-snap-empty"><img src="img/byte-nerd.png" alt="" width="96" height="92"><h2 class="ds-card__title">Catch it while it works</h2><p>A snapshot keeps the branch and commit you were on, with a picture of your screen. Take one from the app and it shows up here. Only you can see the pictures.</p></section>`;
   } else {
     const chips = projects.length > 1 ? `<div class="ds-chips" role="group" aria-label="Project"><button class="chip" type="button" data-snapproject="" aria-pressed="${!active}">All projects<span class="mono">${all.length}</span></button>${projects.map((p) => `<button class="chip" type="button" data-snapproject="${esc(p.name)}" aria-pressed="${active === p.name}">${esc(p.name)}<span class="mono">${p.items.length}</span></button>`).join('')}</div>` : '';
     if (state.snapView === 'project' && !active) {
-      body = `${chips}<ul class="ds-shots">${projects.map((p) => `<li><button type="button" class="ds-shot" data-snapproject="${esc(p.name)}"><span class="ds-stackframe" data-depth="${Math.min(p.items.length, 3)}">${frame(p.items[0])}</span><span class="meta"><span class="top"><b>${esc(p.name)}</b><span class="mono">${p.items.length}</span></span><span class="ref mono">Last ${shortDay(p.items[0].date)} · ${p.items[0].at}</span></span></button></li>`).join('')}</ul>`;
+      body = `${chips}<ul class="ds-shots">${projects.map((p) => {
+        const cover = p.items.find((s) => s.picture) ?? p.items[0];
+        return `<li><button type="button" class="ds-shot" data-snapproject="${esc(p.name)}"><span class="ds-stackframe" data-depth="${Math.min(p.items.length, 3)}">${snapFrame(cover)}</span><span class="meta"><span class="top"><b>${esc(p.name)}</b><span class="mono">${p.items.length}</span></span><span class="ref mono">Last ${shortDay(p.items[0].date)} · ${p.items[0].at}</span></span></button></li>`;
+      }).join('')}</ul>`;
     } else {
       const [latest, ...rest] = list;
       const byDay = new Map();
       for (const s of rest) byDay.set(s.date, [...(byDay.get(s.date) ?? []), s]);
-      body = `${chips}<section class="ds-card ds-latest" aria-labelledby="s-latest">${frame(latest).replace('ds-frame', 'ds-frame ds-frame--lg')}
+      const title = (s) => (active ? (s.branch || 'detached') : s.project);
+      const sub = (s) => (active ? (s.commit ? `${s.commit} · ${snapFiles(s.files)}` : `Session ${s.window}`) : snapRef(s));
+      body = `${chips}<section class="ds-card ds-latest" aria-labelledby="s-latest"><button type="button" class="ds-latest__open" data-shot="${latest.ts}" aria-label="Open the latest snapshot">${snapFrame(latest, 'lg')}</button>
         <div class="facts"><div><span class="when mono">${formatDay(latest.date)} · ${latest.at}</span><h2 id="s-latest" class="ds-card__title">${esc(latest.project)}</h2></div>
-          <dl class="ds-kv"><div><dt>Branch</dt><dd class="mono">${esc(latest.branch || (latest.commit ? 'detached' : '–'))}</dd></div><div><dt>Commit</dt><dd class="mono">${esc(latest.commit || '–')}</dd></div><div><dt>Working tree</dt><dd>${latest.commit ? files(latest.files) : '–'}</dd></div><div><dt>Session</dt><dd class="mono">${latest.window}</dd></div></dl>
-          <p class="ds-sub">The picture stays on the computer that took it.</p></div></section>
-        ${[...byDay].map(([date, items]) => `<section class="ds-snapday" aria-labelledby="sd-${date}"><h2 id="sd-${date}" class="ds-snapday__title">${formatDay(date)}<span class="mono">${items.length}</span></h2><ul class="ds-shots">${items.map((s) => `<li><div class="ds-shot">${frame(s)}<span class="meta"><span class="top"><b>${esc(active ? (s.branch || 'detached') : s.project)}</b><span class="mono">${s.at}</span></span><span class="ref mono">${esc(active ? (s.commit ? `${s.commit} · ${files(s.files)}` : `Session ${s.window}`) : ref(s))}</span></span></div></li>`).join('')}</ul></section>`).join('')}`;
+          <dl class="ds-kv"><div><dt>Branch</dt><dd class="mono">${esc(latest.branch || (latest.commit ? 'detached' : '–'))}</dd></div><div><dt>Commit</dt><dd class="mono">${esc(latest.commit || '–')}</dd></div><div><dt>Working tree</dt><dd>${latest.commit ? snapFiles(latest.files) : '–'}</dd></div><div><dt>Session</dt><dd class="mono">${latest.window}</dd></div></dl>
+          ${latest.picture ? '' : '<p class="ds-sub">No picture of this one yet. The app uploads it within a minute of taking it.</p>'}</div></section>
+        ${[...byDay].map(([date, items]) => `<section class="ds-snapday" aria-labelledby="sd-${date}"><h2 id="sd-${date}" class="ds-snapday__title">${formatDay(date)}<span class="mono">${items.length}</span></h2><ul class="ds-shots">${items.map((s) => `<li><button type="button" class="ds-shot" data-shot="${s.ts}">${snapFrame(s)}<span class="meta"><span class="top"><b>${esc(title(s))}</b><span class="mono">${s.at}</span></span><span class="ref mono">${esc(sub(s))}</span></span></button></li>`).join('')}</ul></section>`).join('')}`;
     }
   }
   return `${head(`${thisWeek} this week${projects.length > 1 && !active ? `&ensp;·&ensp;${plural(projects.length, 'project')}` : ''}`, 'Snapshots', actions)}${body}`;
+}
+
+// ---- the picture viewer ----
+
+let viewer = null;
+
+function viewerEl() {
+  if (viewer) return viewer;
+  viewer = document.createElement('dialog');
+  viewer.className = 'ds-viewer';
+  viewer.setAttribute('aria-labelledby', 'ds-viewer-title');
+  viewer.addEventListener('click', (e) => { if (e.target === viewer) viewer.close(); });
+  viewer.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepViewer(e.key === 'ArrowLeft' ? -1 : 1); }
+  });
+  viewer.addEventListener('close', () => { state.viewing = null; });
+  shell.append(viewer);
+  return viewer;
+}
+
+function paintViewer() {
+  const order = state.snapOrder ?? [];
+  const at = order.findIndex((s) => s.ts === state.viewing);
+  if (at < 0) { viewer?.close(); return; }
+  const s = order[at];
+  const arrow = (d, label, path) => (order.length > 1 ? `<button class="ds-v-icon ds-v-step" type="button" data-vstep="${d}" aria-label="${label}"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg></button>` : '');
+  const v = viewerEl();
+  v.innerHTML = `<header class="ds-v-bar"><div class="ds-v-title"><h2 id="ds-viewer-title">${esc(s.project)}</h2><span class="mono">${formatDay(s.date)} · ${s.at}</span></div>
+      <div class="ds-v-actions"><span class="mono ds-v-count">${at + 1} / ${order.length}</span><button class="ds-v-icon" type="button" data-vclose aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div></header>
+    <div class="ds-v-stage">${arrow(-1, 'Previous snapshot', 'M12 4.5 6.5 10l5.5 5.5')}<div class="ds-v-picture">${s.picture ? `<img src="${pictureUrl(s.picture, 'full.jpg')}" alt="Your screen on ${esc(formatDay(s.date))} at ${s.at}, ${esc(s.project)}" decoding="async" draggable="false">` : snapFrame(s, 'lg')}</div>${arrow(1, 'Next snapshot', 'M8 4.5 13.5 10 8 15.5')}</div>
+    <footer class="ds-v-foot mono"><span>${esc(snapRef(s))}</span>${s.commit ? `<span>${snapFiles(s.files)}</span>` : ''}<span>Session ${s.window}</span></footer>`;
+  v.querySelector('[data-vclose]').addEventListener('click', () => v.close());
+  v.querySelectorAll('[data-vstep]').forEach((b) => b.addEventListener('click', () => stepViewer(Number(b.dataset.vstep))));
+}
+
+function openViewer(ts) {
+  state.viewing = ts;
+  paintViewer();
+  const v = viewerEl();
+  if (!v.open) v.showModal();
+}
+
+function stepViewer(d) {
+  const order = state.snapOrder ?? [];
+  const at = order.findIndex((s) => s.ts === state.viewing);
+  if (at < 0 || !order.length) return;
+  state.viewing = order[(at + d + order.length) % order.length].ts;
+  paintViewer();
+  viewer.querySelector(`[data-vstep="${d}"]`)?.focus();
 }
 
 function settingsView() {
@@ -788,7 +940,7 @@ function settingsView() {
   return `${head('Your account', 'Settings')}
   <div class="ds-duo ds-duo--even">
     <section class="ds-card" aria-labelledby="st-acct"><div class="ds-card__head"><h2 id="st-acct" class="ds-card__title ds-card__title--sm">Hack Club account</h2></div>
-      <div class="ds-account"><span class="ds-avatar ds-avatar--lg" aria-hidden="true">${esc((me.display_name || me.username).charAt(0).toUpperCase())}</span><span><b>${esc(me.display_name || me.username)}</b><span class="ds-sub">@${esc(me.username)}</span></span></div>
+      <div class="ds-account"><span class="ds-avatar ds-avatar--lg" data-avatar aria-hidden="true"></span><span><b>${esc(shownName())}</b><span class="ds-sub">@${esc(me.username)}</span></span></div>
       <dl class="ds-kv"><div><dt>Username</dt><dd class="mono">${esc(me.username)}</dd></div><div><dt>Slack</dt><dd class="mono">${esc(me.slack_id ?? '–')}</dd></div></dl>
       <button type="button" class="btn btn--secondary" data-sign-out>Sign out</button>
     </section>
@@ -825,6 +977,9 @@ function render({ keepScroll = false } = {}) {
   });
   document.title = `${state.tab === 'project' ? state.project : TABS[state.tab]} · Hindsight`;
   wire(el);
+  paintProfile();
+  if (state.tab !== 'snapshots') viewer?.close();
+  else if (viewer?.open) paintViewer();
   if (!keepScroll) scrollTo({ top: 0 });
 }
 
@@ -891,6 +1046,8 @@ function wire(el) {
   }));
   el.querySelectorAll('[data-snapview]').forEach((b) => b.addEventListener('click', () => { state.snapView = b.dataset.snapview; render({ keepScroll: true }); }));
   el.querySelectorAll('[data-snapproject]').forEach((b) => b.addEventListener('click', () => { state.snapProject = b.dataset.snapproject || null; if (state.snapProject) state.snapView = 'day'; render({ keepScroll: true }); }));
+  el.querySelectorAll('[data-log]').forEach(wireLog);
+  el.querySelectorAll('[data-shot]').forEach((b) => b.addEventListener('click', () => openViewer(Number(b.dataset.shot))));
   el.querySelectorAll('[data-sign-out]').forEach((b) => b.addEventListener('click', () => signOut(b)));
 
   const search = el.querySelector('#ds-search');
@@ -948,11 +1105,58 @@ async function signOut(button) {
   location.href = '/';
 }
 
-function profile(me) {
-  const label = me.display_name || me.username;
-  shell.querySelectorAll('[data-account-name]').forEach((n) => { n.textContent = label; });
-  shell.querySelectorAll('[data-account-user]').forEach((n) => { n.textContent = `@${me.username}`; });
-  shell.querySelectorAll('[data-avatar]').forEach((n) => { n.textContent = label.trim().charAt(0).toUpperCase() || '?'; });
+/** The name and picture in the sidebar and on Settings: Slack's, as in the app, else your
+ *  username and its initial. */
+function paintProfile() {
+  if (!state.me) return;
+  const name = shownName();
+  const user = `@${state.me.username}`;
+  shell.querySelectorAll('[data-account-name]').forEach((n) => { n.textContent = name; });
+  shell.querySelectorAll('[data-account-user]').forEach((n) => { n.textContent = name === state.me.username ? '' : user; n.hidden = name === state.me.username; });
+  const picture = state.slack?.image_url;
+  const initial = name.trim().charAt(0).toUpperCase() || '?';
+  shell.querySelectorAll('[data-avatar]').forEach((n) => {
+    if (picture && n.dataset.src !== picture) {
+      const img = new Image();
+      img.alt = '';
+      img.width = img.height = 52;
+      img.referrerPolicy = 'no-referrer';
+      img.decoding = 'async';
+      img.addEventListener('error', () => { n.textContent = initial; n.dataset.src = ''; });
+      img.src = picture;
+      n.replaceChildren(img);
+      n.dataset.src = picture;
+    } else if (!picture) {
+      n.textContent = initial;
+      n.dataset.src = '';
+    }
+  });
+}
+
+/** Slack's answer, kept from the last visit so the name doesn't change under you. */
+function cachedSlack(username) {
+  try {
+    const c = JSON.parse(store.get(SLACK_HINT) ?? 'null');
+    return c?.u === username ? c.p : null;
+  } catch { return null; }
+}
+
+async function loadSlack() {
+  try {
+    const p = await fetchJson('/api/v1/me/slack');
+    state.slack = p;
+    store.set(SLACK_HINT, JSON.stringify({ u: state.me.username, p }));
+    paintProfile();
+    if (state.model && (state.tab === 'home' || state.tab === 'settings')) render({ keepScroll: true });
+  } catch { /* the username stays */ }
+}
+
+async function loadPictures() {
+  try {
+    const r = await fetchJson('/api/v1/snapshots');
+    state.pictures = Array.isArray(r.pictures) ? r.pictures : [];
+    if (state.model && state.tab === 'snapshots') render({ keepScroll: true });
+  } catch { /* the snapshots show without pictures */ }
 }
 
 async function start() {
@@ -966,10 +1170,13 @@ async function start() {
   if (!me) { root.classList.remove('is-dash'); return; }
 
   state.me = me;
-  profile(me);
+  state.slack = cachedSlack(me.username);
+  paintProfile();
   root.classList.add('is-dash');
   history.replaceState({ hs: true, tab: 'home', project: null }, '', location.pathname + location.search);
   render();
+  loadSlack();
+  loadPictures();
 
   // The official numbers for a year, with the last five weeks of detail first so Home and
   // Today draw quickly; the rest of the detail follows.
