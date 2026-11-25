@@ -49,6 +49,9 @@
 </style>
 <link rel="stylesheet" href="assets/ui/base.css">
 <link rel="stylesheet" href="assets/ui/code/fragment.css">
+<link rel="stylesheet" href="assets/dashboard.css">
+<!-- signed in last time: show the dashboard straight away instead of flashing the landing (assets/dashboard.js checks) -->
+<script>try{if(localStorage.getItem('hs-signed-in')==='1')document.documentElement.classList.add('is-dash','is-signed-in')}catch(e){}</script>
 <script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
 <script src="assets/backgrounds/backgrounds.js"></script>
 <script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
@@ -237,6 +240,11 @@ html.is-low { background: var(--p-inv-bg); }
 .hero--byte .hero__lead { max-width: 44ch; font-size: 19px; color: #36414c; }
 .hero--byte .hero__text > .btn-row { margin-top: var(--s-7); }
 .hero--byte .btn--secondary { background: #fff; }
+/* Sign in with Hack Club: their flag mark in its own red beside the words. The border is the fill's
+   own white, so the button reads as tall as Download the beta on the grey-blue hero. */
+.hero--byte .btn--hc { border-color: #fff; }
+.btn--hc img { width: 20px; height: 20px; margin: 0 0 0 -4px; transition: transform 300ms cubic-bezier(.34, 1.56, .64, 1); }
+.btn--hc:hover img { transform: rotate(-8deg) scale(1.06); }
 /* the scene: Byte's question at the top left, Byte standing on the card, the card along the bottom */
 .hero__scene { position: relative; display: flex; flex-direction: column; }
 .hero__scene > .hd-scene { position: relative; z-index: 2; display: block; height: 290px; }
@@ -400,6 +408,7 @@ html.is-low { background: var(--p-inv-bg); }
       <div class="nav__item"><a class="nav__link" href="#faq">FAQ</a></div>
     </nav>
     <div class="nav__actions">
+      <a class="nav__link" data-signed-out href="/auth/login?return_to=/">Sign in</a>
       <a class="btn btn--primary" href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download the beta</a>
     </div>
     <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
@@ -415,7 +424,7 @@ html.is-low { background: var(--p-inv-bg); }
       <div class="hero__text">
         <h1 id="hero-h">Know where your hours go</h1>
         <p class="hero__lead">Hindsight counts the time you spend writing code and the time you spend keeping an eye on your agent. Go grab a snack while it builds, and the clock stops on its own.</p>
-        <div class="btn-row"><a class="btn btn--primary" href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download the beta<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary" href="#counting">See how it counts</a></div>
+        <div class="btn-row"><a class="btn btn--primary" href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download the beta<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary btn--hc" href="/auth/login?return_to=/"><img src="assets/icons/hackclub.svg" alt="" width="20" height="20">Sign in<span class="sr-only"> with Hack Club</span></a></div>
       </div>
       <div class="hero__scene ui hd" role="img" aria-label="Byte the cat standing on Hindsight's Today timeline, 5 hours 25 minutes counted with two unattended runs hatched, asking what the agent is running">
         <div class="hd-scene" aria-hidden="true" data-byte-cycle>
@@ -690,6 +699,33 @@ html.is-low { background: var(--p-inv-bg); }
   </section>
 </main>
 
+<!-- DASHBOARD: the same page once you sign in with Hack Club, laid out like the desktop app (sidebar
+     tabs, the app's pages). assets/dashboard.js swaps it in for the landing; signed out, it never shows. -->
+<div class="dash" id="hours">
+  <aside class="ds-side-col">
+    <div class="ds-side">
+      <button type="button" class="ds-brand" data-tab="home"><img src="img/byte-wave.png" alt="" width="38" height="36"><span>Hindsight</span></button>
+      <nav class="ds-nav" aria-label="Dashboard">
+        <button type="button" data-tab="home" aria-current="page">Home</button>
+        <button type="button" data-tab="today">Today</button>
+        <button type="button" data-tab="projects">Projects</button>
+        <button type="button" data-tab="recaps">Recaps</button>
+        <button type="button" data-tab="snapshots">Snapshots</button>
+      </nav>
+      <div class="ds-profile">
+        <span class="ds-avatar" data-avatar aria-hidden="true"></span>
+        <span class="ds-who"><span class="ds-who__name" data-account-name></span><span class="ds-who__sub" data-account-user></span></span>
+        <button type="button" class="ds-gear" data-tab="settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+  <main class="ds-main" aria-label="Your hours">
+    <div class="ds-content" data-view></div>
+  </main>
+</div>
+
 <footer class="footer closing footer--dark ground-inverse" id="contact" aria-labelledby="close-h">
   <div class="wrap">
     <div class="closing__cta close--type">
@@ -717,6 +753,7 @@ html.is-low { background: var(--p-inv-bg); }
 <script type="module" src="assets/system.js"></script>
 <script type="module" src="assets/motion/motion.js"></script>
 <script type="module" src="assets/layout/layout.js"></script>
+<script type="module" src="assets/dashboard.js"></script>
 <script type="module">
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
