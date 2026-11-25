@@ -28,14 +28,9 @@
     pictureFailed = false; // a new picture gets a fresh try
   });
   const signedIn = $derived(live.inApp ? !!live.status?.logged_in : true);
+  // Only a problem earns a line under the name; when all is well the name stands alone.
   const subline = $derived(
-    !live.loaded
-      ? 'Checking…'
-      : !running
-        ? 'Tracker not running'
-        : signedIn
-          ? 'Tracking'
-          : 'Not signed in'
+    !live.loaded ? null : !running ? 'Tracker not running' : signedIn ? null : 'Not signed in'
   );
   const onSettings = $derived(page.url.pathname === '/settings');
   // The app window has no native frame, so it draws its own title bar.
@@ -93,10 +88,12 @@
       </span>
       <span class="who">
         <span class="name">{name ?? (signedIn ? 'Signed in' : 'Not signed in')}</span>
-        <span class="sub" role="status">
-          <span class="dot" class:dot--off={live.loaded && !running} class:dot--idle={running && !signedIn}></span>
-          {subline}
-        </span>
+        {#if subline}
+          <span class="sub" role="status">
+            <span class="dot" class:dot--off={!running} class:dot--idle={running && !signedIn}></span>
+            {subline}
+          </span>
+        {/if}
       </span>
       <a class="icon-btn gear" href="/settings" aria-label="Settings" aria-current={onSettings ? 'page' : undefined}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /><circle cx="12" cy="12" r="3" /></svg>

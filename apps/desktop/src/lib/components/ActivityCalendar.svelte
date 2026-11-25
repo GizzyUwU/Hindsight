@@ -95,7 +95,10 @@
 
   .grid {
     display: grid;
-    grid-template-columns: 30px repeat(var(--weeks), minmax(0, 1fr));
+    /* A week is never wider than its square, so a short history stays a tight block on
+       the left instead of spreading across the card; a long one shrinks to fit. */
+    grid-template-columns: 30px repeat(var(--weeks), minmax(0, 22px));
+    justify-content: start;
     gap: 4px;
     align-items: center;
   }
@@ -117,7 +120,6 @@
   .day {
     display: block;
     aspect-ratio: 1;
-    max-height: 22px;
     border-radius: 4px;
     background: var(--raised);
     transition:

@@ -4,6 +4,7 @@
 //! daemon's token file and talks to `127.0.0.1` itself, so the webview never sees the token.
 //! An installed app also keeps the daemon running and starts at login (see `supervisor`).
 
+mod pictures;
 mod supervisor;
 
 use std::path::PathBuf;
@@ -168,6 +169,27 @@ async fn post_json<B: Serialize + Sync>(
     path: &str,
     body: Option<&B>,
 ) -> Result<(), String> {
+    post(client, path, body).await.map(drop)
+}
+
+/// POST and read the JSON answer.
+async fn post_for<T: DeserializeOwned, B: Serialize + Sync>(
+    client: &reqwest::Client,
+    path: &str,
+    body: Option<&B>,
+) -> Result<T, String> {
+    post(client, path, body)
+        .await?
+        .json()
+        .await
+        .map_err(|e| format!("bad daemon response: {e}"))
+}
+
+async fn post<B: Serialize + Sync>(
+    client: &reqwest::Client,
+    path: &str,
+    body: Option<&B>,
+) -> Result<reqwest::Response, String> {
     let d = Daemon::connect()?;
     let mut req = client
         .post(format!("{}{path}", d.base))
@@ -181,8 +203,7 @@ async fn post_json<B: Serialize + Sync>(
         .await
         .map_err(|_| "cannot reach the Hindsight daemon".to_string())?
         .error_for_status()
-        .map_err(|e| format!("daemon error: {e}"))?;
-    Ok(())
+        .map_err(|e| format!("daemon error: {e}"))
 }
 
 // ---- windows ----------------------------------------------------------------------------------
@@ -497,9 +518,21 @@ fn open_note(app: AppHandle) {
     show_byte(&app, BytePrompt::note());
 }
 
+/// The dashboard's "Take snapshot": the page shows the result itself, so Byte stays quiet.
 #[tauri::command]
-async fn take_snapshot(app: AppHandle) {
-    snapshot(&app).await;
+async fn take_snapshot(app: AppHandle) -> Result<SnapshotTaken, String> {
+    snapshot(&app).await
+}
+
+/// The times of the snapshots that have a picture on this computer.
+#[tauri::command]
+fn snapshot_pictures() -> Vec<i64> {
+    pictures::list()
+}
+
+#[tauri::command]
+fn delete_snapshot_picture(ts: i64) -> Result<(), String> {
+    pictures::delete(ts)
 }
 
 #[tauri::command]
@@ -507,13 +540,63 @@ async fn snooze_byte(app: AppHandle, minutes: u32) {
     snooze(&app, minutes).await;
 }
 
-/// Record a snapshot; Byte confirms or explains the failure.
-async fn snapshot(app: &AppHandle) {
+/// Mirrors `SnapshotTaken` in `src/lib/api.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotTaken {
+    /// The snapshot's time (ms), which names its picture.
+    pub ts: i64,
+    /// Why there is no picture, when the capture or the save failed.
+    pub picture_error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotRecorded {
+    /// Missing from a daemon older than the app; the dashboard matches a picture to its
+    /// snapshot within a few seconds, so the app's own clock stands in.
+    ts: Option<i64>,
+}
+
+/// Capture the screen, then record the snapshot and keep the picture under its time. A
+/// failed capture still records the snapshot, and says why it has no picture.
+async fn snapshot(app: &AppHandle) -> Result<SnapshotTaken, String> {
+    let shot = pictures::capture(app).await;
     let client = app.state::<AppState>().client.clone();
-    let prompt = match post_json::<()>(&client, "/v1/snapshot", None).await {
-        Ok(()) => BytePrompt::info("Snapshot saved.", "happy"),
+    let recorded: SnapshotRecorded = post_for::<_, ()>(&client, "/v1/snapshot", None).await?;
+    let ts = recorded.ts.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64)
+    });
+    let saved = match shot {
+        Ok(img) => tauri::async_runtime::spawn_blocking(move || pictures::save(ts, img))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r),
+        Err(e) => Err(e),
+    };
+    Ok(SnapshotTaken {
+        ts,
+        picture_error: saved.err(),
+    })
+}
+
+/// The tray's "Add snapshot": Byte confirms or explains the failure.
+async fn snapshot_from_tray(app: &AppHandle) {
+    let prompt = match snapshot(app).await {
+        Ok(SnapshotTaken {
+            picture_error: None,
+            ..
+        }) => BytePrompt::info("Snapshot saved, picture and all.", "happy"),
+        Ok(SnapshotTaken {
+            picture_error: Some(e),
+            ..
+        }) => BytePrompt::info(
+            format!("Snapshot saved, but without a picture: {e}"),
+            "dumb",
+        ),
         Err(e) => BytePrompt::info(format!("Could not save snapshot: {e}"), "dumb"),
     };
+    let _ = app.emit_to("main", "snapshot:taken", ());
     show_byte(app, prompt);
 }
 
@@ -542,7 +625,7 @@ fn snooze_label(minutes: u32) -> String {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let snapshot = MenuItem::with_id(app, "snapshot", "Add snapshot", true, None::<&str>)?;
+    let snapshot = MenuItem::with_id(app, "snapshot", "Take snapshot", true, None::<&str>)?;
     let note = MenuItem::with_id(app, "note", "Write a note", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open Hindsight", true, None::<&str>)?;
 
@@ -595,7 +678,7 @@ fn handle_menu(app: &AppHandle, event: MenuEvent) {
     match id.as_str() {
         "snapshot" => {
             let app = app.clone();
-            tauri::async_runtime::spawn(async move { snapshot(&app).await });
+            tauri::async_runtime::spawn(async move { snapshot_from_tray(&app).await });
         }
         "note" => show_byte(app, BytePrompt::note()),
         "open" => show_main(app),
@@ -713,6 +796,9 @@ pub fn run() {
                 .build(),
         )
         .manage(AppState::new())
+        .register_uri_scheme_protocol("snapshot", |_ctx, request| {
+            pictures::serve(request.uri().path())
+        })
         .invoke_handler(tauri::generate_handler![
             get_byte_prompt,
             byte_submit,
@@ -726,6 +812,8 @@ pub fn run() {
             get_slack_profile,
             open_note,
             take_snapshot,
+            snapshot_pictures,
+            delete_snapshot_picture,
             snooze_byte,
             daemon_info,
             start_daemon

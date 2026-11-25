@@ -1,213 +1,259 @@
 <script lang="ts">
-  import { formatDuration } from '$lib/api';
-  import { dashboard, historyMessage, live } from '$lib/live.svelte';
-  import * as mock from '$lib/mock';
-  import { projectHref } from '$lib/dashboard';
+  import { onMount } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { isoDay, localDate } from '$lib/api';
+  import { dashboard, historyMessage } from '$lib/live.svelte';
+  import { byRecency, daysBetween, projectHref, timelineWeeks } from '$lib/dashboard';
+  import type { Project } from '$lib/mock';
   import ProjectsTable from '$lib/components/ProjectsTable.svelte';
 
+  type Sort = 'recent' | 'time' | 'name';
+  const sorts: { id: Sort; label: string }[] = [
+    { id: 'recent', label: 'Recent' },
+    { id: 'time', label: 'Most time' },
+    { id: 'name', label: 'A–Z' }
+  ];
+
   const d = $derived(dashboard());
-  const recap = $derived(live.inApp ? live.recap : mock.recapToday);
-  const todayRows = $derived(
-    (recap?.projects ?? [])
-      .map((p) => ({ ...p, counted: p.human_seconds + p.ai_assisted_seconds }))
-      .sort((a, b) => b.counted - a.counted)
+  let query = $state('');
+  let sort = $state<Sort>('recent');
+  let input = $state<HTMLInputElement>();
+
+  const end = $derived(d?.end ?? isoDay(new Date()));
+  const weeks = $derived(d ? timelineWeeks(d.trackingSince, d.end) : 12);
+  const all = $derived(d?.projects ?? []);
+
+  const matches = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter((p) => p.name.toLowerCase().includes(q) || p.stack.some((s) => s.toLowerCase().includes(q)));
+  });
+
+  const sorted = $derived(
+    [...matches].sort(
+      sort === 'time'
+        ? (a, b) => b.totalSeconds - a.totalSeconds
+        : sort === 'name'
+          ? (a, b) => a.name.localeCompare(b.name)
+          : byRecency
+    )
   );
-  const max = $derived(Math.max(1, ...todayRows.map((p) => p.counted)));
+
+  /** Days since a project was last worked on, by local day. */
+  const idle = (p: Project) => (p.lastTs ? daysBetween(isoDay(new Date(p.lastTs)), end) : Infinity);
+
+  const groups = $derived.by(() => {
+    if (sort !== 'recent') return [{ label: sort === 'time' ? 'By total time' : 'By name', items: sorted }];
+    const buckets = [
+      { label: 'This week', items: sorted.filter((p) => idle(p) < 7) },
+      { label: 'This month', items: sorted.filter((p) => idle(p) >= 7 && idle(p) < 30) },
+      { label: 'Earlier', items: sorted.filter((p) => idle(p) >= 30) }
+    ];
+    return buckets.filter((b) => b.items.length > 0);
+  });
+
+  const since = $derived(
+    d ? localDate(d.trackingSince).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : ''
+  );
+
+  // The sort is a per-computer convenience; it may not be stored (private window), which is fine.
+  onMount(() => {
+    try {
+      const saved = localStorage.getItem('projects.sort');
+      if (saved === 'recent' || saved === 'time' || saved === 'name') sort = saved;
+    } catch {}
+  });
+
+  function setSort(s: Sort) {
+    sort = s;
+    try {
+      localStorage.setItem('projects.sort', s);
+    } catch {}
+  }
+
+  function onSearchKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && query) {
+      e.preventDefault();
+      query = '';
+    } else if (e.key === 'Enter' && sorted[0] && sorted[0].name !== 'No project') {
+      e.preventDefault();
+      void goto(projectHref(sorted[0].name));
+    } else if (e.key === 'ArrowDown') {
+      const first = document.querySelector<HTMLAnchorElement>('.list a.row-link');
+      if (first) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  // "/" jumps to the search from anywhere on the page, unless you are already typing.
+  function onWindowKey(e: KeyboardEvent) {
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    e.preventDefault();
+    input?.focus();
+    input?.select();
+  }
 </script>
 
+<svelte:window onkeydown={onWindowKey} />
 <svelte:head><title>Projects · Hindsight</title></svelte:head>
 
 <header class="page-head">
   <div>
-    <span class="eyebrow">Today and the last 7 days</span>
+    <span class="eyebrow">{d ? `${all.length} project${all.length === 1 ? '' : 's'} since ${since}` : 'Every project'}</span>
     <h1 class="page-title">Projects</h1>
   </div>
 </header>
 
-<section class="card" aria-labelledby="today-title">
-  <div class="card-head">
-    <div>
-      <h2 id="today-title" class="card-title">Today</h2>
-      <span class="card-sub">Effort per project. Hatched time is Unattended: the agent ran with nobody there, so it isn’t counted.</span>
-    </div>
-  </div>
+{#if !d}
+  <p class="not-yet">{historyMessage()}</p>
+{:else if all.length === 0}
+  <p class="not-yet">Projects show up here once something counts.</p>
+{:else}
+  <section class="card" aria-labelledby="list-title">
+    <h2 id="list-title" class="visually-hidden">All projects</h2>
 
-  {#if todayRows.length === 0}
-    <p class="empty">Projects show up here once something counts today.</p>
-  {:else}
-    <ul class="today">
-      {#each todayRows as p (p.project ?? '')}
-        <li>
-          {#if p.project}
-            <a class="name" href={projectHref(p.project)}>{p.project}</a>
-          {:else}
-            <span class="name none">No project</span>
-          {/if}
-          <span class="bar" aria-hidden="true">
-            {#if p.human_seconds}<span class="hand" style:width="{(p.human_seconds / max) * 100}%"></span>{/if}
-            {#if p.ai_assisted_seconds}<span class="ai" style:width="{(p.ai_assisted_seconds / max) * 100}%"></span>{/if}
-            {#if p.unattended_seconds}<span class="away hatched" style:width="{(p.unattended_seconds / max) * 100}%"></span>{/if}
-          </span>
-          <span class="time mono">{formatDuration(p.counted)}</span>
-          <span class="detail">
-            {formatDuration(p.human_seconds)} hands-on, {formatDuration(p.ai_assisted_seconds)} watching{#if p.unattended_seconds}, {formatDuration(p.unattended_seconds)} unattended{/if}
-          </span>
-        </li>
-      {/each}
-    </ul>
-    <div class="legend" aria-hidden="true">
-      <span><i class="k hand"></i>Hands-on</span>
-      <span><i class="k ai"></i>Watching</span>
-      <span><i class="k hatched"></i>Unattended, not counted</span>
-    </div>
-  {/if}
-</section>
+    <div class="tools">
+      <div class="search">
+        <svg class="glass" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="m13.2 13.2 3.3 3.3" /></svg>
+        <label class="visually-hidden" for="project-search">Search projects</label>
+        <input
+          id="project-search"
+          type="search"
+          placeholder="Name, language or tool"
+          autocomplete="off"
+          spellcheck="false"
+          bind:value={query}
+          bind:this={input}
+          onkeydown={onSearchKey}
+        />
+        {#if query}
+          <button class="icon-btn clear" type="button" aria-label="Clear search" onclick={() => { query = ''; input?.focus(); }}>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>
+          </button>
+        {:else}
+          <kbd aria-hidden="true">/</kbd>
+        {/if}
+      </div>
 
-<section class="card" aria-labelledby="all-title">
-  <div class="card-head">
-    <div class="title-group">
-      <h2 id="all-title" class="card-title">Last 7 days</h2>
+      <div class="segmented" role="group" aria-label="Sort projects">
+        {#each sorts as s (s.id)}
+          <button type="button" aria-pressed={sort === s.id} onclick={() => setSort(s.id)}>{s.label}</button>
+        {/each}
+      </div>
     </div>
-  </div>
-  {#if !d}
-    <p class="empty">{historyMessage()}</p>
-  {:else if d.projects.length === 0}
-    <p class="empty">No project has counted time in the last 7 days.</p>
-  {:else}
-    <ProjectsTable projects={d.projects} end={d.end} />
-  {/if}
-</section>
+
+    <p class="visually-hidden" role="status">
+      {query ? `${sorted.length} of ${all.length} projects match` : ''}
+    </p>
+
+    {#if sorted.length === 0}
+      <div class="no-match">
+        <p>No project matches “{query.trim()}”.</p>
+        <button class="btn" type="button" onclick={() => { query = ''; input?.focus(); }}>Clear the search</button>
+      </div>
+    {:else}
+      <ProjectsTable {groups} {end} {weeks} {query} />
+    {/if}
+  </section>
+{/if}
 
 <style>
-  .title-group {
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-3);
+  }
+
+  .search {
+    position: relative;
+    flex: 1 1 280px;
     display: flex;
     align-items: center;
-    gap: 12px;
   }
 
-  .card-sub {
-    display: block;
-    margin-top: 4px;
+  .glass {
+    position: absolute;
+    left: 14px;
+    width: 18px;
+    height: 18px;
+    color: var(--muted);
+    pointer-events: none;
   }
 
-  .empty {
+  input {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 48px 0 42px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    background: var(--raised);
+    font-size: 15px;
+    transition: border-color var(--m-out) var(--ease);
+  }
+
+  input::placeholder {
     color: var(--muted);
   }
 
-  .today {
-    list-style: none;
-    margin: 0;
-    padding: 0;
+  input::-webkit-search-cancel-button {
+    appearance: none;
   }
 
-  .today li {
-    display: grid;
-    grid-template-columns: 160px minmax(0, 1fr) 72px;
-    grid-template-areas:
-      'name bar time'
-      '. detail .';
-    align-items: center;
-    gap: 4px 16px;
-    padding: 14px 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .name {
-    grid-area: name;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  a.name {
-    color: var(--ink);
-    text-decoration: underline;
-    text-decoration-color: transparent;
-    text-underline-offset: 4px;
-    transition: text-decoration-color var(--m-out) var(--ease);
+  input:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-tint);
   }
 
   @media (hover: hover) and (pointer: fine) {
-    a.name:hover {
-      color: var(--ink);
-      text-decoration-color: currentColor;
+    input:hover:not(:focus-visible) {
+      border-color: var(--line-strong);
       transition-duration: var(--m-in);
     }
   }
 
-  .name.none {
-    color: var(--muted);
-    font-weight: 500;
+  kbd,
+  .clear {
+    position: absolute;
+    right: 8px;
   }
 
-  .bar {
-    grid-area: bar;
+  kbd {
+    display: inline-grid;
+    place-items: center;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+
+  .no-match {
     display: flex;
-    gap: 2px;
-    height: 10px;
-  }
-
-  .bar span {
-    min-width: 3px;
-    border-radius: 3px;
-  }
-
-  .hand {
-    background: var(--ink);
-  }
-
-  .ai {
-    background: var(--accent);
-  }
-
-  .away {
-    box-shadow: inset 0 0 0 1px var(--line-strong);
-  }
-
-  .time {
-    grid-area: time;
-    text-align: right;
-    font-size: 14px;
-  }
-
-  .detail {
-    grid-area: detail;
-    font-size: 13px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s-3);
+    padding: var(--s-5) 0 var(--s-2);
+    border-top: 1px solid var(--line);
     color: var(--muted);
-  }
-
-  .legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 16px;
-    font-size: 13px;
-    color: var(--muted);
-  }
-
-  .legend span {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-  }
-
-  .k {
-    width: 18px;
-    height: 10px;
-    border-radius: 3px;
-  }
-
-  .k.hatched {
-    box-shadow: inset 0 0 0 1px var(--line-strong);
   }
 
   @media (max-width: 640px) {
-    .today li {
-      grid-template-columns: minmax(0, 1fr) auto;
-      grid-template-areas:
-        'name time'
-        'bar bar'
-        'detail detail';
+    .segmented {
+      width: 100%;
+    }
+
+    .segmented button {
+      flex: 1;
     }
   }
 </style>

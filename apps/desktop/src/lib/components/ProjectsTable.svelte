@@ -1,132 +1,218 @@
 <script lang="ts">
   import { formatDuration, localDate } from '$lib/api';
-  import { projectHref } from '$lib/dashboard';
+  import { addDays, projectHref } from '$lib/dashboard';
   import type { Project } from '$lib/mock';
 
-  /** `end` is the last sparkline day (today); labels count back from it. */
-  let { projects, end = null }: { projects: Project[]; end?: string | null } = $props();
+  interface Group {
+    label: string;
+    items: Project[];
+  }
 
-  // Every sparkline shares one scale so projects compare at a glance.
-  const peak = $derived(Math.max(1, ...projects.flatMap((p) => p.last7)));
-  const days = $derived.by(() => {
-    const last = end ? localDate(end) : new Date(2026, 10, 21);
-    return Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(last);
-      d.setDate(d.getDate() - 6 + i);
-      return d.toLocaleDateString('en-GB', { weekday: 'short' });
-    });
-  });
+  /** `end` is today; `weeks` is how many weekly columns every timeline shows, ending today. */
+  let {
+    groups,
+    end,
+    weeks,
+    query = ''
+  }: { groups: Group[]; end: string; weeks: number; query?: string } = $props();
+
+  // Every timeline shares one scale so projects compare at a glance.
+  const peak = $derived(Math.max(1, ...groups.flatMap((g) => g.items.flatMap((p) => p.weeks))));
+  const fromLabel = $derived(
+    localDate(addDays(end, -weeks * 7 + 1)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  );
+  const weekLabel = (i: number) =>
+    localDate(addDays(end, -(weeks - i) * 7 + 1)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+  /** The name split around the first match, so the match can be marked. */
+  function parts(name: string): [string, string, string] {
+    const q = query.trim().toLowerCase();
+    const at = q ? name.toLowerCase().indexOf(q) : -1;
+    if (at < 0) return [name, '', ''];
+    return [name.slice(0, at), name.slice(at, at + q.length), name.slice(at + q.length)];
+  }
+
+  // Up and down move between rows, so the list works without a mouse.
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const links = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLAnchorElement>('a.row-link')];
+    const i = links.indexOf(document.activeElement as HTMLAnchorElement);
+    if (i < 0) return;
+    e.preventDefault();
+    if (e.key === 'ArrowUp' && i === 0) {
+      document.getElementById('project-search')?.focus();
+      return;
+    }
+    links[Math.max(0, Math.min(links.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus();
+  }
 </script>
 
-<div class="scroll">
-  <table>
-    <thead>
-      <tr>
-        <th scope="col">Project</th>
-        <th scope="col">Effort</th>
-        <th scope="col">Last 7 days</th>
-        <th scope="col">Hands-on / Watching</th>
-        <th scope="col">Kept AI code</th>
-        <th scope="col">Reprompts per session</th>
-        <th scope="col" class="end">Last active</th>
-      </tr>
-    </thead>
-    <tbody>
-      {#each projects as p (p.name)}
-        <tr class:linked={p.name !== 'No project'}>
-          <td>
-            {#if p.name === 'No project'}
-              <b class="none">{p.name}</b>
-            {:else}
-              <a class="row-link" href={projectHref(p.name)}>{p.name}</a>
-            {/if}
-            <span class="stack mono">{p.stack.join(' · ')}</span>
-          </td>
-          <td class="mono">{formatDuration(p.countedSeconds)}</td>
-          <td>
-            <span class="spark" role="img" aria-label="Minutes per day: {p.last7.join(', ')}">
-              {#each p.last7 as m, i (i)}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="list" {onkeydown}>
+  <div class="row head" aria-hidden="true">
+    <span>Project</span>
+    <span>Weekly since {fromLabel}</span>
+    <span class="num">Last 7 days</span>
+    <span class="num">Total</span>
+    <span class="num">Last active</span>
+  </div>
+
+  {#each groups as g (g.label)}
+    <section class="group" aria-label="{g.label}, {g.items.length} project{g.items.length === 1 ? '' : 's'}">
+      <h3 class="group-title">{g.label} <span class="mono">{g.items.length}</span></h3>
+      <ul>
+        {#each g.items as p (p.name)}
+          {@const linked = p.name !== 'No project'}
+          {@const [a, hit, b] = parts(p.name)}
+          <li class="row" class:linked>
+            <span class="who">
+              {#if linked}
+                <a class="row-link" href={projectHref(p.name)}>{a}{#if hit}<mark>{hit}</mark>{/if}{b}</a>
+              {:else}
+                <b class="none">{p.name}</b>
+              {/if}
+              {#if p.stack.length}<span class="stack">{p.stack.join(' · ')}</span>{/if}
+            </span>
+
+            <span class="weeks" role="img" aria-label="{p.activeDays} active day{p.activeDays === 1 ? '' : 's'}, first on {p.firstDate ?? 'no day yet'}">
+              {#each p.weeks as m, i (i)}
                 <span
+                  class="wk"
                   class:empty={m === 0}
-                  style:height="{m === 0 ? 2 : Math.max(3, (m / peak) * 28)}px"
-                  title="{days[i]}: {formatDuration(m * 60)}"
+                  class:now={i === weeks - 1}
+                  style:height="{m === 0 ? 2 : Math.max(3, (m / peak) * 24)}px"
+                  title="Week of {weekLabel(i)}: {formatDuration(m * 60)}"
                 ></span>
               {/each}
             </span>
-          </td>
-          <td>
-            <span class="split-cell">
-              <span class="split" aria-hidden="true">
+
+            <span class="num week mono" class:zero={p.weekSeconds === 0}>
+              {p.weekSeconds ? formatDuration(p.weekSeconds) : '–'}
+            </span>
+
+            <span class="num total">
+              <span class="mono">{formatDuration(p.totalSeconds)}</span>
+              <span class="split" title="{p.handShare}% hands-on, {100 - p.handShare}% watching">
                 <span class="hand" style:flex-grow={p.handShare}></span>
                 <span class="ai" style:flex-grow={100 - p.handShare}></span>
               </span>
-              <span class="mono muted">{p.handShare}/{100 - p.handShare}</span>
             </span>
-          </td>
-          <td class="mono">{p.keptAi ? `${p.keptAi}%` : '–'}</td>
-          <td class="mono">{p.reprompts ? p.reprompts.toFixed(1) : '–'}</td>
-          <td class="end muted">
-            <span class="last">
-              {p.lastActive}
-              {#if p.name !== 'No project'}
-                <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
-              {/if}
+
+            <span class="num last">
+              <span class="when">
+                {p.lastActive}
+                {#if linked}
+                  <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+                {/if}
+              </span>
+              {#if p.todaySeconds}<span class="today mono">{formatDuration(p.todaySeconds)} today</span>{/if}
             </span>
-          </td>
-        </tr>
-      {/each}
-    </tbody>
-  </table>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/each}
 </div>
 
 <style>
-  .scroll {
-    overflow-x: auto;
-    margin: 0 -24px;
-    padding: 0 24px;
+  .list {
+    display: flex;
+    flex-direction: column;
   }
 
-  table {
-    width: 100%;
-    min-width: 820px;
-    border-collapse: collapse;
-    font-size: 14px;
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
 
-  th {
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(140px, 1.4fr) 92px 112px 128px;
+    align-items: center;
+    gap: 16px;
+    min-height: 60px;
     padding: 10px 12px;
-    border-bottom: 1px solid var(--line);
+    margin: 0 -12px;
+    border-radius: var(--r-control);
+  }
+
+  .head {
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 10px;
+    border-radius: 0;
     font-size: 13px;
     font-weight: 500;
     color: var(--muted);
-    text-align: left;
     white-space: nowrap;
   }
 
-  td {
-    padding: 14px 12px;
-    border-bottom: 1px solid var(--line);
-    vertical-align: middle;
-  }
-
-  tbody tr:last-child td {
-    border-bottom: 0;
-  }
-
-  th:first-child,
-  td:first-child {
-    padding-left: 0;
-  }
-
-  .end {
-    padding-right: 0;
+  .num {
     text-align: right;
+    justify-self: end;
   }
 
-  b,
-  .row-link {
-    display: block;
+  .group + .group {
+    margin-top: var(--s-4);
+  }
+
+  .group-title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 10px 0 8px;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
     font-weight: 600;
+  }
+
+  .group-title .mono {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  /* Hairlines between rows sit on the content edges, not the hover pad. */
+  li.row {
+    position: relative;
+  }
+
+  li + li::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  /* ---- name ---- */
+
+  .who {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .row-link,
+  b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+
+  .row-link {
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  mark {
+    background: var(--accent-tint);
+    color: inherit;
+    border-radius: 3px;
+    box-shadow: 0 0 0 1px var(--accent-tint);
   }
 
   .none {
@@ -134,14 +220,17 @@
     font-weight: 500;
   }
 
-  /* The whole row opens the project: the name's link stretches over it. */
-  tr.linked {
-    position: relative;
+  .stack {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--muted);
   }
 
-  .row-link {
-    color: var(--ink);
-    text-decoration: none;
+  /* The whole row opens the project: the name's link stretches over it. */
+  .row.linked {
+    transition: background-color var(--m-out) var(--ease);
   }
 
   .row-link::after {
@@ -160,79 +249,130 @@
     outline-offset: -2px;
   }
 
-  tr.linked td {
-    transition: background-color var(--m-out) var(--ease);
+  /* ---- weekly timeline ---- */
+
+  .weeks {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 24px;
+    min-width: 0;
+  }
+
+  .wk {
+    flex: 1;
+    min-width: 2px;
+    max-width: 8px;
+    border-radius: 2px;
+    background: var(--ink);
+  }
+
+  .wk.empty {
+    background: var(--faint);
+  }
+
+  .wk.now:not(.empty) {
+    background: var(--accent);
+  }
+
+  /* ---- numbers ---- */
+
+  .week,
+  .total .mono {
+    font-size: 14px;
+  }
+
+  .zero {
+    color: var(--muted);
+  }
+
+  .total {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+  }
+
+  .total .split {
+    width: 72px;
+    height: 4px;
   }
 
   .last {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    font-size: 14px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .when {
     display: inline-flex;
     align-items: center;
     gap: 8px;
   }
 
+  .today {
+    font-size: 12px;
+    color: var(--accent);
+  }
+
   .chev {
     width: 14px;
     height: 14px;
-    color: var(--muted);
     transition:
       transform var(--m-out) var(--ease),
       color var(--m-out) var(--ease);
   }
 
   @media (hover: hover) and (pointer: fine) {
-    tr.linked:hover td {
-      background: color-mix(in srgb, var(--raised) 70%, transparent);
+    .row.linked:hover {
+      background: var(--raised);
       transition-duration: var(--m-in);
     }
 
-    tr.linked:hover .chev {
+    .row.linked:hover .chev {
       transform: translateX(3px);
       color: var(--ink);
       transition-duration: var(--m-in);
     }
+  }
 
-    tr.linked:hover .row-link {
-      color: var(--ink);
+  /* Narrow: name and total on top, the timeline and when below. */
+  @media (max-width: 760px) {
+    .head {
+      display: none;
     }
-  }
 
-  .stack {
-    font-size: 12px;
-    color: var(--muted);
-  }
+    .row {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        'who total'
+        'weeks last';
+      gap: 8px 16px;
+      padding: 12px;
+    }
 
-  .muted {
-    color: var(--muted);
-  }
+    .who {
+      grid-area: who;
+    }
 
-  .spark {
-    display: flex;
-    align-items: flex-end;
-    gap: 3px;
-    height: 28px;
-  }
+    .weeks {
+      grid-area: weeks;
+    }
 
-  .spark span {
-    width: 6px;
-    border-radius: 2px;
-    background: var(--ink);
-  }
+    .week {
+      display: none;
+    }
 
-  .spark .empty {
-    background: var(--faint);
-  }
+    .total {
+      grid-area: total;
+    }
 
-  .split-cell {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .split-cell .split {
-    width: 96px;
-  }
-
-  .split-cell .mono {
-    font-size: 12px;
+    .last {
+      grid-area: last;
+      font-size: 13px;
+    }
   }
 </style>

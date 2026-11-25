@@ -196,8 +196,33 @@ export const getSlackProfile = (slackId: string) =>
   invoke<SlackProfile>('get_slack_profile', { slackId });
 /** Opens the Byte popup in note mode. */
 export const openNote = () => invoke<void>('open_note');
-/** Records a snapshot; Byte confirms (or explains the failure) in its popup. */
-export const takeSnapshot = () => invoke<void>('take_snapshot');
+/** Mirrors `SnapshotTaken` in src-tauri/src/lib.rs. */
+export interface SnapshotTaken {
+  /** The snapshot's time (ms), which names its picture. */
+  ts: number;
+  /** Why there is no picture, when the capture or the save failed. */
+  picture_error: string | null;
+}
+
+/** Captures the screen (Hindsight's windows step aside) and records a snapshot. */
+export const takeSnapshot = () => invoke<SnapshotTaken>('take_snapshot');
+/** Times (ms) of the snapshots with a picture on this computer. */
+export const snapshotPictures = () => invoke<number[]>('snapshot_pictures');
+/** Deletes a snapshot's picture; the snapshot stays in your history. */
+export const deleteSnapshotPicture = (ts: number) => invoke<void>('delete_snapshot_picture', { ts });
+/** The tray took a snapshot. */
+export const onSnapshotTaken = (cb: () => void): Promise<UnlistenFn> =>
+  listen('snapshot:taken', () => cb());
+
+/** Where a snapshot's picture is served (the `snapshot` URI scheme, pictures.rs). A picture
+ * name that starts with `/` is a sample file of the browser preview. */
+export function snapshotPictureUrl(picture: string, thumb = false): string {
+  if (picture.startsWith('/')) return picture;
+  const name = `${picture}${thumb ? '.thumb' : ''}.jpg`;
+  return /Windows/i.test(navigator.userAgent)
+    ? `http://snapshot.localhost/${name}`
+    : `snapshot://localhost/${name}`;
+}
 export const snoozeByte = (minutes: number) => invoke<void>('snooze_byte', { minutes });
 export const daemonInfo = () => invoke<DaemonInfo>('daemon_info');
 /** Starts the installed daemon if it isn't running; true if it was started. */

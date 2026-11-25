@@ -115,7 +115,7 @@
     <h2 id="missing-title" class="card-title card-title--sm">
       {name ? `Nothing recorded for ${name}` : 'Pick a project to see its history'}
     </h2>
-    <p class="card-sub">Projects get a page once time counts in them. Every project with counted time is on the Projects page.</p>
+    <p class="card-sub">No time counted on this project yet.</p>
     <a class="btn" href="/projects">See all projects</a>
   </section>
 {:else}
@@ -169,43 +169,33 @@
     <section class="card log-card" aria-labelledby="log-title">
       <ProjectLog log={p.log} today={d.end}>
         {#snippet head()}
-          <div>
-            <h2 id="log-title" class="card-title">Recent work</h2>
-            <span class="card-sub">Sessions, commits and check-ins, day by day</span>
-          </div>
+          <h2 id="log-title" class="card-title">Recent work</h2>
         {/snippet}
       </ProjectLog>
     </section>
 
     <section class="card steer-card" aria-labelledby="steer-title">
       <div class="card-head">
-        <div>
-          <h2 id="steer-title" class="card-title card-title--sm">How you steer it</h2>
-          <span class="card-sub">The agent’s work on {p.name}, {rangeLabel}</span>
-        </div>
+        <h2 id="steer-title" class="card-title card-title--sm">How you steer it</h2>
       </div>
-      <div class="steer">
-        <div>
-          <span class="steer-value">{v.reprompts === null ? '–' : v.reprompts.toFixed(1)}</span>
-          <span class="steer-label">reprompts per session</span>
-          <span class="steer-note">prompts after the first</span>
-        </div>
-        <div>
-          <span class="steer-value">{v.rework}</span>
-          <span class="steer-label">rework rounds</span>
-          <span class="steer-note">times you sent a file back</span>
-        </div>
-        <div>
-          <span class="steer-value">{v.kept === null ? '–' : `${v.kept}%`}</span>
-          <span class="steer-label">AI code kept</span>
-          <span class="steer-note">{v.kept === null ? 'checked a week after it’s written' : 'still there a week later'}</span>
-        </div>
-        <div>
-          <span class="steer-value">{v.checkins}</span>
-          <span class="steer-label">check-ins</span>
-          <span class="steer-note">answered for Byte</span>
-        </div>
+      <div class="steer-lead" title="Prompts after the first, per agent session">
+        <span class="steer-value">{v.reprompts === null ? '–' : v.reprompts.toFixed(1)}</span>
+        <span class="steer-label">reprompts per session</span>
       </div>
+      <dl class="kv steer-kv">
+        <div title="AI-written lines still there a week later">
+          <dt>AI code kept</dt>
+          <dd class="mono">{v.kept === null ? '–' : `${v.kept}%`}</dd>
+        </div>
+        <div title="Times you sent a file back to the agent">
+          <dt>Rework rounds</dt>
+          <dd class="mono">{v.rework}</dd>
+        </div>
+        <div title="Check-ins answered for Byte">
+          <dt>Check-ins</dt>
+          <dd class="mono">{v.checkins}</dd>
+        </div>
+      </dl>
 
       <div class="authors">
         <div class="authors-head">
@@ -213,16 +203,16 @@
           <span class="mono">{v.ownPct === null ? '–' : `${v.ownPct}% yours`}</span>
         </div>
         {#if v.own + v.agent > 0}
-          <span class="split authors-split" role="img" aria-label="{lines(v.own)} by you, {lines(v.agent)} by the agent">
+          <span class="split authors-split" role="img" aria-label="{lines(v.own)} typed by you, {lines(v.agent)} by the agent or pasted">
             {#if v.own}<span class="hand" style:flex-grow={v.own}></span>{/if}
             {#if v.agent}<span class="ai" style:flex-grow={v.agent}></span>{/if}
           </span>
           <dl class="authors-key">
-            <div><dt><i class="k-hand"></i>You</dt><dd class="mono">{lines(v.own)}</dd></div>
-            <div><dt><i class="k-ai"></i>The agent</dt><dd class="mono">{lines(v.agent)}</dd></div>
+            <div><dt><i class="k-hand"></i>Typed by you</dt><dd class="mono">{lines(v.own)}</dd></div>
+            <div><dt><i class="k-ai"></i>Agent or pasted</dt><dd class="mono">{lines(v.agent)}</dd></div>
           </dl>
         {:else}
-          <p class="card-sub">Counted from the lines your commits add, once you commit here.</p>
+          <p class="card-sub">No commits yet.</p>
         {/if}
       </div>
     </section>
@@ -233,7 +223,7 @@
       <div class="card-head">
         <h2 id="lang-title" class="card-title card-title--sm">Languages</h2>
       </div>
-      <Ranks rows={v.languages} total={v.counted} none="Languages come from the files edited while time counts." />
+      <Ranks rows={v.languages} total={v.counted} none="Nothing counted in this range." />
     </section>
     <section class="card" aria-labelledby="tools-title">
       <div class="card-head">
@@ -243,17 +233,14 @@
     </section>
     <section class="card tokens-card" aria-labelledby="tokens-title">
       <div class="card-head">
-        <div>
-          <h2 id="tokens-title" class="card-title card-title--sm">Tokens and cost</h2>
-          <span class="card-sub">Your agents, at API prices</span>
-        </div>
+        <h2 id="tokens-title" class="card-title card-title--sm">Tokens and cost</h2>
       </div>
       {#if v.tokens.total === 0}
-        <p class="card-sub">No agent tokens recorded on {p.name} in this range.</p>
+        <p class="card-sub">No agent tokens in this range.</p>
       {:else}
         <div class="spend">
           <span class="steer-value">{dollars(v.cost)}</span>
-          <span class="steer-label">for {compactNumber(v.tokens.total)} tokens</span>
+          <span class="steer-label">at API prices, {compactNumber(v.tokens.total)} tokens</span>
         </div>
         <dl class="kv money">
           <div><dt>Per active day</dt><dd class="mono">{dollars(v.activeDays ? v.cost / v.activeDays : 0)}</dd></div>
@@ -268,10 +255,7 @@
 
   <section class="card" aria-labelledby="cal-title">
     <div class="card-head">
-      <div>
-        <h2 id="cal-title" class="card-title">Every day on {p.name}</h2>
-        <span class="card-sub">Since you started tracking. The selected range stays bright.</span>
-      </div>
+      <h2 id="cal-title" class="card-title">Every day on {p.name}</h2>
     </div>
     <ActivityCalendar days={allTime} from={fromDate} />
   </section>
@@ -522,16 +506,10 @@
 
   /* ---- steering ---- */
 
-  .steer {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px 16px;
-  }
-
-  .steer > div {
+  .steer-lead {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
   }
 
   .steer-value {
@@ -547,9 +525,12 @@
     font-weight: 500;
   }
 
-  .steer-note {
-    font-size: 12px;
-    color: var(--muted);
+  .steer-kv dt {
+    color: var(--ink);
+  }
+
+  .steer-kv dd {
+    font-size: 15px;
   }
 
   .authors {

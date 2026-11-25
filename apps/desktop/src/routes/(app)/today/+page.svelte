@@ -55,15 +55,9 @@
     <div class="card-head">
       <div>
         <h2 id="time-title" class="card-title">Time today</h2>
-        <span class="card-sub">
-          {recap?.estimated
-            ? 'Estimate from this computer: the server isn’t reachable right now'
-            : counted === 0
-            ? 'Counting starts with your first prompt or keystroke'
-            : away
-              ? 'Unattended agent time is shown, never counted'
-              : 'All of it with you at the computer'}
-        </span>
+        {#if recap?.estimated}
+          <span class="card-sub">Estimated on this computer: the server isn’t reachable</span>
+        {/if}
       </div>
     </div>
     <TimeDonut {hand} {ai} {away} />
@@ -71,10 +65,7 @@
 
   <section class="card" aria-labelledby="proj-title">
     <div class="card-head">
-      <div>
-        <h2 id="proj-title" class="card-title">Projects today</h2>
-        <span class="card-sub">{formatDuration(counted)} effort across {projectRows.filter((r) => r.hand + r.ai > 0).length || 'no'} project{projectRows.filter((r) => r.hand + r.ai > 0).length === 1 ? '' : 's'}</span>
-      </div>
+      <h2 id="proj-title" class="card-title">Projects today</h2>
       <span class="key" aria-hidden="true"><i class="k-hand"></i>Hands-on<i class="k-ai"></i>Watching</span>
     </div>
     <ProjectBars rows={projectRows} />
@@ -93,7 +84,7 @@
     {#if !t}
       <p class="empty">{historyMessage()}</p>
     {:else if t.sessions.length === 0}
-      <p class="empty">Nothing on the timeline yet. It fills in as you prompt, type and review.</p>
+      <p class="empty">Nothing on the timeline yet.</p>
     {:else}
       <Timeline sessions={t.sessions} markers={t.markers} now={t.now} />
     {/if}
@@ -123,7 +114,7 @@
           {/each}
         </ul>
       {:else}
-        <p class="empty">Notes and answers to Byte show up here and in your recap.</p>
+        <p class="empty">No notes yet.</p>
       {/if}
     </div>
     <button class="btn btn--block note-btn" type="button" onclick={note}>Write a note</button>

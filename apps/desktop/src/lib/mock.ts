@@ -73,72 +73,112 @@ export const byte = {
 
 // ---- projects -------------------------------------------------------------------------------
 
+/** One project, everything since tracking started (built in `dashboard.ts`). */
 export interface Project {
   name: string;
+  /** Its top two languages and main tool. */
   stack: string[];
-  countedSeconds: number;
-  /** Counted minutes per day, oldest first, ending today. */
-  last7: number[];
+  /** Effort (Hands-on + Watching) since tracking started. */
+  totalSeconds: number;
+  /** Effort in the last 7 days, today included. */
+  weekSeconds: number;
+  todaySeconds: number;
+  /** Counted minutes per week, oldest first, the last week ending today. Every project shares
+   *  the same weeks, so the rows line up into one timeline. */
+  weeks: number[];
   /** Share of effort that was Hands-on (prompting, reviewing, typing), 0..100. The rest is Watching. */
   handShare: number;
   /** AI-written lines still in the repo a week later, 0..100. */
-  keptAi: number;
-  reprompts: number;
+  keptAi: number | null;
+  reprompts: number | null;
+  /** Days with counted time. */
+  activeDays: number;
+  /** First day with counted time. */
+  firstDate: string | null;
+  /** Unix ms of the last thing recorded. */
+  lastTs: number | null;
   lastActive: string;
 }
 
-export const projects: Project[] = [
+/** The sample projects the preview's history is made from. Older ones carry the window of days
+ *  (counted back from today) they were worked on. */
+interface SampleProject {
+  name: string;
+  countedSeconds: number;
+  /** Counted minutes per day, oldest first, ending today. */
+  last7: number[];
+  handShare: number;
+  keptAi: number;
+  reprompts: number;
+  /** Worked on from this many days ago... */
+  from?: number;
+  /** ...until this many days ago. */
+  until?: number;
+}
+
+const sampleProjects: SampleProject[] = [
   {
     name: 'hindsight',
-    stack: ['rust', 'tauri', 'Claude Code'],
     countedSeconds: 13 * H + 20 * M,
     last7: [95, 140, 0, 165, 125, 60, 215],
     handShare: 35,
     keptAi: 81,
-    reprompts: 1.9,
-    lastActive: '12 min ago'
+    reprompts: 1.9
   },
   {
     name: 'byte-sprites',
-    stack: ['svelte', 'VS Code'],
     countedSeconds: 3 * H + 10 * M,
-    last7: [0, 60, 0, 0, 70, 60, 0],
+    last7: [0, 60, 0, 0, 70, 60, 80],
     handShare: 88,
     keptAi: 74,
-    reprompts: 1.2,
-    lastActive: 'Yesterday'
+    reprompts: 1.2
   },
   {
     name: 'portfolio-site',
-    stack: ['astro', 'Claude Code'],
     countedSeconds: 3 * H,
     last7: [100, 0, 0, 80, 0, 0, 0],
     handShare: 20,
     keptAi: 62,
-    reprompts: 3.4,
-    lastActive: 'Thursday'
+    reprompts: 3.4
   },
   {
     name: 'arcade-bot',
-    stack: ['python', 'Claude Code'],
     countedSeconds: 1 * H + 30 * M,
     last7: [0, 0, 50, 40, 0, 0, 0],
     handShare: 52,
     keptAi: 70,
-    reprompts: 2.2,
-    lastActive: 'Wednesday'
+    reprompts: 2.2
   },
   {
     name: 'dotfiles',
-    stack: ['lua', 'VS Code'],
     countedSeconds: 50 * M,
     last7: [0, 0, 0, 0, 0, 50, 0],
     handShare: 100,
     keptAi: 0,
-    reprompts: 0,
-    lastActive: 'Yesterday'
+    reprompts: 0
   }
 ];
+
+const zero7 = [0, 0, 0, 0, 0, 0, 0];
+const older = (name: string, handShare: number, keptAi: number, reprompts: number, from: number, until: number): SampleProject => ({
+  name, countedSeconds: 0, last7: zero7, handShare, keptAi, reprompts, from, until
+});
+sampleProjects.push(
+  older('advent-2026', 70, 66, 1.6, 26, 8),
+  older('chip8-emulator', 82, 71, 1.4, 60, 31),
+  older('weather-widget', 30, 58, 2.8, 48, 36),
+  older('raytracer', 64, 77, 1.7, 110, 64),
+  older('recipe-app', 25, 55, 3.1, 95, 70),
+  older('game-jam-entry', 45, 60, 2.5, 88, 82),
+  older('cli-todo', 58, 80, 1.3, 130, 104),
+  older('nixos-config', 96, 90, 0.8, 150, 120),
+  older('leetcode', 100, 0, 0, 170, 140),
+  older('ml-notebook', 35, 49, 3.6, 160, 133),
+  older('discord-quiz-bot', 40, 63, 2.4, 176, 150)
+);
+
+/** Every sample project's name, recent ones first. */
+export const projectNames = sampleProjects.map((p) => p.name);
 
 // ---- recaps ---------------------------------------------------------------------------------
 
@@ -148,11 +188,12 @@ export interface DayRecap {
   aiSeconds: number;
   awaySeconds: number;
   checkins: number;
-  topProject: string | null;
+  /** Projects with counted time that day, most first. */
+  projects: { name: string; seconds: number }[];
   summary: string;
 }
 
-const summaries = [
+export const summaries = [
   'Moved storage to sqlx and fixed the sync loop. Byte caught one wrong crate choice.',
   'Mostly hand coding on sprites. Short agent runs for the export script.',
   'Long review session on the tray menu. Two commits, both kept.',
@@ -161,7 +202,6 @@ const summaries = [
   'Paired with the agent on tests. Coverage up, reprompts down.',
   'Planning and research. Most time was reading docs on allowlisted sites.'
 ];
-const topProjects = ['hindsight', 'byte-sprites', 'hindsight', 'portfolio-site', 'hindsight', 'arcade-bot', null];
 // minutes of hands-on / watching / unattended per day, repeating
 const pattern: [number, number, number][] = [
   [133, 192, 65], [150, 40, 10], [60, 170, 45], [35, 20, 0],
@@ -172,26 +212,6 @@ const pattern: [number, number, number][] = [
 
 const iso = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-
-/** `days` recaps ending on `endIso`, newest first. */
-export function recaps(endIso: string, days: number): DayRecap[] {
-  const [y, m, d] = endIso.split('-').map(Number);
-  const out: DayRecap[] = [];
-  for (let i = 0; i < days; i++) {
-    const date = new Date(y, m - 1, d - i);
-    const [hand, ai, away] = pattern[i % pattern.length];
-    out.push({
-      date: iso(date),
-      handSeconds: hand * M,
-      aiSeconds: ai * M,
-      awaySeconds: away * M,
-      checkins: hand + ai === 0 ? 0 : 1 + ((i * 3) % 5),
-      topProject: hand + ai === 0 ? null : topProjects[i % topProjects.length],
-      summary: hand + ai === 0 ? 'Nothing tracked.' : summaries[i % summaries.length]
-    });
-  }
-  return out;
-}
 
 // ---- home: everything since tracking started --------------------------------------------------
 
@@ -211,7 +231,7 @@ function noise(n: number): number {
   return x - Math.floor(x);
 }
 
-/** Every day from `trackingSince` to `endIso`, oldest first. The last 14 days match `recaps()`. */
+/** Every day from `trackingSince` to `endIso`, oldest first. */
 export function activity(endIso: string): DayActivity[] {
   const [y, m, d] = endIso.split('-').map(Number);
   const [sy, sm, sd] = trackingSince.split('-').map(Number);
@@ -318,7 +338,7 @@ export function overview(range: Range, endIso: string) {
 
   const projectRows =
     range === '7d'
-      ? projects.map((p) => {
+      ? sampleProjects.filter((p) => p.countedSeconds > 0).map((p) => {
           const h = Math.round((p.countedSeconds * p.handShare) / 100);
           return { name: p.name, hand: h, ai: p.countedSeconds - h };
         })
@@ -362,18 +382,34 @@ export function streaks(days: DayActivity[]): { current: number; best: number } 
 export interface Snapshot {
   date: string;
   at: string;
+  /** Epoch ms. */
+  ts: number;
   project: string;
   branch: string;
   commit: string;
   filesChanged: number;
   window: string;
+  /** The picture's name (its time) when this computer has one; a `/` path in the preview. */
+  picture: string | null;
 }
 
+const at = (date: string, time: string) => new Date(`${date}T${time}:00`).getTime();
+
 export const snapshots: Snapshot[] = [
-  { date: '2026-11-21', at: '16:44', project: 'byte-sprites', branch: 'tray-menu', commit: '9f3c2ab', filesChanged: 4, window: '16:10–17:30' },
-  { date: '2026-11-21', at: '11:58', project: 'hindsight', branch: 'sync-loop', commit: 'e41d07c', filesChanged: 7, window: '10:40–12:30' },
-  { date: '2026-11-20', at: '15:12', project: 'hindsight', branch: 'main', commit: '0263af0', filesChanged: 3, window: '14:05–15:40' },
-  { date: '2026-11-18', at: '19:30', project: 'portfolio-site', branch: 'copy', commit: '5b8e1f4', filesChanged: 2, window: '18:50–19:45' }
+  { date: '2026-11-21', at: '16:44', ts: at('2026-11-21', '16:44'), project: 'byte-sprites', branch: 'tray-menu', commit: '9f3c2ab', filesChanged: 4, window: '16:10–17:30', picture: '/preview/snapshot-1.jpg' },
+  { date: '2026-11-21', at: '11:58', ts: at('2026-11-21', '11:58'), project: 'hindsight', branch: 'sync-loop', commit: 'e41d07c', filesChanged: 7, window: '10:40–12:30', picture: '/preview/snapshot-2.jpg' },
+  { date: '2026-11-20', at: '15:12', ts: at('2026-11-20', '15:12'), project: 'hindsight', branch: 'main', commit: '0263af0', filesChanged: 3, window: '14:05–15:40', picture: '/preview/snapshot-3.jpg' },
+  { date: '2026-11-20', at: '10:31', ts: at('2026-11-20', '10:31'), project: 'hindsight', branch: 'recap-cards', commit: 'b7d2e90', filesChanged: 0, window: '09:50–11:15', picture: '/preview/snapshot-4.jpg' },
+  { date: '2026-11-19', at: '17:05', ts: at('2026-11-19', '17:05'), project: 'byte-sprites', branch: 'idle-blink', commit: 'c03a9d1', filesChanged: 1, window: '16:20–17:40', picture: '/preview/snapshot-2.jpg' },
+  { date: '2026-11-19', at: '13:40', ts: at('2026-11-19', '13:40'), project: 'hindsight', branch: 'snapshots', commit: '71fe0b2', filesChanged: 5, window: '12:55–14:10', picture: '/preview/snapshot-1.jpg' },
+  { date: '2026-11-18', at: '19:30', ts: at('2026-11-18', '19:30'), project: 'portfolio-site', branch: 'copy', commit: '5b8e1f4', filesChanged: 2, window: '18:50–19:45', picture: null },
+  { date: '2026-11-18', at: '15:22', ts: at('2026-11-18', '15:22'), project: 'hindsight', branch: 'main', commit: 'a90c4e7', filesChanged: 0, window: '14:30–16:00', picture: '/preview/snapshot-3.jpg' },
+  { date: '2026-11-17', at: '21:10', ts: at('2026-11-17', '21:10'), project: 'rust-raytracer', branch: 'bvh', commit: '3d6b8f0', filesChanged: 6, window: '20:15–21:40', picture: '/preview/snapshot-4.jpg' },
+  { date: '2026-11-16', at: '11:48', ts: at('2026-11-16', '11:48'), project: 'byte-sprites', branch: 'main', commit: '88e21c5', filesChanged: 0, window: '11:00–12:20', picture: null },
+  { date: '2026-11-15', at: '16:02', ts: at('2026-11-15', '16:02'), project: 'advent-of-code', branch: 'day-14', commit: 'f4417aa', filesChanged: 1, window: '15:30–16:30', picture: '/preview/snapshot-2.jpg' },
+  { date: '2026-11-14', at: '10:15', ts: at('2026-11-14', '10:15'), project: 'dotfiles', branch: 'main', commit: '0be93d2', filesChanged: 2, window: '09:45–10:30', picture: null },
+  { date: '2026-11-13', at: '20:36', ts: at('2026-11-13', '20:36'), project: 'weather-bot', branch: 'slack-cmds', commit: '6ac7d31', filesChanged: 3, window: '19:50–21:00', picture: '/preview/snapshot-4.jpg' },
+  { date: '2026-11-12', at: '14:55', ts: at('2026-11-12', '14:55'), project: 'hackathon-site', branch: 'schedule', commit: '2c8f6e9', filesChanged: 4, window: '14:00–15:30', picture: '/preview/snapshot-3.jpg' }
 ];
 
 // ---- settings -------------------------------------------------------------------------------
@@ -426,8 +462,25 @@ const projectTraits: Record<string, { weight: number; languages: [string, number
     weight: 0.05,
     languages: [['Lua', 88], ['Shell', 12]],
     tools: [['Neovim', 70], ['VS Code', 30]]
-  }
+  },
+  'advent-2026': { weight: 0, languages: [['Python', 100]], tools: [['VS Code', 80], ['Claude Code', 20]] },
+  'chip8-emulator': { weight: 0, languages: [['C', 86], ['Makefile', 14]], tools: [['Neovim', 75], ['Claude Code', 25]] },
+  'weather-widget': { weight: 0, languages: [['TypeScript', 62], ['CSS', 38]], tools: [['Claude Code', 70], ['VS Code', 30]] },
+  raytracer: { weight: 0, languages: [['Rust', 92], ['WGSL', 8]], tools: [['VS Code', 60], ['Claude Code', 40]] },
+  'recipe-app': { weight: 0, languages: [['Kotlin', 80], ['XML', 20]], tools: [['Claude Code', 75], ['Terminal', 25]] },
+  'game-jam-entry': { weight: 0, languages: [['GDScript', 90], ['Shell', 10]], tools: [['Claude Code', 55], ['VS Code', 45]] },
+  'cli-todo': { weight: 0, languages: [['Go', 100]], tools: [['VS Code', 65], ['Claude Code', 35]] },
+  'nixos-config': { weight: 0, languages: [['Nix', 100]], tools: [['Neovim', 100]] },
+  leetcode: { weight: 0, languages: [['Python', 70], ['C++', 30]], tools: [['VS Code', 100]] },
+  'ml-notebook': { weight: 0, languages: [['Python', 100]], tools: [['Claude Code', 70], ['VS Code', 30]] },
+  'discord-quiz-bot': { weight: 0, languages: [['TypeScript', 100]], tools: [['Claude Code', 60], ['VS Code', 40]] }
 };
+
+const fallbackTraits = (i: number) => ({
+  weight: 0,
+  languages: [['TypeScript', 100]] as [string, number][],
+  tools: [[i % 2 ? 'VS Code' : 'Claude Code', 100]] as [string, number][]
+});
 
 const sampleNotes = [
   'Told it to keep the public API as it is and only touch the internals.',
@@ -452,10 +505,10 @@ function localDay(isoDate: string): number {
 
 /** A sample project's whole history, so its page can be designed without a daemon. */
 export function projectDetail(name: string, endIso: string): ProjectDetail | null {
-  const pi = projects.findIndex((p) => p.name === name);
-  const traits = projectTraits[name];
-  if (pi < 0 || !traits) return null;
-  const meta = projects[pi];
+  const pi = sampleProjects.findIndex((p) => p.name === name);
+  const traits = projectTraits[name] ?? fallbackTraits(pi);
+  if (pi < 0) return null;
+  const meta = sampleProjects[pi];
   const all = activity(endIso);
   const n = all.length;
 
@@ -463,7 +516,10 @@ export function projectDetail(name: string, endIso: string): ProjectDetail | nul
     const back = n - 1 - i; // 0 = today
     const seed = i * 31 + pi * 977;
     let minutes = 0;
-    if (back < 7) minutes = meta.last7[6 - back];
+    if (meta.from !== undefined && (back > meta.from || back < (meta.until ?? 0))) minutes = 0;
+    else if (back < 7) minutes = meta.last7[6 - back];
+    else if (meta.from !== undefined && d.hand + d.ai > 0 && noise(seed) < 0.75)
+      minutes = Math.round(((d.hand + d.ai) / 60) * (0.35 + noise(seed + 1) * 0.5));
     else if (d.hand + d.ai > 0 && noise(seed) < traits.weight * 1.7)
       minutes = Math.round(((d.hand + d.ai) / 60) * Math.min(1, traits.weight * (1.2 + noise(seed + 1))));
     const base: ProjectDayRow = {

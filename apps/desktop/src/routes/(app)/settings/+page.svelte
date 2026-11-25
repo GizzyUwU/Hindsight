@@ -208,7 +208,7 @@
     <dl class="kv stacked">
       <div><dt>Never recorded</dt><dd>Prompt text, code, diffs, file paths, commit messages, screen contents</dd></div>
       <div><dt>Synced</dt><dd>Event times and kinds, lengths and keyed hashes, token counts, branch and commit hash on commits and snapshots, your notes and answers to Byte</dd></div>
-      <div><dt>Only on this computer</dt><dd>Repo locations, keyed hashes of lines the agent wrote (to measure what you kept), day summaries</dd></div>
+      <div><dt>Only on this computer</dt><dd>Repo locations, keyed hashes of lines the agent wrote (to measure what you kept) and of lines you typed (to tell which committed lines are yours), day summaries</dd></div>
     </dl>
   </section>
 

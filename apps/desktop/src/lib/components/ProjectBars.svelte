@@ -12,26 +12,15 @@
 
   // Effort per project, longest first: Hands-on (ink) then Watching (accent).
   // Bars share one scale, so lengths compare across rows. A real project's row opens its page.
+  // Past the limit, the last row shown fades out under a pill that opens the full list.
   let { rows, limit = 6 }: { rows: BarRow[]; limit?: number } = $props();
 
-  type Shown = BarRow & { more?: boolean };
   const sorted = $derived(
     [...rows].filter((r) => r.hand + r.ai > 0).sort((a, b) => b.hand + b.ai - (a.hand + a.ai))
   );
-  const shown = $derived.by((): Shown[] => {
-    if (sorted.length <= limit) return sorted;
-    const rest = sorted.slice(limit - 1);
-    return [
-      ...sorted.slice(0, limit - 1),
-      {
-        name: `${rest.length} more`,
-        hand: rest.reduce((t, r) => t + r.hand, 0),
-        ai: rest.reduce((t, r) => t + r.ai, 0),
-        more: true
-      }
-    ];
-  });
-  const linkable = (r: Shown) => !!r.name && !r.more && r.name !== 'No project';
+  const overflow = $derived(sorted.length > limit);
+  const shown = $derived(sorted.slice(0, limit));
+  const linkable = (r: BarRow) => !!r.name && r.name !== 'No project';
   const max = $derived(Math.max(1, ...shown.map((r) => r.hand + r.ai)));
 
   let active = $state<number | null>(null);
@@ -40,12 +29,16 @@
 {#if shown.length === 0}
   <p class="empty">No effort yet. Projects show up here as you work.</p>
 {:else}
+  <div class="list">
   <ul class="bars">
     {#each shown as r, i (r.name ?? i)}
       {@const total = r.hand + r.ai}
       {@const share = Math.round((r.hand / total) * 100)}
+      {@const peek = overflow && i === shown.length - 1}
       <li
         class:dim={active !== null && active !== i}
+        inert={peek}
+        aria-hidden={peek || undefined}
         class:linked={linkable(r)}
         onpointerenter={() => (active = i)}
         onpointerleave={() => (active = null)}
@@ -73,9 +66,22 @@
       </li>
     {/each}
   </ul>
+    {#if overflow}
+      <div class="fade">
+        <a class="pill" href="/projects">
+          Show all
+          <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+        </a>
+      </div>
+    {/if}
+  </div>
 {/if}
 
 <style>
+  .list {
+    position: relative;
+  }
+
   .bars {
     list-style: none;
     margin: 0;
@@ -199,6 +205,71 @@
   .dur {
     font-size: 13px;
     text-align: right;
+  }
+
+  /* The last row shown fades out under the pill while more projects sit past it. */
+  .fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 84px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding-bottom: 7px; /* centres the pill on the faded row */
+    background: linear-gradient(to bottom, transparent, var(--surface) 70%);
+    pointer-events: none;
+  }
+
+  .pill {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 34px;
+    padding: 0 10px 0 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+    transition:
+      transform var(--m-out) var(--ease),
+      border-color var(--m-out) var(--ease);
+  }
+
+  .pill:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .chev {
+    width: 16px;
+    height: 16px;
+    transition: transform var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pill:hover {
+      transform: translateY(-1px);
+      border-color: var(--ink);
+      transition-duration: var(--m-in);
+    }
+
+    .pill:hover .chev {
+      transform: translateX(2px);
+      transition-duration: var(--m-in);
+    }
+  }
+
+  .pill:active {
+    transform: translateY(1px) scale(0.985);
+    transition-duration: var(--m-press);
   }
 
   .empty {

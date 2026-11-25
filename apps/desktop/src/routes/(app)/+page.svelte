@@ -55,13 +55,13 @@
 
   const share = (s: number) => (o && o.counted ? Math.round((s / o.counted) * 100) : 0);
   const oneDecimal = (v: number | null) => (v === null ? '–' : v.toFixed(1));
-  const steerNote = $derived.by(() => {
+  // Against the period before: fewer reprompts means the agent landed it sooner.
+  const steerTrend = $derived.by(() => {
     const s = o?.steering;
-    if (!s || s.reprompts === null) return 'No agent sessions in this range';
-    if (s.repromptsBefore === null) return 'Prompts after the first, per session';
-    if (s.reprompts < s.repromptsBefore) return `down from ${s.repromptsBefore.toFixed(1)}`;
-    if (s.reprompts > s.repromptsBefore) return `up from ${s.repromptsBefore.toFixed(1)}`;
-    return 'same as the period before';
+    if (!s || s.reprompts === null || s.repromptsBefore === null) return null;
+    if (s.reprompts < s.repromptsBefore) return `↓ from ${s.repromptsBefore.toFixed(1)}`;
+    if (s.reprompts > s.repromptsBefore) return `↑ from ${s.repromptsBefore.toFixed(1)}`;
+    return null;
   });
 </script>
 
@@ -110,7 +110,7 @@
     <div>
       <dt>Top language</dt>
       <dd class="fact">{topLanguage?.name ?? '–'}</dd>
-      <dd class="fact-sub mono">{topLanguage ? `${share(topLanguage.seconds)}% of counted` : 'from files you and the agent touch'}</dd>
+      <dd class="fact-sub mono">{topLanguage ? `${share(topLanguage.seconds)}% of counted` : '–'}</dd>
     </div>
     <div>
       <dt>Top tool</dt>
@@ -128,16 +128,12 @@
 <div class="duo">
   <section class="card" aria-labelledby="projects-title">
     <div class="card-head">
-      <div>
-        <h2 id="projects-title" class="card-title">Projects</h2>
-        <span class="card-sub">Effort, longest first</span>
-      </div>
+      <h2 id="projects-title" class="card-title">Projects</h2>
       <span class="head-end">
         <span class="key" aria-hidden="true"><i class="k-hand"></i>Hands-on <i class="k-ai"></i>Watching</span>
       </span>
     </div>
     <ProjectBars rows={o.projects} />
-    <a class="more" href="/projects">All projects</a>
   </section>
 
   <section class="card" aria-labelledby="split-title">
@@ -152,7 +148,7 @@
 </div>
 
 <div class="duo duo--even">
-  {#each [{ id: 'lang', title: 'Languages', rows: o.languages, none: 'Languages come from the files edited while time counts.' }, { id: 'tools', title: 'Tools', rows: o.tools, none: 'Nothing counted in this range.' }] as list (list.id)}
+  {#each [{ id: 'lang', title: 'Languages', rows: o.languages, none: 'Nothing counted in this range.' }, { id: 'tools', title: 'Tools', rows: o.tools, none: 'Nothing counted in this range.' }] as list (list.id)}
     <section class="card" aria-labelledby="{list.id}-title">
       <div class="card-head">
         <h2 id="{list.id}-title" class="card-title card-title--sm">{list.title}</h2>
@@ -165,10 +161,7 @@
 <div class="duo duo--cal">
   <section class="card" aria-labelledby="cal-title">
     <div class="card-head">
-      <div>
-        <h2 id="cal-title" class="card-title">Every day</h2>
-        <span class="card-sub">Since you started tracking. The selected range stays bright.</span>
-      </div>
+      <h2 id="cal-title" class="card-title">Every day</h2>
     </div>
     <ActivityCalendar days={history} {from} />
   </section>
@@ -192,56 +185,47 @@
 <div class="duo duo--even">
   <section class="card" aria-labelledby="steer-title">
     <div class="card-head">
-      <div>
-        <h2 id="steer-title" class="card-title card-title--sm">How you steer</h2>
-        <span class="card-sub">How well the agent's work lands</span>
-      </div>
+      <h2 id="steer-title" class="card-title card-title--sm">How you steer</h2>
     </div>
-    <div class="steer">
-      <div>
-        <span class="steer-value">{oneDecimal(o.steering.reprompts)}</span>
-        <span class="steer-label">reprompts per session</span>
-        <span class="steer-note">{steerNote}</span>
-      </div>
-      <div>
-        <span class="steer-value">{o.steering.keptAi === null ? '–' : `${o.steering.keptAi}%`}</span>
-        <span class="steer-label">AI code kept</span>
-        <span class="steer-note">{o.steering.keptAi === null ? 'checked a week after it’s written' : 'still there a week later'}</span>
-      </div>
-      <div>
-        <span class="steer-value">{o.steering.checkins}</span>
-        <span class="steer-label">check-ins</span>
-        <span class="steer-note">answered for Byte</span>
-      </div>
-      <div>
-        <span class="steer-value">{o.steering.ownCode === null ? '–' : `${o.steering.ownCode}%`}</span>
-        <span class="steer-label">code by you</span>
-        <span class="steer-note">{o.steering.ownCode === null ? 'counted when you commit' : 'of committed lines, not the agent’s'}</span>
-      </div>
-      <div>
-        <span class="steer-value">{o.steering.rework}</span>
-        <span class="steer-label">rework rounds</span>
-        <span class="steer-note">times you sent a file back</span>
-      </div>
+    <div class="steer-lead" title="Prompts after the first, per agent session">
+      <span class="steer-value">{oneDecimal(o.steering.reprompts)}</span>
+      <span class="steer-label">
+        reprompts per session
+        {#if steerTrend}<span class="trend">{steerTrend}</span>{/if}
+      </span>
     </div>
+    <dl class="kv steer-kv">
+      <div title="AI-written lines still there a week later">
+        <dt>AI code kept</dt>
+        <dd class="mono">{o.steering.keptAi === null ? '–' : `${o.steering.keptAi}%`}</dd>
+      </div>
+      <div title="Share of committed lines you typed yourself">
+        <dt>Code by you</dt>
+        <dd class="mono">{o.steering.ownCode === null ? '–' : `${o.steering.ownCode}%`}</dd>
+      </div>
+      <div title="Times you sent a file back to the agent">
+        <dt>Rework rounds</dt>
+        <dd class="mono">{o.steering.rework}</dd>
+      </div>
+      <div title="Check-ins answered for Byte">
+        <dt>Check-ins</dt>
+        <dd class="mono">{o.steering.checkins}</dd>
+      </div>
+    </dl>
   </section>
 
   <section class="card" aria-labelledby="tokens-title">
     <div class="card-head">
-      <div>
-        <h2 id="tokens-title" class="card-title card-title--sm">Tokens and cost</h2>
-        <span class="card-sub">All models, from Claude Code and OpenCode</span>
-      </div>
+      <h2 id="tokens-title" class="card-title card-title--sm">Tokens and cost</h2>
     </div>
     <dl class="kv money">
       <div><dt>Tokens</dt><dd class="mono">{o.tokens.total}</dd></div>
       <div><dt>At API prices</dt><dd class="mono">{o.tokens.apiPrice}</dd></div>
-      <div class="paid">
+      <div class="paid" title="Your plan, split across the days in this range">
         <dt>What you paid</dt>
         <dd class="mono">{#if o.tokens.paid}{o.tokens.paid}{:else}<a href="/settings">Set your plan</a>{/if}</dd>
       </div>
     </dl>
-    <p class="card-sub">Your subscription, split across the days in this range.</p>
   </section>
 </div>
 {/if}
@@ -419,13 +403,6 @@
     background: var(--accent);
   }
 
-  .more {
-    margin-top: auto;
-    align-self: flex-start;
-    font-size: 14px;
-    padding: 6px 0;
-  }
-
   /* ---- habits ---- */
 
   .habits {
@@ -458,20 +435,14 @@
 
   /* ---- steering and cost ---- */
 
-  .steer {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px;
-  }
-
-  .steer > div {
+  .steer-lead {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
   }
 
   .steer-value {
-    font-size: 32px;
+    font-size: 40px;
     line-height: 1.1;
     font-weight: 500;
     letter-spacing: -0.04em;
@@ -483,11 +454,19 @@
     font-weight: 500;
   }
 
-  .steer-note {
+  .trend {
+    margin-left: 6px;
+    font-family: var(--mono);
     font-size: 12px;
+    font-weight: 400;
     color: var(--muted);
   }
 
+  .steer-kv dd {
+    font-size: 15px;
+  }
+
+  .steer-kv dt,
   .money dt {
     color: var(--ink);
   }

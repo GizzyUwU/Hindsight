@@ -87,12 +87,13 @@ export interface Dashboard {
   /** Every day since tracking started, oldest first. */
   activity: DayActivity[];
   overview(range: Range): Overview;
-  /** The last 7 days, per project. */
+  /** Every project with counted time since tracking started, most recent first. */
   projects: Project[];
   /** Everything about one project, or null when nothing was ever recorded for it. */
   project(name: string): ProjectDetail | null;
-  /** The last `days` days, newest first. */
-  recaps(days: number): DayRecap[];
+  /** Every day from `from` to `to` (inclusive, `YYYY-MM-DD`), newest first, clipped to
+   *  the days tracked so far. */
+  recaps(from: string, to: string): DayRecap[];
   /** Newest first. */
   snapshots: Snapshot[];
   planMonthlyUsd: number | null;
@@ -190,6 +191,55 @@ export function emptyProjectDay(date: string, project: string | null): ProjectDa
     dayCost: 0
   };
 }
+
+/** Whole days from `a` to `b` (`YYYY-MM-DD`), never shifted by daylight saving. */
+export const daysBetween = (a: string, b: string) =>
+  Math.round((localDate(b).getTime() - localDate(a).getTime()) / 86_400_000);
+
+/** How many weekly columns the project timeline shows: every week since tracking started, up to a year. */
+export const timelineWeeks = (since: string, end: string) =>
+  Math.min(52, Math.max(4, Math.ceil((daysBetween(since, end) + 1) / 7)));
+
+type ProjectDaySlice = Pick<
+  ProjectDay,
+  'hand' | 'ai' | 'tasks' | 'reprompts' | 'ai_lines_checked' | 'ai_lines_kept' | 'languages' | 'tools' | 'last_ts'
+> & { date: string };
+
+/** One project's row on the Projects page, from its days (any order, gaps allowed). */
+export function summarizeProject(name: string, rows: ProjectDaySlice[], end: string, weeks: number): Project {
+  const sum = (f: (r: ProjectDaySlice) => number, rs = rows) => rs.reduce((t, r) => t + f(r), 0);
+  const effort = (r: ProjectDaySlice) => r.hand + r.ai;
+  const worked = rows.filter((r) => effort(r) > 0);
+  const hand = sum((r) => r.hand);
+  const total = hand + sum((r) => r.ai);
+  const weekFrom = addDays(end, -6);
+  const bins = new Array<number>(weeks).fill(0);
+  for (const r of worked) {
+    const i = weeks - 1 - Math.floor(daysBetween(r.date, end) / 7);
+    if (i >= 0) bins[i] += effort(r) / 60;
+  }
+  const langs = sumMaps(rows.map((r) => r.languages)).slice(0, 2).map((x) => x.name);
+  const tool = sumMaps(rows.map((r) => r.tools))[0]?.name;
+  const lastTs = Math.max(0, ...rows.map((r) => r.last_ts ?? 0)) || null;
+  return {
+    name,
+    stack: [...langs, ...(tool ? [tool] : [])],
+    totalSeconds: total,
+    weekSeconds: sum(effort, worked.filter((r) => r.date >= weekFrom && r.date <= end)),
+    todaySeconds: sum(effort, worked.filter((r) => r.date === end)),
+    weeks: bins.map(Math.round),
+    handShare: total ? Math.round((hand / total) * 100) : 0,
+    keptAi: pct(sum((r) => r.ai_lines_kept), sum((r) => r.ai_lines_checked)),
+    reprompts: ratio(sum((r) => r.reprompts), sum((r) => r.tasks)),
+    activeDays: new Set(worked.map((r) => r.date)).size,
+    firstDate: worked.reduce<string | null>((m, r) => (m === null || r.date < m ? r.date : m), null),
+    lastTs,
+    lastActive: lastActive(lastTs)
+  };
+}
+
+/** Most recently active first; projects never stamped fall back to their last day. */
+export const byRecency = (a: Project, b: Project) => (b.lastTs ?? 0) - (a.lastTs ?? 0) || b.totalSeconds - a.totalSeconds;
 
 // ---- from the daemon's history -------------------------------------------------------------
 
@@ -326,41 +376,20 @@ export function fromHistory(h: History): Dashboard {
   else if (streak >= 3) byteLine = `${streak} days in a row. Keep it going.`;
   else byteLine = `${formatDuration(effort)} of effort so far today.`;
 
-  // ---- projects, last 7 days ----
-  const week = lastN(7);
-  const weekDates = Array.from({ length: 7 }, (_, i) => addDays(end, i - 6));
-  const names = new Set(week.flatMap((d) => d.projects.filter((p) => p.hand + p.ai > 0).map((p) => projectName(p.project))));
-  const projects: Project[] = [...names]
-    .map((name) => {
-      const rows = week.flatMap((d) => d.projects.filter((p) => projectName(p.project) === name));
-      const all = days.flatMap((d) => d.projects.filter((p) => projectName(p.project) === name));
-      const hand = rows.reduce((t, p) => t + p.hand, 0);
-      const ai = rows.reduce((t, p) => t + p.ai, 0);
-      const langs = sumMaps(rows.map((p) => p.languages)).slice(0, 2).map((s) => s.name);
-      const tool = sumMaps(rows.map((p) => p.tools))[0]?.name;
-      return {
-        name,
-        stack: [...langs, ...(tool ? [tool] : [])],
-        countedSeconds: hand + ai,
-        last7: weekDates.map((date) => {
-          const p = byDate.get(date)?.projects.find((x) => projectName(x.project) === name);
-          return p ? Math.round((p.hand + p.ai) / 60) : 0;
-        }),
-        handShare: hand + ai ? Math.round((hand / (hand + ai)) * 100) : 0,
-        keptAi:
-          pct(
-            all.reduce((t, p) => t + p.ai_lines_kept, 0),
-            all.reduce((t, p) => t + p.ai_lines_checked, 0)
-          ) ?? 0,
-        reprompts:
-          ratio(
-            rows.reduce((t, p) => t + p.reprompts, 0),
-            rows.reduce((t, p) => t + p.tasks, 0)
-          ) ?? 0,
-        lastActive: lastActive(Math.max(0, ...all.map((p) => p.last_ts ?? 0)) || null)
-      };
-    })
-    .sort((a, b) => b.countedSeconds - a.countedSeconds);
+  // ---- projects: every one since tracking started ----
+  const perProject = new Map<string, ProjectDaySlice[]>();
+  for (const d of days)
+    for (const p of d.projects) {
+      const name = projectName(p.project);
+      const rows = perProject.get(name) ?? [];
+      rows.push({ ...p, date: d.date });
+      perProject.set(name, rows);
+    }
+  const weeks = timelineWeeks(h.since ?? end, end);
+  const projects: Project[] = [...perProject]
+    .map(([name, rows]) => summarizeProject(name, rows, end, weeks))
+    .filter((p) => p.totalSeconds > 0)
+    .sort(byRecency);
 
   // ---- one project ----
   function project(name: string): ProjectDetail | null {
@@ -431,10 +460,10 @@ export function fromHistory(h: History): Dashboard {
     ].filter(Boolean);
     return parts.length ? `${parts.join(', ')}.` : 'A little time counted.';
   }
-  function recaps(n: number): DayRecap[] {
+  function recaps(from: string, to: string): DayRecap[] {
     const out: DayRecap[] = [];
-    for (let i = 0; i < n; i++) {
-      const date = addDays(end, -i);
+    const first = h.since ?? days[0]?.date ?? end;
+    for (let date = to < end ? to : end; date >= from && date >= first; date = addDays(date, -1)) {
       const d = byDate.get(date);
       const effortD = d ? d.hand + d.ai : 0;
       out.push({
@@ -443,7 +472,10 @@ export function fromHistory(h: History): Dashboard {
         aiSeconds: d?.ai ?? 0,
         awaySeconds: d?.away ?? 0,
         checkins: d?.checkins ?? 0,
-        topProject: d && effortD ? projectName(d.projects.find((p) => p.hand + p.ai > 0)?.project ?? null) : null,
+        projects: (d?.projects ?? [])
+          .filter((p) => p.hand + p.ai > 0)
+          .map((p) => ({ name: projectName(p.project), seconds: p.hand + p.ai }))
+          .sort((a, b) => b.seconds - a.seconds),
         summary: !d || effortD === 0 ? 'Nothing tracked.' : (d.summary ?? factsLine(d))
       });
     }
@@ -465,12 +497,12 @@ export function fromHistory(h: History): Dashboard {
             commit: m.commit ?? '',
             filesChanged: m.files_changed ?? 0,
             window: block ? `${hhmm(block.start)}–${hhmm(block.end)}` : '–',
-            ts: m.ts
+            ts: m.ts,
+            picture: null
           };
         })
     )
-    .sort((a, b) => b.ts - a.ts)
-    .map(({ ts: _ts, ...s }) => s);
+    .sort((a, b) => b.ts - a.ts);
 
   return {
     end,
@@ -492,17 +524,59 @@ export function fromHistory(h: History): Dashboard {
 
 export function fromMock(): Dashboard {
   const end = mock.today.date;
+  const activity = mock.activity(end);
+  const weeks = timelineWeeks(mock.trackingSince, end);
+  const details = mock.projectNames
+    .map((name) => mock.projectDetail(name, end))
+    .filter((p): p is ProjectDetail => p !== null);
+  const projects = details
+    .map((d) => ({ ...summarizeProject(d.name, d.days, end, weeks), lastTs: d.lastTs, lastActive: lastActive(d.lastTs) }))
+    .filter((p) => p.totalSeconds > 0)
+    .sort(byRecency);
+
+  // Per day: which sample projects had time, and their check-ins.
+  const perDay = new Map<string, { projects: { name: string; seconds: number }[]; checkins: number }>();
+  for (const p of details)
+    for (const r of p.days) {
+      if (r.hand + r.ai === 0) continue;
+      const day = perDay.get(r.date) ?? { projects: [], checkins: 0 };
+      day.projects.push({ name: p.name, seconds: r.hand + r.ai });
+      day.checkins += r.checkins;
+      perDay.set(r.date, day);
+    }
+  const byDate = new Map(activity.map((d, i) => [d.date, { d, i }]));
+
+  function recaps(from: string, to: string): DayRecap[] {
+    const out: DayRecap[] = [];
+    for (let date = to < end ? to : end; date >= from && date >= mock.trackingSince; date = addDays(date, -1)) {
+      const hit = byDate.get(date);
+      const d = hit?.d ?? { date, hand: 0, ai: 0, away: 0 };
+      const on = d.hand + d.ai > 0;
+      const extra = perDay.get(date);
+      out.push({
+        date,
+        handSeconds: d.hand,
+        aiSeconds: d.ai,
+        awaySeconds: d.away,
+        checkins: on ? Math.max(1, extra?.checkins ?? 0) : 0,
+        projects: on ? [...(extra?.projects ?? [])].sort((a, b) => b.seconds - a.seconds) : [],
+        summary: on ? mock.summaries[(hit?.i ?? 0) % mock.summaries.length] : 'Nothing tracked.'
+      });
+    }
+    return out;
+  }
+
   return {
     end,
     trackingSince: mock.trackingSince,
     source: 'sample',
     today: { ...mock.today, notes: mock.byte.notes },
     byteLine: mock.byte.line,
-    activity: mock.activity(end),
+    activity,
     overview: (range) => mock.overview(range, end),
-    projects: mock.projects,
+    projects,
     project: (name) => mock.projectDetail(name, end),
-    recaps: (n) => mock.recaps(end, n),
+    recaps,
     snapshots: mock.snapshots,
     planMonthlyUsd: 20
   };
