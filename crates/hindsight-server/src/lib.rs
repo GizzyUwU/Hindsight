@@ -12,12 +12,13 @@ pub mod health;
 pub mod history;
 pub mod rollups;
 pub mod site;
+pub mod snapshots;
 pub mod state;
 pub mod stats;
 pub mod ws;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use tower_http::trace::TraceLayer;
 
@@ -43,6 +44,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/callback", get(auth::callback))
         .route("/auth/logout", post(auth::logout))
         .route("/api/v1/me", get(auth::me))
+        .route("/api/v1/me/slack", get(auth::slack_profile))
         .route("/device/code", post(device::code))
         .route("/device/token", post(device::token))
         .route("/device", get(device::page))
@@ -59,6 +61,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/extras",
             put(extras::put).layer(DefaultBodyLimit::max(MAX_EXTRAS_BYTES)),
+        )
+        .route("/api/v1/snapshots", get(snapshots::list))
+        .route("/api/v1/snapshots/{ts}", delete(snapshots::delete))
+        .route(
+            "/api/v1/snapshots/{ts}/{file}",
+            get(snapshots::get)
+                .put(snapshots::put)
+                .layer(DefaultBodyLimit::max(snapshots::MAX_FULL_BYTES)),
         )
         .route("/api/v1/users/{username}/stats", get(stats::stats))
         .route("/ws", get(ws::ws))

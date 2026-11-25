@@ -235,7 +235,8 @@ async fn post_note(
 
 /// A manual marker that says "I am here and working". When the project's repo is known it
 /// also notes the branch, commit and how many files are changed. The desktop app keeps a
-/// picture of the screen next to it, on this computer only: the event never carries one.
+/// picture of the screen next to it, which `pictures` uploads on its own: the event never
+/// carries one.
 /// Answers with the event's time (`ts`, ms), which names that picture.
 async fn post_snapshot(State(s): State<AppState>) -> ApiResult<serde_json::Value> {
     let mut event = checkin_event(&s.db, CheckinKind::Snapshot, "")?;

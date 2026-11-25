@@ -6,7 +6,8 @@
 //! Events contain no prompt text, code or file paths (see `hindsight_core::event`).
 //!
 //! After the events, the rest of what the dashboard shows goes up too when it changed
-//! ([`sync_extras`]): kept agent code as counts, day summaries and the dashboard settings.
+//! ([`sync_extras`]): kept agent code as counts, day summaries and the dashboard settings,
+//! then any new snapshot pictures ([`crate::pictures`]).
 
 use std::time::Duration as StdDuration;
 
@@ -168,6 +169,11 @@ pub async fn sync_once(
     // The events made it; extras failing (an older server, say) shouldn't fail the sync.
     if let Err(e) = sync_extras(db, &device, client).await {
         tracing::warn!("uploading dashboard extras failed (will retry): {e:#}");
+    }
+    match crate::pictures::sync(db, cfg, &device, client).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(pictures = n, "uploaded snapshot pictures"),
+        Err(e) => tracing::warn!("uploading snapshot pictures failed (will retry): {e:#}"),
     }
     Ok(Some(outcome))
 }

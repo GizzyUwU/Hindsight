@@ -89,13 +89,16 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   notes you write are the one thing sent word for word, so they're part of your history.
   Only you (your own signed-in devices) can read them back; they never appear in public
   stats or your public profile. Text is refused on any other kind of event.
-- **Snapshot pictures stay on your computer.** "Take snapshot" (in the app or the tray)
+- **Snapshot pictures are uploaded for you alone.** "Take snapshot" (in the app or the tray)
   captures the screen the pointer is on, with Hindsight's own windows out of the way, and
-  keeps the picture in the `snapshots` folder of the app's data directory. It is never
-  uploaded: the snapshot event that syncs carries no picture, only the branch name, the
-  abbreviated commit hash and how many files have uncommitted changes when the project's repo
-  is known, so you can find your way back. Deleting a picture leaves the snapshot in your
-  history. Branch names are the only other text that travels, and only on snapshots and commits.
+  keeps the picture in the `snapshots` folder of the app's data directory. On its next sync
+  the daemon uploads it (a thumbnail and the full capture) so the website's dashboard can show
+  it; only you, signed in, can see it, never a public page. The server keeps your newest 500.
+  The snapshot event itself carries no picture, only the branch name, the abbreviated commit
+  hash and how many files have uncommitted changes when the project's repo is known, so you
+  can find your way back. Deleting a picture in the app deletes it on the server too, and
+  leaves the snapshot in your history. Branch names are the only other text that travels, and
+  only on snapshots and commits.
 - **Commits.** The daemon adds a `post-commit` hook to each repo the agent works in (never
   over a hook the repo already has; set `HINDSIGHT_GIT_HOOK=off` to stop it, or run
   `hindsight-daemon install-git-hook` yourself). It records the time, project, branch,

@@ -1041,3 +1041,126 @@ async fn forged_events_are_accepted_but_never_credited() {
 
     db.drop().await;
 }
+
+/// Send raw bytes; returns the status and the body.
+async fn raw(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    bearer: &str,
+    body: Vec<u8>,
+) -> (StatusCode, Vec<u8>) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .body(Body::from(body))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    (
+        status,
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn snapshot_pictures_go_up_come_back_and_leave() {
+    let Ok(base_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping Postgres integration test");
+        return;
+    };
+    let db = TestDb::create(&base_url).await;
+    hindsight_server::prepare_database(&db.pool)
+        .await
+        .expect("migrations");
+    let state = AppState::new(db.pool.clone(), Config::for_tests(db.url.clone())).unwrap();
+    let app = hindsight_server::router(state);
+
+    let (user_id,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO users (hca_id, username, slack_id, verification_status)
+         VALUES ('ident!pic', 'picturer', 'U789', 'verified') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let (mac, laptop) = ("hsd_picture_mac", "hsd_picture_laptop");
+    for (name, key) in [("mac", mac), ("laptop", laptop)] {
+        sqlx::query("INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, $2, $3)")
+            .bind(user_id)
+            .bind(name)
+            .bind(blake3::hash(key.as_bytes()).as_bytes().to_vec())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+
+    let ts = Utc::now().timestamp_millis() - 60_000;
+    let thumb = vec![0xFF, 0xD8, 0xFF, 0xE0, 1];
+    let full = vec![0xFF, 0xD8, 0xFF, 0xE0, 2, 2, 2];
+    let base = format!("/api/v1/snapshots/{ts}");
+
+    // Nothing but a JPEG under one of the two names.
+    let (st, _) = raw(
+        &app,
+        "PUT",
+        &format!("{base}/thumb.jpg"),
+        mac,
+        b"\x89PNG".to_vec(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = raw(
+        &app,
+        "PUT",
+        &format!("{base}/other.jpg"),
+        mac,
+        thumb.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // The thumbnail first: the full picture falls back to it until it arrives.
+    let (st, _) = raw(
+        &app,
+        "PUT",
+        &format!("{base}/thumb.jpg"),
+        mac,
+        thumb.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, got) = raw(&app, "GET", &format!("{base}/full.jpg"), mac, vec![]).await;
+    assert_eq!((st, got), (StatusCode::OK, thumb.clone()));
+    let (st, _) = raw(&app, "PUT", &format!("{base}/full.jpg"), mac, full.clone()).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, got) = raw(&app, "GET", &format!("{base}/full.jpg"), laptop, vec![]).await;
+    assert_eq!((st, got), (StatusCode::OK, full));
+    let (st, got) = raw(&app, "GET", &format!("{base}/thumb.jpg"), mac, vec![]).await;
+    assert_eq!((st, got), (StatusCode::OK, thumb));
+
+    let (st, list) = call(&app, "GET", "/api/v1/snapshots", Some(mac), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list["pictures"], json!([ts]));
+    let (st, _) = call(&app, "GET", "/api/v1/snapshots", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Only the device that uploaded a picture removes it.
+    let (st, _) = call(&app, "DELETE", &base, Some(laptop), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, list) = call(&app, "GET", "/api/v1/snapshots", Some(mac), None).await;
+    assert_eq!(list["pictures"], json!([ts]));
+    let (st, _) = call(&app, "DELETE", &base, Some(mac), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, list) = call(&app, "GET", "/api/v1/snapshots", Some(mac), None).await;
+    assert_eq!(list["pictures"], json!([]));
+    let (st, _) = raw(&app, "GET", &format!("{base}/thumb.jpg"), mac, vec![]).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    db.drop().await;
+}

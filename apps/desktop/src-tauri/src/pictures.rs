@@ -1,4 +1,6 @@
-//! Snapshot pictures: a capture of the screen, kept on this computer only.
+//! Snapshot pictures: a capture of the screen, kept on this computer. The daemon uploads each
+//! one for the website's dashboard (only its owner can see it there) and removes it from the
+//! server once it is deleted here.
 //!
 //! The snapshot event (daemon, `/v1/snapshot`) carries no picture. The app captures the
 //! monitor under the cursor, with Hindsight's own windows out of the way, and saves it as

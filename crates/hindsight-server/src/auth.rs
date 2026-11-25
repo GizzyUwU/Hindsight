@@ -158,8 +158,8 @@ impl FromRequestParts<AppState> for DeviceAuth {
     }
 }
 
-/// A user reading their own data: a device by its API key, or the website by its session
-/// cookie (the dashboard at `/dashboard`). A bearer header, when present, wins and must be
+/// A user reading their own data: a device by its API key, or the website's dashboard by its
+/// session cookie. A bearer header, when present, wins and must be
 /// valid; it never falls back to the cookie.
 pub struct UserAuth {
     pub user_id: Uuid,
@@ -218,6 +218,73 @@ pub struct Me {
     pub username: String,
     pub display_name: Option<String>,
     pub slack_id: Option<String>,
+}
+
+/// Hack Club's Slack profile cache, the one the app asks too: picture and name by Slack ID.
+const CACHET_URL: &str = "https://cachet.dunkirk.sh";
+
+/// Slack IDs look like `U062UG485EE`; anything else is never sent on.
+fn valid_slack_id(id: &str) -> bool {
+    (9..=12).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct SlackProfile {
+    /// The Slack display name (falls back to the Slack real name).
+    pub display_name: Option<String>,
+    pub image_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachetUser {
+    display_name: Option<String>,
+    real_name: Option<String>,
+    image_url: Option<String>,
+}
+
+/// `GET /api/v1/me/slack`: your Slack name and picture, for the website's profile, the same
+/// way the app finds them. Empty when there is no Slack ID or cachet can't be reached; the
+/// page then shows your username and initial.
+pub async fn slack_profile(
+    State(s): State<AppState>,
+    auth: UserAuth,
+) -> AppResult<(
+    [(axum::http::HeaderName, &'static str); 1],
+    axum::Json<SlackProfile>,
+)> {
+    let slack_id: Option<String> = sqlx::query_scalar("SELECT slack_id FROM users WHERE id = $1")
+        .bind(auth.user_id)
+        .fetch_one(&s.pool)
+        .await?;
+    let mut profile = SlackProfile::default();
+    if let Some(id) = slack_id.filter(|id| valid_slack_id(id)) {
+        let found = s
+            .http
+            .get(format!("{CACHET_URL}/users/{id}"))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        match found {
+            Ok(resp) => match resp.json::<CachetUser>().await {
+                Ok(u) => {
+                    let named = |n: Option<String>| n.filter(|n| !n.trim().is_empty());
+                    profile.display_name = named(u.display_name).or(named(u.real_name));
+                    profile.image_url = u.image_url.filter(|u| u.starts_with("https://"));
+                }
+                Err(e) => tracing::warn!("bad Slack profile response: {e}"),
+            },
+            Err(e) => tracing::warn!("Slack profile lookup failed: {e}"),
+        }
+    }
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, max-age=3600")],
+        axum::Json(profile),
+    ))
 }
 
 /// `POST /auth/logout`: end the browser session. The cookie is SameSite=Lax, so another site

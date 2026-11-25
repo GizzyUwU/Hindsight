@@ -28,6 +28,7 @@ mod history;
 mod hook;
 mod login;
 mod lsp;
+mod pictures;
 mod presence;
 mod recap;
 mod sync;

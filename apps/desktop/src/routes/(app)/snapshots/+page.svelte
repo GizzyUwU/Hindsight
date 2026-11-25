@@ -263,8 +263,8 @@
     <img src="/byte/byte-nerd.png" alt="" width="96" height="92" draggable="false" />
     <h2 class="card-title">Catch it while it works</h2>
     <p>
-      A snapshot keeps a picture of your screen with the branch and commit you were on. Pictures stay
-      on this computer.
+      A snapshot keeps a picture of your screen with the branch and commit you were on. Only you
+      can see the pictures, here and on the website.
     </p>
   </section>
 {:else}

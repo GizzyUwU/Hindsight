@@ -124,8 +124,8 @@ pub enum CheckinKind {
     Question,
     /// A free-form note the user chose to write.
     Note,
-    /// A manual "snapshot" marker. Its picture stays on the computer that took it; the event
-    /// never carries one.
+    /// A manual "snapshot" marker. The event never carries its picture; the daemon uploads
+    /// that separately, for its owner alone (`/api/v1/snapshots`).
     Snapshot,
 }
 
