@@ -400,7 +400,9 @@ fn sync_error(e: &anyhow::Error) -> String {
         "couldn't reach the Hindsight server".into()
     } else if text.contains("HTTP 401") {
         "the server no longer accepts this computer's sign in; sign out and in again".into()
-    } else if text.contains("differs from the one on the server") || text.contains("was the local database replaced") {
+    } else if text.contains("differs from the one on the server")
+        || text.contains("was the local database replaced")
+    {
         "this computer's history doesn't match what the server holds".into()
     } else {
         "the server didn't accept the upload; it retries every minute".into()
@@ -798,11 +800,12 @@ mod tests {
             account: Arc::new(account::Account::new().unwrap()),
         });
         let bearer = format!("Bearer {TOKEN}");
-        let call = |method: &str, uri: &str| {
-            app.clone().oneshot(req(method, uri, Some(&bearer), "{}"))
-        };
+        let call =
+            |method: &str, uri: &str| app.clone().oneshot(req(method, uri, Some(&bearer), "{}"));
         let json = |r: Response| async move {
-            let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
         };
 
@@ -813,7 +816,10 @@ mod tests {
 
         let r = call("POST", "/v1/sync").await.unwrap();
         assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(json(r).await["error"], "couldn't reach the Hindsight server");
+        assert_eq!(
+            json(r).await["error"],
+            "couldn't reach the Hindsight server"
+        );
 
         let r = call("POST", "/v1/logout").await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);

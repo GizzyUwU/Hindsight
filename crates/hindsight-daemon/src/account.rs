@@ -97,8 +97,8 @@ impl Account {
         open_browser: bool,
     ) -> Result<LoginState> {
         let code = login::request_code(&self.client, &cfg.server_url).await?;
-        let expires_at = Utc::now()
-            + chrono::Duration::seconds(i64::try_from(code.expires_in).unwrap_or(900));
+        let expires_at =
+            Utc::now() + chrono::Duration::seconds(i64::try_from(code.expires_in).unwrap_or(900));
         let state = LoginState::Waiting {
             user_code: code.user_code.clone(),
             verification_uri: code.verification_uri.clone(),
