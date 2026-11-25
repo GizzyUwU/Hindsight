@@ -158,6 +158,77 @@ impl FromRequestParts<AppState> for DeviceAuth {
     }
 }
 
+/// A user reading their own data: a device by its API key, or the website by its session
+/// cookie (the dashboard at `/dashboard`). A bearer header, when present, wins and must be
+/// valid; it never falls back to the cookie.
+pub struct UserAuth {
+    pub user_id: Uuid,
+    /// The device asking; `None` for the website.
+    pub device_id: Option<Uuid>,
+}
+
+impl FromRequestParts<AppState> for UserAuth {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        if parts.headers.contains_key(AUTHORIZATION) {
+            let device = DeviceAuth::from_request_parts(parts, state).await?;
+            return Ok(UserAuth {
+                user_id: device.user_id,
+                device_id: Some(device.device_id),
+            });
+        }
+        let OptionalSession(session) = match OptionalSession::from_request_parts(parts, state).await
+        {
+            Ok(s) => s,
+            Err(e) => match e {},
+        };
+        let user_id = session.ok_or_else(|| AppError::unauthorized("sign in first"))?;
+        // A session for a user who has since been deleted is no session.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+            .bind(user_id)
+            .fetch_one(&state.pool)
+            .await?;
+        if !exists {
+            return Err(AppError::unauthorized("sign in first"));
+        }
+        Ok(UserAuth {
+            user_id,
+            device_id: None,
+        })
+    }
+}
+
+/// `GET /api/v1/me`: who the website is signed in as.
+pub async fn me(State(s): State<AppState>, auth: UserAuth) -> AppResult<axum::Json<Me>> {
+    let (username, display_name, slack_id): (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT username, display_name, slack_id FROM users WHERE id = $1")
+            .bind(auth.user_id)
+            .fetch_one(&s.pool)
+            .await?;
+    Ok(axum::Json(Me {
+        username,
+        display_name,
+        slack_id,
+    }))
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Me {
+    pub username: String,
+    pub display_name: Option<String>,
+    pub slack_id: Option<String>,
+}
+
+/// `POST /auth/logout`: end the browser session. The cookie is SameSite=Lax, so another site
+/// can't sign you out with a cross-site POST.
+pub async fn logout(jar: PrivateCookieJar) -> (PrivateCookieJar, axum::http::StatusCode) {
+    (
+        jar.remove(Cookie::build(SESSION_COOKIE).path("/").build()),
+        axum::http::StatusCode::NO_CONTENT,
+    )
+}
+
 // ---- OAuth flow --------------------------------------------------------------------------
 
 #[derive(Deserialize)]

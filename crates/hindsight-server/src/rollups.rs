@@ -10,6 +10,10 @@
 //! registered first. Finished days are cached per viewer, device, time zone, rollup version
 //! and crediting rules; recent ones are recomputed on every request, since late events can
 //! still change them.
+//!
+//! The website's dashboard asks with its session instead of a device: it has no days of its
+//! own, so it gets every device's days, each event counted on the device that registered
+//! first.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -23,7 +27,7 @@ use hindsight_core::Event;
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-use crate::auth::DeviceAuth;
+use crate::auth::UserAuth;
 use crate::credit;
 use crate::error::AppResult;
 use crate::history::{self, HistoryQuery};
@@ -99,7 +103,8 @@ async fn days(
 struct Ctx<'a> {
     pool: &'a sqlx::PgPool,
     user_id: Uuid,
-    viewer: Uuid,
+    /// The device asking, or `None` for the website.
+    viewer: Option<Uuid>,
     tz: &'a str,
     cfg: AttentionConfig,
     rules: String,
@@ -114,6 +119,11 @@ async fn device_days(
     days: &[Day],
 ) -> AppResult<Vec<DayRollup>> {
     let (pool, tz, cfg, rules, now) = (c.pool, c.tz, &c.cfg, &c.rules, c.now);
+    // The website has no device of its own. A device never asks for its own days, so the
+    // (device, device) cache slot is free for it, and "the viewer's copy" of an event is then
+    // the device's own, which the query below already leaves aside: each event stays on the
+    // device that registered first.
+    let viewer = c.viewer.unwrap_or(device);
     let wanted: Vec<&Day> = days.iter().filter(|d| touches(d, first, last)).collect();
     if wanted.is_empty() {
         return Ok(Vec::new());
@@ -127,7 +137,7 @@ async fn device_days(
     .bind(tz)
     .bind(rollup::VERSION)
     .bind(rules)
-    .bind(c.viewer)
+    .bind(viewer)
     .fetch_all(pool)
     .await?
     .into_iter()
@@ -157,7 +167,7 @@ async fn device_days(
         .bind(lo.start - LOOKBEHIND)
         .bind(hi.end + LOOKAHEAD)
         .bind(c.user_id)
-        .bind(c.viewer)
+        .bind(viewer)
         .bind(crate::credit::CLOCK_TOLERANCE.num_seconds() as f64)
         .fetch_all(pool)
         .await?
@@ -189,7 +199,7 @@ async fn device_days(
             .bind(rules)
             .bind(&dates)
             .bind(&bodies)
-            .bind(c.viewer)
+            .bind(viewer)
             .execute(pool)
             .await?;
         }
@@ -208,14 +218,15 @@ async fn device_days(
 
 pub async fn get_rollups(
     State(s): State<AppState>,
-    auth: DeviceAuth,
+    auth: UserAuth,
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<RollupsResponse>> {
     let (start, end) = history::check(&s.pool, &q).await?;
     let now = Utc::now();
     let devices: Vec<(Uuid, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT device_id, min(ts), max(ts) FROM events
-         WHERE user_id = $1 AND device_id <> $2 AND ts < $4 AND ts >= $3 - interval '6 hours'
+         WHERE user_id = $1 AND device_id IS DISTINCT FROM $2
+           AND ts < $4 AND ts >= $3 - interval '6 hours'
          GROUP BY device_id",
     )
     .bind(auth.user_id)

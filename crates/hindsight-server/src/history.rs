@@ -1,6 +1,7 @@
 //! `GET /api/v1/history`: the official credited time per local day and project, across all
 //! of a user's devices. Read straight from `credited_minutes`, grouped by calendar day in
-//! the time zone the daemon names, so a day means the user's own midnight to midnight.
+//! the time zone the caller names, so a day means the user's own midnight to midnight.
+//! Read by the daemon with its API key and by the website's dashboard with its session.
 //! Kept agent code and day summaries uploaded with `PUT /api/v1/extras` come along.
 
 use std::collections::BTreeMap;
@@ -13,7 +14,7 @@ use hindsight_core::api::{
 };
 use serde::Deserialize;
 
-use crate::auth::DeviceAuth;
+use crate::auth::UserAuth;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -100,7 +101,7 @@ pub async fn check(
 
 pub async fn get_history(
     State(s): State<AppState>,
-    auth: DeviceAuth,
+    auth: UserAuth,
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<HistoryResponse>> {
     let (start, end) = check(&s.pool, &q).await?;

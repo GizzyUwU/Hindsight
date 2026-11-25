@@ -41,6 +41,8 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health::health))
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
+        .route("/auth/logout", post(auth::logout))
+        .route("/api/v1/me", get(auth::me))
         .route("/device/code", post(device::code))
         .route("/device/token", post(device::token))
         .route("/device", get(device::page))
