@@ -222,6 +222,21 @@ pub async fn get_rollups(
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<RollupsResponse>> {
     let (start, end) = history::check(&s.pool, &q).await?;
+    Ok(Json(
+        load(&s, auth.user_id, auth.device_id, &q.tz, start, end).await?,
+    ))
+}
+
+/// Every device's days of `user_id` from `start` to `end` in the (already checked) zone `tz`,
+/// leaving out `viewer`'s own (`None`: the website, which has none).
+pub async fn load(
+    s: &AppState,
+    user_id: Uuid,
+    viewer: Option<Uuid>,
+    tz: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> AppResult<RollupsResponse> {
     let now = Utc::now();
     let devices: Vec<(Uuid, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT device_id, min(ts), max(ts) FROM events
@@ -229,23 +244,23 @@ pub async fn get_rollups(
            AND ts < $4 AND ts >= $3 - interval '6 hours'
          GROUP BY device_id",
     )
-    .bind(auth.user_id)
-    .bind(auth.device_id)
+    .bind(user_id)
+    .bind(viewer)
     .bind(start)
     .bind(end)
     .fetch_all(&s.pool)
     .await?;
     if devices.is_empty() {
-        return Ok(Json(RollupsResponse { days: Vec::new() }));
+        return Ok(RollupsResponse { days: Vec::new() });
     }
 
-    let days = days(&s.pool, &q.tz, start, end).await?;
+    let days = days(&s.pool, tz, start, end).await?;
     let cfg = s.cfg.attention();
     let ctx = Ctx {
         pool: &s.pool,
-        user_id: auth.user_id,
-        viewer: auth.device_id,
-        tz: &q.tz,
+        user_id,
+        viewer,
+        tz,
         rules: credit::rules_fingerprint(&cfg),
         cfg,
         now,
@@ -261,9 +276,9 @@ pub async fn get_rollups(
             }
         }
     }
-    Ok(Json(RollupsResponse {
+    Ok(RollupsResponse {
         days: merged.into_values().collect(),
-    }))
+    })
 }
 
 #[cfg(test)]

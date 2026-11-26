@@ -1,0 +1,480 @@
+//! The website's dashboard, drawn on the server: the desktop app's pages for whoever is signed
+//! in with Hack Club, each at its own address.
+//!
+//! - `/` Home (signed out, the landing page instead)
+//! - `/today`, `/projects`, `/projects/{name}`, `/recaps`, `/snapshots`, `/settings`
+//!
+//! Signed out, every page but `/` sends you to sign in and back. Days are the viewer's own:
+//! the page keeps their browser's time zone in the `hs_tz` cookie (a line of script in the page
+//! head sets it, and reloads once when it changes), and UTC stands in until it has.
+
+mod model;
+mod text;
+mod views;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Redirect, Response};
+use chrono::Utc;
+use chrono_tz::Tz;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::auth::OptionalSession;
+use crate::error::AppResult;
+use crate::state::AppState;
+use model::{Model, Range, Unit, SPAN_DAYS};
+use text::{add_days, esc, midnight};
+use views::{Sort, Viewer};
+
+/// The cookie holding the viewer's IANA time zone.
+const TZ_COOKIE: &str = "hs_tz";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Home,
+    Today,
+    Projects,
+    Recaps,
+    Snapshots,
+    Settings,
+}
+
+impl Tab {
+    const NAV: [(Tab, &'static str, &'static str); 5] = [
+        (Tab::Home, "/", "Home"),
+        (Tab::Today, "/today", "Today"),
+        (Tab::Projects, "/projects", "Projects"),
+        (Tab::Recaps, "/recaps", "Recaps"),
+        (Tab::Snapshots, "/snapshots", "Snapshots"),
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Home => "Home",
+            Tab::Today => "Today",
+            Tab::Projects => "Projects",
+            Tab::Recaps => "Recaps",
+            Tab::Snapshots => "Snapshots",
+            Tab::Settings => "Settings",
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct PageQuery {
+    range: Option<String>,
+    sort: Option<String>,
+    q: Option<String>,
+    unit: Option<String>,
+    back: Option<i64>,
+    view: Option<String>,
+    project: Option<String>,
+    /// `rows`: only the project table, for the live search.
+    part: Option<String>,
+}
+
+/// The viewer's zone from the cookie, if it names one both we and Postgres know.
+async fn zone(pool: &sqlx::PgPool, headers: &HeaderMap) -> Tz {
+    let named = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+        .find(|(k, _)| *k == TZ_COOKIE)
+        .map(|(_, v)| v.replace("%2F", "/").replace("%2f", "/"));
+    let Some(name) = named else { return Tz::UTC };
+    let Ok(tz) = name.parse::<Tz>() else {
+        return Tz::UTC;
+    };
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+            .bind(tz.name())
+            .fetch_one(pool)
+            .await
+            .unwrap_or(false);
+    if known {
+        tz
+    } else {
+        Tz::UTC
+    }
+}
+
+/// The signed-in user, if their account still exists.
+async fn signed_in(s: &AppState, session: Option<Uuid>) -> AppResult<Option<Uuid>> {
+    let Some(id) = session else { return Ok(None) };
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&s.pool)
+        .await?;
+    Ok(exists.then_some(id))
+}
+
+/// How many days of rollups a page needs: Today only its own (and yesterday's, for Byte).
+fn rollup_days(tab: Tab) -> Option<i64> {
+    match tab {
+        Tab::Settings => None,
+        Tab::Today => Some(2),
+        _ => Some(SPAN_DAYS),
+    }
+}
+
+async fn load(s: &AppState, user_id: Uuid, tz: Tz, tab: Tab) -> AppResult<(Viewer, Option<Model>)> {
+    let now = Utc::now().with_timezone(&tz);
+    let today = now.date_naive();
+    let me = crate::auth::load_me(&s.pool, user_id).await?;
+    let range = |days: i64| {
+        (
+            midnight(tz, add_days(today, 1 - days)).with_timezone(&Utc),
+            midnight(tz, add_days(today, 1)).with_timezone(&Utc),
+        )
+    };
+    let (start, end) = range(SPAN_DAYS);
+    let slack = crate::auth::slack_lookup(s, me.slack_id.as_deref());
+    let data = async {
+        if tab == Tab::Settings {
+            return Ok(None);
+        }
+        let history = crate::history::load(&s.pool, user_id, tz.name(), start, end);
+        let rollups = async {
+            let (rs, re) = range(rollup_days(tab).unwrap_or(1));
+            crate::rollups::load(s, user_id, None, tz.name(), rs, re).await
+        };
+        let pictures = async {
+            if tab == Tab::Snapshots {
+                crate::snapshots::pictures(&s.pool, user_id).await
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        let (history, rollups, pictures) = tokio::join!(history, rollups, pictures);
+        let rollups = rollups
+            .inspect_err(|e| tracing::warn!("dashboard rollups failed: {e:?}"))
+            .ok();
+        AppResult::Ok(Some(model::build(
+            tz,
+            today,
+            &history?,
+            rollups.as_ref(),
+            pictures.unwrap_or_default(),
+        )))
+    };
+    let (slack, data) = tokio::join!(slack, data);
+    let name = slack
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&me.username)
+        .to_string();
+    let viewer = Viewer {
+        username: me.username,
+        slack_id: me.slack_id,
+        name,
+        picture: slack.image_url,
+        now,
+    };
+    Ok((viewer, data?))
+}
+
+fn html(status: StatusCode, body: String) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            // Someone's own hours: never kept by a shared cache, never shown from a stale copy.
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::VARY, "Cookie"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// Sends a signed-out visitor to sign in, and back to `uri` after.
+fn sign_in(uri: &Uri) -> Response {
+    let back = uri.path_and_query().map_or("/", |p| p.as_str());
+    Redirect::to(&format!("/auth/login?return_to={}", text::url_part(back))).into_response()
+}
+
+/// Draws `tab` for the signed-in user; `None` when nobody is signed in.
+async fn page(
+    s: &AppState,
+    session: Option<Uuid>,
+    headers: &HeaderMap,
+    tab: Tab,
+    title: Option<&str>,
+    draw: impl FnOnce(&Model, &Viewer) -> String,
+) -> AppResult<Option<Response>> {
+    let Some(user_id) = signed_in(s, session).await? else {
+        return Ok(None);
+    };
+    let tz = zone(&s.pool, headers).await;
+    let (status, viewer, body) = match load(s, user_id, tz, tab).await {
+        Ok((viewer, Some(m))) => {
+            let body = if m.is_empty() && tab != Tab::Settings {
+                views::start(&m, &viewer)
+            } else {
+                draw(&m, &viewer)
+            };
+            (StatusCode::OK, viewer, body)
+        }
+        Ok((viewer, None)) => {
+            let body = views::settings(&viewer);
+            (StatusCode::OK, viewer, body)
+        }
+        Err(e) => {
+            tracing::warn!("dashboard page failed: {e:?}");
+            let me = crate::auth::load_me(&s.pool, user_id).await?;
+            let viewer = Viewer {
+                name: me.username.clone(),
+                username: me.username,
+                slack_id: me.slack_id,
+                picture: None,
+                now: Utc::now().with_timezone(&tz),
+            };
+            (StatusCode::SERVICE_UNAVAILABLE, viewer, views::trouble())
+        }
+    };
+    Ok(Some(html(
+        status,
+        shell(tab, title.unwrap_or(tab.title()), &viewer, &body),
+    )))
+}
+
+/// The document around a page: the head, the sidebar with the app's tabs, the page itself.
+fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
+    let mut nav = String::new();
+    for (t, href, label) in Tab::NAV {
+        nav.push_str(&format!(
+            r#"<a href="{href}"{}>{label}</a>"#,
+            if t == tab {
+                r#" aria-current="page""#
+            } else {
+                ""
+            }
+        ));
+    }
+    let same = v.name == v.username;
+    format!(
+        r##"<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-buttons="solid">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{} · Hindsight</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/img/byte-wave.png" type="image/png">
+<meta name="theme-color" content="#ffffff">
+<script>{TZ_SCRIPT}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/system.css">
+<style>
+:root {{
+  --p-bg: #ffffff; --p-surface: #f4f4f4; --p-ink: #111111; --p-muted: #6b6b6b;
+  --p-accent: #1a4be0; --p-accent-ink: #ffffff; --p-action: #1a4be0; --p-action-ink: #ffffff;
+  --font-display: "Geist", system-ui, sans-serif;
+  --font-text: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+}}
+</style>
+<link rel="stylesheet" href="/assets/dashboard.css">
+<script type="module" src="/assets/dashboard.js"></script>
+</head>
+<body>
+<div class="dash">
+  <aside class="ds-side-col">
+    <div class="ds-side">
+      <a class="ds-brand" href="/"><img src="/img/byte-wave.png" alt="" width="38" height="36"><span>Hindsight</span></a>
+      <nav class="ds-nav" aria-label="Dashboard">{nav}</nav>
+      <div class="ds-profile">
+        {}
+        <span class="ds-who"><span class="ds-who__name">{}</span>{}</span>
+        <a class="ds-gear" href="/settings" aria-label="Settings"{}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+        </a>
+      </div>
+    </div>
+  </aside>
+  <main class="ds-main" aria-label="Your hours">
+    <div class="ds-content">{body}</div>
+  </main>
+</div>
+</body>
+</html>
+"##,
+        esc(title),
+        views::avatar(v, false),
+        esc(&v.name),
+        if same {
+            String::new()
+        } else {
+            format!(r#"<span class="ds-who__sub">@{}</span>"#, esc(&v.username))
+        },
+        if tab == Tab::Settings {
+            r#" aria-current="page""#
+        } else {
+            ""
+        },
+    )
+}
+
+/// Keeps the `hs_tz` cookie on the browser's zone; when it was missing or wrong, the page was
+/// drawn in the wrong days, so it reloads once (only if the cookie took, so never in a loop).
+const TZ_SCRIPT: &str = "try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone,m=document.cookie.match(/(?:^|; )hs_tz=([^;]*)/),c=m&&decodeURIComponent(m[1]);if(z&&c!==z){document.cookie='hs_tz='+encodeURIComponent(z)+';path=/;max-age=31536000;samesite=lax';var n=document.cookie.match(/(?:^|; )hs_tz=([^;]*)/);if(n&&decodeURIComponent(n[1])===z)location.reload()}}catch(e){}";
+
+// ---- routes -----------------------------------------------------------------------------------
+
+/// `GET /`: Home when signed in, the landing page otherwise.
+pub async fn home(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    Query(q): Query<PageQuery>,
+) -> AppResult<Response> {
+    let range = Range::parse(q.range.as_deref()).unwrap_or(Range::Week);
+    let page = page(&s, session, &headers, Tab::Home, None, |m, v| {
+        views::home(m, v, range)
+    })
+    .await?;
+    Ok(match page {
+        Some(p) => p,
+        None => {
+            let mut res = crate::site::serve(method, uri).await;
+            res.headers_mut()
+                .insert(header::VARY, header::HeaderValue::from_static("Cookie"));
+            res
+        }
+    })
+}
+
+pub async fn today(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    uri: Uri,
+) -> AppResult<Response> {
+    let page = page(&s, session, &headers, Tab::Today, None, views::today).await?;
+    Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+pub async fn projects(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<PageQuery>,
+) -> AppResult<Response> {
+    let sort = Sort::parse(q.sort.as_deref());
+    let query = q.q.unwrap_or_default();
+    if q.part.as_deref() == Some("rows") {
+        // Just the table, for the live search: no sidebar, no page around it.
+        let Some(user_id) = signed_in(&s, session).await? else {
+            return Ok(StatusCode::UNAUTHORIZED.into_response());
+        };
+        let tz = zone(&s.pool, &headers).await;
+        let (_, m) = load(&s, user_id, tz, Tab::Projects).await?;
+        let rows = m.map_or_else(String::new, |m| {
+            let all = model::project_list(&m);
+            views::project_rows(&m, all, sort, &query)
+        });
+        return Ok(html(StatusCode::OK, rows));
+    }
+    let page = page(&s, session, &headers, Tab::Projects, None, |m, _| {
+        views::projects(m, sort, &query)
+    })
+    .await?;
+    Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+pub async fn project(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(name): Path<String>,
+    Query(q): Query<PageQuery>,
+) -> AppResult<Response> {
+    let range = Range::parse(q.range.as_deref()).unwrap_or(Range::Month);
+    let page = page(&s, session, &headers, Tab::Projects, Some(&name), |m, _| {
+        views::project(m, &name, range)
+    })
+    .await?;
+    Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+pub async fn recaps(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<PageQuery>,
+) -> AppResult<Response> {
+    let unit = if q.unit.as_deref() == Some("month") {
+        Unit::Month
+    } else {
+        Unit::Week
+    };
+    // No further back than the year the dashboard holds.
+    let back = q
+        .back
+        .unwrap_or(0)
+        .clamp(0, if unit == Unit::Week { 53 } else { 12 });
+    let page = page(&s, session, &headers, Tab::Recaps, None, |m, _| {
+        views::recaps_page(m, unit, back)
+    })
+    .await?;
+    Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+pub async fn snapshots(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<PageQuery>,
+) -> AppResult<Response> {
+    let by_project = q.view.as_deref() == Some("projects");
+    let project = q.project.filter(|p| !p.is_empty());
+    let page = page(&s, session, &headers, Tab::Snapshots, None, |m, _| {
+        views::snapshots_page(m, by_project, project.as_deref())
+    })
+    .await?;
+    Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+pub async fn settings(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    uri: Uri,
+) -> AppResult<Response> {
+    let page = page(&s, session, &headers, Tab::Settings, None, |_, v| {
+        views::settings(v)
+    })
+    .await?;
+    Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_in_comes_back_to_the_page() {
+        let res = sign_in(&Uri::from_static("/projects/my%20app?range=7d"));
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/auth/login?return_to=%2Fprojects%2Fmy%2520app%3Frange%3D7d")
+        );
+    }
+}

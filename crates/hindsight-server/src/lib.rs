@@ -5,6 +5,7 @@ pub mod batches;
 pub mod checkins;
 pub mod config;
 pub mod credit;
+pub mod dashboard;
 pub mod device;
 pub mod error;
 pub mod extras;
@@ -73,6 +74,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/users/{username}/stats", get(stats::stats))
         .route("/ws", get(ws::ws))
+        // The dashboard, a page per tab; signed out, `/` is the landing page.
+        .route("/", get(dashboard::home))
+        .route("/today", get(dashboard::today))
+        .route("/projects", get(dashboard::projects))
+        .route("/projects/{name}", get(dashboard::project))
+        .route("/recaps", get(dashboard::recaps))
+        .route("/snapshots", get(dashboard::snapshots))
+        .route("/settings", get(dashboard::settings))
         .fallback(site::serve)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

@@ -201,16 +201,21 @@ impl FromRequestParts<AppState> for UserAuth {
 
 /// `GET /api/v1/me`: who the website is signed in as.
 pub async fn me(State(s): State<AppState>, auth: UserAuth) -> AppResult<axum::Json<Me>> {
+    Ok(axum::Json(load_me(&s.pool, auth.user_id).await?))
+}
+
+/// The account behind `user_id`.
+pub async fn load_me(pool: &PgPool, user_id: Uuid) -> AppResult<Me> {
     let (username, display_name, slack_id): (String, Option<String>, Option<String>) =
         sqlx::query_as("SELECT username, display_name, slack_id FROM users WHERE id = $1")
-            .bind(auth.user_id)
-            .fetch_one(&s.pool)
+            .bind(user_id)
+            .fetch_one(pool)
             .await?;
-    Ok(axum::Json(Me {
+    Ok(Me {
         username,
         display_name,
         slack_id,
-    }))
+    })
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -231,7 +236,7 @@ fn valid_slack_id(id: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SlackProfile {
     /// The Slack display name (falls back to the Slack real name).
     pub display_name: Option<String>,
@@ -260,39 +265,69 @@ pub async fn slack_profile(
         .bind(auth.user_id)
         .fetch_one(&s.pool)
         .await?;
-    let mut profile = SlackProfile::default();
-    if let Some(id) = slack_id.filter(|id| valid_slack_id(id)) {
-        let found = s
-            .http
-            .get(format!("{CACHET_URL}/users/{id}"))
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status);
-        match found {
-            Ok(resp) => match resp.json::<CachetUser>().await {
-                Ok(u) => {
-                    let named = |n: Option<String>| n.filter(|n| !n.trim().is_empty());
-                    profile.display_name = named(u.display_name).or(named(u.real_name));
-                    profile.image_url = u.image_url.filter(|u| u.starts_with("https://"));
-                }
-                Err(e) => tracing::warn!("bad Slack profile response: {e}"),
-            },
-            Err(e) => tracing::warn!("Slack profile lookup failed: {e}"),
-        }
-    }
     Ok((
         [(axum::http::header::CACHE_CONTROL, "private, max-age=3600")],
-        axum::Json(profile),
+        axum::Json(slack_lookup(&s, slack_id.as_deref()).await),
     ))
 }
 
-/// `POST /auth/logout`: end the browser session. The cookie is SameSite=Lax, so another site
-/// can't sign you out with a cross-site POST.
-pub async fn logout(jar: PrivateCookieJar) -> (PrivateCookieJar, axum::http::StatusCode) {
+/// How long a Slack answer is kept, and how long a failed lookup waits before trying again.
+const SLACK_KEEP: std::time::Duration = std::time::Duration::from_secs(3600);
+const SLACK_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The Slack name and picture for `slack_id`, from the cache when it's fresh enough.
+pub async fn slack_lookup(s: &AppState, slack_id: Option<&str>) -> SlackProfile {
+    let Some(id) = slack_id.filter(|id| valid_slack_id(id)) else {
+        return SlackProfile::default();
+    };
+    let cached = s.slack.lock().ok().and_then(|c| c.get(id).cloned());
+    if let Some((at, profile)) = &cached {
+        let found = profile.display_name.is_some() || profile.image_url.is_some();
+        if at.elapsed() < if found { SLACK_KEEP } else { SLACK_RETRY } {
+            return profile.clone();
+        }
+    }
+    let mut profile = SlackProfile::default();
+    let found = s
+        .http
+        .get(format!("{CACHET_URL}/users/{id}"))
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    match found {
+        Ok(resp) => match resp.json::<CachetUser>().await {
+            Ok(u) => {
+                let named = |n: Option<String>| n.filter(|n| !n.trim().is_empty());
+                profile.display_name = named(u.display_name).or(named(u.real_name));
+                profile.image_url = u.image_url.filter(|u| u.starts_with("https://"));
+            }
+            Err(e) => tracing::warn!("bad Slack profile response: {e}"),
+        },
+        Err(e) => {
+            tracing::warn!("Slack profile lookup failed: {e}");
+            // Slack being down doesn't take away the name we had.
+            if let Some((_, old)) = cached {
+                profile = old;
+            }
+        }
+    }
+    if let Ok(mut c) = s.slack.lock() {
+        if c.len() > 10_000 {
+            c.clear();
+        }
+        c.insert(id.to_string(), (std::time::Instant::now(), profile.clone()));
+    }
+    profile
+}
+
+/// `POST /auth/logout`: end the browser session and go back to the front page (the
+/// dashboard's Sign out is a plain form). The cookie is SameSite=Lax, so another site can't
+/// sign you out with a cross-site POST.
+pub async fn logout(jar: PrivateCookieJar) -> (PrivateCookieJar, Redirect) {
     (
         jar.remove(Cookie::build(SESSION_COOKIE).path("/").build()),
-        axum::http::StatusCode::NO_CONTENT,
+        Redirect::to("/"),
     )
 }
 

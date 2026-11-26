@@ -105,6 +105,17 @@ pub async fn get_history(
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<HistoryResponse>> {
     let (start, end) = check(&s.pool, &q).await?;
+    Ok(Json(load(&s.pool, auth.user_id, &q.tz, start, end).await?))
+}
+
+/// The history of `user_id` from `start` to `end`, in days of the (already checked) zone `tz`.
+pub async fn load(
+    pool: &sqlx::PgPool,
+    user_id: uuid::Uuid,
+    tz: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> AppResult<HistoryResponse> {
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT to_char(m.minute AT TIME ZONE $2, 'YYYY-MM-DD') AS day,
                 p.name,
@@ -118,11 +129,11 @@ pub async fn get_history(
          GROUP BY 1, 2
          ORDER BY 1",
     )
-    .bind(auth.user_id)
-    .bind(&q.tz)
+    .bind(user_id)
+    .bind(tz)
     .bind(start)
     .bind(end)
-    .fetch_all(&s.pool)
+    .fetch_all(pool)
     .await?;
 
     let kept: Vec<(String, String, i64, i64)> = sqlx::query_as(
@@ -136,11 +147,11 @@ pub async fn get_history(
          GROUP BY 1, 2
          ORDER BY 1, 2",
     )
-    .bind(auth.user_id)
-    .bind(&q.tz)
+    .bind(user_id)
+    .bind(tz)
     .bind(start)
     .bind(end)
-    .fetch_all(&s.pool)
+    .fetch_all(pool)
     .await?;
 
     // Local days that start inside the range; `end` is the midnight after the last one.
@@ -151,14 +162,14 @@ pub async fn get_history(
            AND day >= ($3 AT TIME ZONE $2)::date AND day < ($4 AT TIME ZONE $2)::date
          ORDER BY day",
     )
-    .bind(auth.user_id)
-    .bind(&q.tz)
+    .bind(user_id)
+    .bind(tz)
     .bind(start)
     .bind(end)
-    .fetch_all(&s.pool)
+    .fetch_all(pool)
     .await?;
 
-    Ok(Json(HistoryResponse {
+    Ok(HistoryResponse {
         days: group(rows),
         kept: Some(
             kept.into_iter()
@@ -174,7 +185,7 @@ pub async fn get_history(
             .into_iter()
             .map(|(date, text)| DaySummary { date, text })
             .collect(),
-    }))
+    })
 }
 
 #[cfg(test)]

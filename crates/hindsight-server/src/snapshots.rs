@@ -137,14 +137,19 @@ pub struct PicturesResponse {
 }
 
 pub async fn list(State(s): State<AppState>, auth: UserAuth) -> AppResult<Json<PicturesResponse>> {
-    let pictures: Vec<i64> = sqlx::query_scalar(
+    let pictures = pictures(&s.pool, auth.user_id).await?;
+    Ok(Json(PicturesResponse { pictures }))
+}
+
+/// The times (unix ms) of `user_id`'s snapshots with a picture, oldest first.
+pub async fn pictures(pool: &sqlx::PgPool, user_id: uuid::Uuid) -> AppResult<Vec<i64>> {
+    Ok(sqlx::query_scalar(
         "SELECT ts FROM snapshot_pictures
          WHERE user_id = $1 AND thumb_jpeg IS NOT NULL ORDER BY ts",
     )
-    .bind(auth.user_id)
-    .fetch_all(&s.pool)
-    .await?;
-    Ok(Json(PicturesResponse { pictures }))
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn get(
