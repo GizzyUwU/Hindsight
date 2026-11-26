@@ -2,7 +2,7 @@
   import { page } from '$app/state';
   import { formatDuration, localDate } from '$lib/api';
   import { dashboard, historyMessage } from '$lib/live.svelte';
-  import { addDays, compactNumber, dollars, lastActive, pct, ratio, sumMaps, type ProjectDayRow } from '$lib/dashboard';
+  import { addDays, compactNumber, dollars, lastActive, pct, ratio, sumMaps, withOther, type ProjectDayRow } from '$lib/dashboard';
   import * as mock from '$lib/mock';
   import ActivityCalendar from '$lib/components/ActivityCalendar.svelte';
   import EffortColumns from '$lib/components/EffortColumns.svelte';
@@ -63,7 +63,7 @@
         d.planMonthlyUsd === null || allCost <= 0
           ? null
           : ((d.planMonthlyUsd * slice.length) / 30.4) * (cost / allCost),
-      languages: sumMaps(slice.map((r) => r.languages)).slice(0, 6),
+      languages: withOther(sumMaps(slice.map((r) => r.languages)), hand + ai),
       tools: sumMaps(slice.map((r) => r.tools)).slice(0, 6)
     };
   });

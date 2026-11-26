@@ -321,6 +321,8 @@ const tokenUse: Record<Range, { total: string; apiPrice: string; paid: string }>
 export interface Share {
   name: string;
   seconds: number;
+  /** The row for time that isn't in any of the others (see `withOther`). */
+  other?: boolean;
 }
 
 /** Everything the Home page shows for one range, built from `activity()` so the numbers add up. */

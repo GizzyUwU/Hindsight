@@ -81,6 +81,16 @@ function sumMaps(maps) {
   return [...out].map(([name, seconds]) => ({ name, seconds })).sort((a, b) => b.seconds - a.seconds);
 }
 
+// The top `n` of `shares`, where they're a share of `total` seconds. When some of `total` is in none
+// of them (time with no language: a terminal, an agent chat, a file type nobody named), the last
+// place goes to an "Other" row holding that and whatever ranked below, so the rows add up.
+function withOther(shares, total, n = 6) {
+  const named = shares.reduce((t, s) => t + s.seconds, 0);
+  if (total - named < 60) return shares.slice(0, n);
+  const top = shares.slice(0, n - 1);
+  return [...top, { name: 'Other', seconds: total - top.reduce((t, s) => t + s.seconds, 0), other: true }];
+}
+
 const projectName = (p) => p ?? 'No project';
 
 // ---- the model: official history + every computer's rollups, one day per entry -------------------
@@ -174,7 +184,7 @@ function overview(m, rangeId) {
     activeDays: slice.filter((d) => d.hand + d.ai > 0).length,
     bestDay: best,
     projects: [...proj.values()].filter((p) => p.hand + p.ai > 0),
-    languages: sumMaps(slice.map((d) => d.languages)).slice(0, 6),
+    languages: withOther(sumMaps(slice.map((d) => d.languages)), hand + ai),
     tools: sumMaps(slice.map((d) => d.tools)).slice(0, 6),
     steering: {
       reprompts: reprompts(slice),
@@ -446,7 +456,7 @@ function homeView(m) {
   const handPct = o.counted ? Math.round((o.hand / o.counted) * 100) : 0;
   const top = (xs) => xs.reduce((a, b) => (b.seconds > (a?.seconds ?? 0) ? b : a), null);
   const topProject = top(o.projects.map((p) => ({ name: p.name, seconds: p.hand + p.ai })));
-  const topLanguage = top(o.languages), topTool = top(o.tools);
+  const topLanguage = top(o.languages.filter((l) => !l.other)), topTool = top(o.tools);
   const share = (s) => (o.counted ? Math.round((s / o.counted) * 100) : 0);
   const period = state.homeRange === 'all' ? `Since ${longDate(m.since)}` : `${fmt(o.slice[0].date, { weekday: 'short', day: 'numeric', month: 'short' })} to today`;
   const s = o.steering;
@@ -656,7 +666,7 @@ function projectView(m) {
     </section>
   </div>
   <div class="ds-trio">
-    <section class="ds-card" aria-labelledby="p-lang"><div class="ds-card__head"><h2 id="p-lang" class="ds-card__title ds-card__title--sm">Languages</h2></div>${ranks(sumMaps(slice.map((r) => r.languages)).slice(0, 6), counted)}</section>
+    <section class="ds-card" aria-labelledby="p-lang"><div class="ds-card__head"><h2 id="p-lang" class="ds-card__title ds-card__title--sm">Languages</h2></div>${ranks(withOther(sumMaps(slice.map((r) => r.languages)), counted), counted)}</section>
     <section class="ds-card" aria-labelledby="p-tools"><div class="ds-card__head"><h2 id="p-tools" class="ds-card__title ds-card__title--sm">Tools</h2></div>${ranks(sumMaps(slice.map((r) => r.tools)).slice(0, 6), counted)}</section>
     <section class="ds-card" aria-labelledby="p-tok"><div class="ds-card__head"><h2 id="p-tok" class="ds-card__title ds-card__title--sm">Tokens and cost</h2></div>
       ${tokens === 0 ? '<p class="ds-sub">No agent tokens in this range.</p>' : `<div class="ds-lead"><span class="ds-lead__value">${dollars(cost)}</span><span class="ds-lead__label">at API prices, ${compactNumber(tokens)} tokens</span></div><dl class="ds-kv"><div><dt>Per active day</dt><dd class="mono">${dollars(activeDays ? cost / activeDays : 0)}</dd></div></dl>`}

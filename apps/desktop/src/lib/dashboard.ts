@@ -159,6 +159,19 @@ export function sumMaps(maps: Record<string, number>[]): Share[] {
   return [...out].map(([name, seconds]) => ({ name, seconds })).sort((a, b) => b.seconds - a.seconds);
 }
 
+/**
+ * The top `n` of `shares`, where they're a share of `total` seconds. When some of `total` is in
+ * none of them (time with no language: a terminal, an agent chat, a file type nobody named),
+ * the last place goes to an "Other" row holding that and whatever ranked below, so the rows
+ * add up to the total.
+ */
+export function withOther(shares: Share[], total: number, n = 6): Share[] {
+  const named = shares.reduce((t, s) => t + s.seconds, 0);
+  if (total - named < 60) return shares.slice(0, n);
+  const top = shares.slice(0, n - 1);
+  return [...top, { name: 'Other', seconds: total - top.reduce((t, s) => t + s.seconds, 0), other: true }];
+}
+
 export const ratio = (a: number, b: number) => (b > 0 ? a / b : null);
 export const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 100) : null);
 const projectName = (p: string | null) => p ?? 'No project';
@@ -302,7 +315,7 @@ export function fromHistory(h: History): Dashboard {
       activeDays: act.filter((d) => d.hand + d.ai > 0).length,
       bestDay: best,
       projects: [...proj.values()],
-      languages: sumMaps(slice.map((d) => d.languages)).slice(0, 6),
+      languages: withOther(sumMaps(slice.map((d) => d.languages)), hand + ai),
       tools: sumMaps(slice.map((d) => d.tools)).slice(0, 6),
       steering: {
         reprompts: reprompts(slice),

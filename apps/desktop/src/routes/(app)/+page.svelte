@@ -29,7 +29,7 @@
   const top = <T extends { seconds: number }>(xs: T[]): T | null =>
     xs.reduce<T | null>((a, b) => (b.seconds > (a?.seconds ?? 0) ? b : a), null);
   const topProject = $derived(top((o?.projects ?? []).map((p) => ({ name: p.name, seconds: p.hand + p.ai }))));
-  const topLanguage = $derived(top(o?.languages ?? []));
+  const topLanguage = $derived(top((o?.languages ?? []).filter((l) => !l.other)));
   const topTool = $derived(top(o?.tools ?? []));
 
   const busiestWeekday = $derived.by(() => {
