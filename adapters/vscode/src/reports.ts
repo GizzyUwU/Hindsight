@@ -15,6 +15,8 @@ export interface Report {
   workspace?: string;
   typed_chars?: number;
   other_chars?: number;
+  /** Of `typed_chars`, the keystrokes that only deleted. `edit` reports only. */
+  deleted_keys?: number;
   /** `lines` reports only. */
   lines?: string[];
   /** The editor this runs in (`vscode.env.appName`: "Visual Studio Code", "Cursor"...),
@@ -27,6 +29,7 @@ interface Pending {
   workspace?: string;
   typed: number;
   other: number;
+  deleted: number;
   ts: number;
 }
 
@@ -38,9 +41,10 @@ export class EditBatch {
     if (c.typed === 0 && c.other === 0) {
       return;
     }
-    const p = this.pending.get(key) ?? { file, workspace, typed: 0, other: 0, ts: at };
+    const p = this.pending.get(key) ?? { file, workspace, typed: 0, other: 0, deleted: 0, ts: at };
     p.typed += c.typed;
     p.other += c.other;
+    p.deleted += c.deleted;
     p.ts = at;
     this.pending.set(key, p);
   }
@@ -59,6 +63,7 @@ export class EditBatch {
           workspace: p.workspace,
           typed_chars: p.typed,
           other_chars: p.other,
+          deleted_keys: p.deleted,
         });
       }
     }

@@ -311,6 +311,7 @@ fn clone_report(r: &EditorReport) -> EditorReport {
         workspace: r.workspace.clone(),
         typed_chars: r.typed_chars,
         other_chars: r.other_chars,
+        deleted_keys: r.deleted_keys,
         app: r.app.clone(),
         lines: r.lines.clone(),
     }
@@ -412,6 +413,7 @@ impl Server {
                 workspace,
                 typed_chars: 0,
                 other_chars: 0,
+                deleted_keys: None,
                 app: None,
                 lines,
             });

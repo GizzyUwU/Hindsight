@@ -14,6 +14,8 @@ export interface Counts {
   /** Characters changed some other way: pasted, completed, formatted, undone, or
    *  rewritten from outside (the agent editing an open file). */
   other: number;
+  /** Of `typed`, the keystrokes that only deleted (Backspace, Delete, deleting a word). */
+  deleted: number;
 }
 
 /** A keystroke inserts at most this many visible characters: a letter, an auto-closed
@@ -31,6 +33,11 @@ export function visibleLength(text: string): number {
 /** Whether one document edit looks like a single keystroke (on any number of cursors). */
 export function isKeystroke(changes: readonly TextChange[]): boolean {
   return changes.length > 0 && changes.every((c) => visibleLength(c.text) <= KEYSTROKE_MAX_CHARS);
+}
+
+/** Whether a keystroke only deleted: every change removes text and inserts nothing. */
+export function isDeletion(changes: readonly TextChange[]): boolean {
+  return changes.length > 0 && changes.every((c) => c.text === '' && c.rangeLength > 0);
 }
 
 /** What a keystroke did, ignoring where: two presses of the same key match. */
@@ -51,12 +58,12 @@ export class KeystrokeCounter {
    *  which isn't typing however small. */
   add(changes: readonly TextChange[], at: number, undoRedo = false): Counts {
     if (changes.length === 0) {
-      return { typed: 0, other: 0 };
+      return { typed: 0, other: 0, deleted: 0 };
     }
     if (undoRedo || !isKeystroke(changes)) {
       this.last = undefined;
       const other = changes.reduce((n, c) => n + c.text.length + c.rangeLength, 0);
-      return { typed: 0, other };
+      return { typed: 0, other, deleted: 0 };
     }
     const sig = signature(changes);
     if (sig === this.last && at - this.lastAt <= REPEAT_GAP_MS) {
@@ -66,7 +73,8 @@ export class KeystrokeCounter {
     }
     this.last = sig;
     this.lastAt = at;
-    return { typed: this.run <= REPEAT_ALLOWED ? 1 : 0, other: 0 };
+    const typed = this.run <= REPEAT_ALLOWED ? 1 : 0;
+    return { typed, other: 0, deleted: isDeletion(changes) ? typed : 0 };
   }
 }
 

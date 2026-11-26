@@ -9,7 +9,8 @@ Three kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
 
 - **edit**: you typed in a file. Edits are batched per file and sent every 15 seconds while
   you type, on save, and when VS Code loses focus. Each report says how many **keystrokes**
-  changed the file and how many characters changed some other way (pastes, completions,
+  changed the file (and how many of those only deleted: Backspace, Delete, deleting a word)
+  and how many characters changed some other way (pastes, completions,
   formatting, undo, or the agent rewriting the file you have open). A file where you typed
   nothing isn't reported at all. The daemon judges an edit like a prompt: fewer than 20
   keystrokes only count for a minute either side.

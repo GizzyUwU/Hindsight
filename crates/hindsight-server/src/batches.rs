@@ -62,6 +62,12 @@ fn check_numbers(e: &Event) -> Result<(), &'static str> {
     if m.text_len.is_some_and(|n| n > MAX_TEXT_LEN) {
         return Err("text_len is out of range");
     }
+    if let Some(deleted) = m.deleted_keys {
+        // Deletions are some of an edit's keystrokes, so never more than its characters.
+        if e.kind != EventKind::EditorActivity || m.text_len.is_none_or(|n| deleted > n) {
+            return Err("deleted_keys is only on an edit, and within its length");
+        }
+    }
     if m.duration_ms.is_some_and(|n| n > MAX_DURATION_MS) {
         return Err("duration_ms is out of range");
     }
@@ -550,6 +556,28 @@ mod tests {
         );
         assert_eq!(reason(&|e| e.meta.duration_ms = Some(u64::MAX)), numbers);
         assert_eq!(reason(&|e| e.meta.lines_added = Some(u32::MAX)), numbers);
+        // Deletions belong on an edit, and are some of its keystrokes.
+        let edit = |e: &mut Event| {
+            e.kind = EventKind::EditorActivity;
+            e.meta.text_len = Some(80);
+            e.meta.typed_permille = Some(1000);
+            e.meta.deleted_keys = Some(6);
+        };
+        assert_eq!(reason(&edit), None);
+        assert_eq!(
+            reason(&|e| {
+                edit(e);
+                e.meta.deleted_keys = Some(81);
+            }),
+            numbers
+        );
+        assert_eq!(
+            reason(&|e| {
+                edit(e);
+                e.kind = EventKind::PromptSubmitted;
+            }),
+            numbers
+        );
         // Tokens belong on a finished run, and only in sane amounts.
         assert_eq!(reason(&|e| e.meta.output_tokens = Some(100)), numbers);
         let finished = |e: &mut Event| {

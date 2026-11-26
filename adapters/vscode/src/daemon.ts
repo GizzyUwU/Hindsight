@@ -64,6 +64,8 @@ export class Daemon {
   private sending = false;
   /** The daemon doesn't know `lines` reports. */
   private linesRefused = false;
+  /** The daemon doesn't know `deleted_keys`. */
+  private deletionsRefused = false;
   connection: Connection = 'unreachable';
 
   /** @param app The editor's name, sent with every report. */
@@ -77,6 +79,7 @@ export class Daemon {
     this.settings = settings;
     this.token = undefined;
     this.linesRefused = false;
+    this.deletionsRefused = false;
   }
 
   get baseUrl(): string {
@@ -128,7 +131,10 @@ export class Daemon {
 
   /** Queue reports and try to send everything queued. */
   async send(reports: Report[]): Promise<void> {
-    const wanted = this.linesRefused ? reports.filter((r) => r.kind !== 'lines') : reports;
+    let wanted = this.linesRefused ? reports.filter((r) => r.kind !== 'lines') : reports;
+    if (this.deletionsRefused) {
+      wanted = wanted.map(({ deleted_keys: _deleted, ...r }) => r);
+    }
     this.outbox.push(...wanted.map((r) => (this.app ? { ...r, app: this.app } : r)));
     if (this.outbox.length > OUTBOX_MAX) {
       this.outbox.splice(0, this.outbox.length - OUTBOX_MAX);
@@ -154,6 +160,12 @@ export class Daemon {
           // A daemon from before reports named the editor: send them without it.
           this.app = undefined;
           this.outbox = this.outbox.map(({ app: _app, ...r }) => r);
+          continue;
+        }
+        if (refusal.includes('unknown field `deleted_keys`') && batch.some((r) => r.deleted_keys !== undefined)) {
+          // A daemon from before deletions were counted: send the reports without them.
+          this.deletionsRefused = true;
+          this.outbox = this.outbox.map(({ deleted_keys: _deleted, ...r }) => r);
           continue;
         }
         if (refusal.includes('unknown variant `lines`') && batch.some((r) => r.kind === 'lines')) {

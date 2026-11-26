@@ -67,6 +67,10 @@ pub struct EditorReport {
     /// Characters changed some other way: pasted, completed, or rewritten from outside.
     #[serde(default)]
     pub other_chars: u32,
+    /// Of `typed_chars`, the keystrokes that only deleted (Backspace, Delete). `edit`
+    /// reports only; absent from extensions that predate it.
+    #[serde(default)]
+    pub deleted_keys: Option<u32>,
     /// The editor, by its own name (VS Code's `env.appName`: `Visual Studio Code`,
     /// `Cursor`...). Stored only as one of the names in `hindsight_core::app`; any other
     /// name is dropped.
@@ -88,7 +92,7 @@ fn typed_line_hashes(
     hasher: &Hasher,
 ) -> Result<(DateTime<Utc>, Vec<String>), &'static str> {
     let ts = report_ts(r, now)?;
-    if r.typed_chars != 0 || r.other_chars != 0 {
+    if r.typed_chars != 0 || r.other_chars != 0 || r.deleted_keys.is_some() {
         return Err("a lines report has no character counts");
     }
     if r.lines.len() > MAX_LINES {
@@ -151,12 +155,16 @@ pub fn to_event(
             if total == 0 {
                 return Err("an edit must change something");
             }
+            if r.deleted_keys.is_some_and(|d| d > r.typed_chars) {
+                return Err("more deletions than keystrokes");
+            }
             meta.text_len = Some(total);
             meta.typed_permille = typed_permille(r.typed_chars, total);
+            meta.deleted_keys = r.deleted_keys;
             EventKind::EditorActivity
         }
         ReportKind::Review => {
-            if r.typed_chars != 0 || r.other_chars != 0 {
+            if r.typed_chars != 0 || r.other_chars != 0 || r.deleted_keys.is_some() {
                 return Err("a review has no character counts");
             }
             EventKind::DiffReviewed
@@ -262,6 +270,23 @@ mod tests {
         assert!(e.meta.entity_hash.is_some());
         let json = serde_json::to_string(&e).unwrap();
         assert!(!json.contains("lib.rs") && !json.contains("/home/me"));
+    }
+
+    #[test]
+    fn an_edit_says_how_many_keystrokes_deleted() {
+        let e = event(json!({"kind": "edit", "typed_chars": 40, "deleted_keys": 6})).unwrap();
+        assert_eq!(e.meta.deleted_keys, Some(6));
+        let none = event(json!({"kind": "edit", "typed_chars": 40, "deleted_keys": 0})).unwrap();
+        assert_eq!(none.meta.deleted_keys, Some(0));
+        // An extension from before deletions were counted.
+        let old = event(json!({"kind": "edit", "typed_chars": 40})).unwrap();
+        assert_eq!(old.meta.deleted_keys, None);
+        // Deletions are some of the keystrokes, and only on an edit.
+        assert!(event(
+            json!({"kind": "edit", "typed_chars": 4, "other_chars": 90, "deleted_keys": 5})
+        )
+        .is_err());
+        assert!(event(json!({"kind": "review", "deleted_keys": 0})).is_err());
     }
 
     #[test]

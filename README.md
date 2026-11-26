@@ -137,7 +137,8 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   prompts, tokens, commits, languages, timeline and notes. Like your check-ins, only your
   own devices can read any of it back.
 - **The editor extension counts keystrokes, not keys.** It sends the daemon how many
-  keystrokes changed a file, the file's path and which editor it is (VS Code, Cursor...).
+  keystrokes changed a file (and how many of them deleted: Backspace, Delete), the file's
+  path and which editor it is (VS Code, Cursor...).
   The daemon names the project and language from the path, then keeps only a keyed hash of
   it. See
   [`adapters/vscode`](adapters/vscode/README.md) and [`adapters/zed`](adapters/zed/README.md).

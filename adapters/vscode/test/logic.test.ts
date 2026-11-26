@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { defaultDataDir, resolvePort } from '../src/daemon';
 import { EditBatch, REVIEW_DWELL_MS, ReviewTracker, formatEffort } from '../src/reports';
-import { KeystrokeCounter, LineTracker, REPEAT_ALLOWED, isKeystroke } from '../src/typing';
+import { KeystrokeCounter, LineTracker, REPEAT_ALLOWED, isDeletion, isKeystroke } from '../src/typing';
 
 const ins = (text: string, rangeLength = 0) => [{ text, rangeLength }];
 
@@ -19,13 +19,22 @@ test('keystrokes: a letter, an auto-closed pair, Enter with indentation, backspa
 
 test('typing counts keystrokes, everything else counts characters', () => {
   const c = new KeystrokeCounter();
-  assert.deepEqual(c.add(ins('h'), 0), { typed: 1, other: 0 });
-  assert.deepEqual(c.add(ins('i'), 100), { typed: 1, other: 0 });
-  assert.deepEqual(c.add(ins('hello world', 3), 200), { typed: 0, other: 14 });
-  assert.deepEqual(c.add(ins('', 1), 300, true), { typed: 0, other: 1 }, 'undo is not typing');
+  assert.deepEqual(c.add(ins('h'), 0), { typed: 1, other: 0, deleted: 0 });
+  assert.deepEqual(c.add(ins('i'), 100), { typed: 1, other: 0, deleted: 0 });
+  assert.deepEqual(c.add(ins('hello world', 3), 200), { typed: 0, other: 14, deleted: 0 });
+  assert.deepEqual(c.add(ins('', 1), 300, true), { typed: 0, other: 1, deleted: 0 }, 'undo is not typing');
   // Five cursors, one keystroke.
   const five = Array.from({ length: 5 }, () => ({ text: 'a', rangeLength: 0 }));
-  assert.deepEqual(c.add(five, 400), { typed: 1, other: 0 });
+  assert.deepEqual(c.add(five, 400), { typed: 1, other: 0, deleted: 0 });
+});
+
+test('backspace, delete and deleting a word are deletions; typing over a selection is not', () => {
+  const c = new KeystrokeCounter();
+  assert.deepEqual(c.add(ins('', 1), 0), { typed: 1, other: 0, deleted: 1 });
+  assert.deepEqual(c.add(ins('', 6), 1_000), { typed: 1, other: 0, deleted: 1 }, 'a word');
+  assert.equal(c.add([{ text: '', rangeLength: 1 }, { text: '', rangeLength: 1 }], 2_000).deleted, 1, 'two cursors');
+  assert.deepEqual(c.add(ins('a', 4), 3_000), { typed: 1, other: 0, deleted: 0 });
+  assert.ok(!isDeletion(ins('')), 'removes nothing');
 });
 
 test('a held key only counts a few times', () => {
@@ -41,19 +50,19 @@ test('a held key only counts a few times', () => {
   // Holding backspace is the same.
   let deleted = 0;
   for (let i = 0; i < 20; i++) {
-    deleted += c.add(ins('', 1), 10_000 + i * 33).typed;
+    deleted += c.add(ins('', 1), 10_000 + i * 33).deleted;
   }
   assert.equal(deleted, REPEAT_ALLOWED);
 });
 
 test('a batch reports each file once, and only where something was typed', () => {
   const b = new EditBatch();
-  b.add('a', '/p/a.rs', '/p', { typed: 1, other: 0 }, 1_000);
-  b.add('a', '/p/a.rs', '/p', { typed: 2, other: 40 }, 2_000);
-  b.add('b', '/p/b.rs', '/p', { typed: 0, other: 900 }, 2_500);
-  b.add('c', '/p/c.rs', '/p', { typed: 0, other: 0 }, 2_600);
+  b.add('a', '/p/a.rs', '/p', { typed: 1, other: 0, deleted: 1 }, 1_000);
+  b.add('a', '/p/a.rs', '/p', { typed: 2, other: 40, deleted: 0 }, 2_000);
+  b.add('b', '/p/b.rs', '/p', { typed: 0, other: 900, deleted: 0 }, 2_500);
+  b.add('c', '/p/c.rs', '/p', { typed: 0, other: 0, deleted: 0 }, 2_600);
   assert.deepEqual(b.drain(), [
-    { kind: 'edit', ts: 2_000, file: '/p/a.rs', workspace: '/p', typed_chars: 3, other_chars: 40 },
+    { kind: 'edit', ts: 2_000, file: '/p/a.rs', workspace: '/p', typed_chars: 3, other_chars: 40, deleted_keys: 1 },
   ]);
   assert.deepEqual(b.drain(), []);
 });

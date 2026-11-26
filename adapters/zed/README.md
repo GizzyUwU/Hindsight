@@ -16,7 +16,8 @@ itself does is find the daemon.
 
 **Edits**: you typed in a file. Edits are batched per file and recorded every 15 seconds
 while you type, on save, and when Zed closes. Each one says how many **keystrokes** changed
-the file and how many characters changed some other way: pastes, completions, edit
+the file (and how many of those only deleted: Backspace, Delete) and how many characters
+changed some other way: pastes, completions, edit
 predictions, formatting, or the agent rewriting the file you have open. A file where you
 typed nothing isn't recorded at all. As in VS Code, fewer than 20 keystrokes only count for
 a minute either side, and a held-down key counts 3 times, not 30 times a second.

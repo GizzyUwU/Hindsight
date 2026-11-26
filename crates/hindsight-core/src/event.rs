@@ -141,6 +141,11 @@ pub struct EventMeta {
     /// Share of the text that was typed rather than pasted, 0..=1000 (per mille).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_permille: Option<u16>,
+    /// Editor edits only: of the keystrokes typed, how many only deleted (Backspace,
+    /// Delete, deleting a word), counted as keystrokes are (a held key a few times). A
+    /// count, never what was deleted. Absent from editor integrations that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_keys: Option<u32>,
     /// Keyed blake3 hash (hex) of the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,

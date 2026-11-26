@@ -25,6 +25,8 @@ pub struct Counts {
     /// Characters changed some other way: pasted, completed, formatted, or rewritten from
     /// outside (the agent editing an open file).
     pub other: u32,
+    /// Of `typed`, the keystrokes that only deleted (Backspace, Delete, deleting a word).
+    pub deleted: u32,
 }
 
 /// A keystroke inserts at most this many visible characters: a letter, an auto-closed pair
@@ -45,6 +47,11 @@ pub fn is_keystroke(changes: &[Change]) -> bool {
         && changes
             .iter()
             .all(|c| visible_len(c.text) <= KEYSTROKE_MAX_CHARS)
+}
+
+/// Whether a keystroke only deleted: every change removes text and inserts nothing.
+pub fn is_deletion(changes: &[Change]) -> bool {
+    !changes.is_empty() && changes.iter().all(|c| c.text.is_empty() && c.replaced > 0)
 }
 
 /// What a keystroke did, ignoring where: two presses of the same key match.
@@ -99,8 +106,8 @@ impl KeystrokeCounter {
                 .map(|c| c.text.chars().count() + c.replaced)
                 .sum();
             return Counts {
-                typed: 0,
                 other: count(other),
+                ..Counts::default()
             };
         }
         let sig = signature(changes);
@@ -111,9 +118,11 @@ impl KeystrokeCounter {
         }
         self.last = Some(sig);
         self.last_at = at;
+        let typed = u32::from(self.run <= REPEAT_ALLOWED);
         Counts {
-            typed: u32::from(self.run <= REPEAT_ALLOWED),
+            typed,
             other: 0,
+            deleted: if is_deletion(changes) { typed } else { 0 },
         }
     }
 }
@@ -287,6 +296,7 @@ struct Pending {
     workspace: Option<String>,
     typed: u32,
     other: u32,
+    deleted: u32,
     ts: i64,
 }
 
@@ -316,10 +326,12 @@ impl EditBatch {
                 workspace: workspace.map(str::to_string),
                 typed: 0,
                 other: 0,
+                deleted: 0,
                 ts: at,
             });
         p.typed = p.typed.saturating_add(c.typed);
         p.other = p.other.saturating_add(c.other);
+        p.deleted = p.deleted.saturating_add(c.deleted);
         p.ts = at;
     }
 
@@ -337,6 +349,7 @@ impl EditBatch {
                 workspace: p.workspace,
                 typed_chars: p.typed,
                 other_chars: p.other,
+                deleted_keys: Some(p.deleted),
                 // Only the Zed language server batches edits here.
                 app: Some("Zed".into()),
                 lines: Vec::new(),
@@ -375,7 +388,13 @@ mod tests {
     fn multiple_cursors_typing_count_once() {
         let mut k = KeystrokeCounter::default();
         let c = k.add(&[ins("x"), ins("x"), ins("x")], 0);
-        assert_eq!(c, Counts { typed: 1, other: 0 });
+        assert_eq!(
+            c,
+            Counts {
+                typed: 1,
+                ..Counts::default()
+            }
+        );
     }
 
     #[test]
@@ -391,10 +410,42 @@ mod tests {
         assert_eq!(
             c,
             Counts {
-                typed: 0,
-                other: 11
+                other: 11,
+                ..Counts::default()
             }
         );
+    }
+
+    #[test]
+    fn backspace_delete_and_deleting_a_word_are_deletions() {
+        let del = |replaced| Change { text: "", replaced };
+        let mut k = KeystrokeCounter::default();
+        assert_eq!(k.add(&[del(1)], 0).deleted, 1);
+        assert_eq!(k.add(&[del(6)], 1_000).deleted, 1);
+        // On many cursors, once.
+        assert_eq!(k.add(&[del(1), del(1)], 2_000).deleted, 1);
+        // Typing over a selection replaces it: typing, not a deletion.
+        let over = Change {
+            text: "a",
+            replaced: 4,
+        };
+        assert_eq!(
+            k.add(&[over], 3_000),
+            Counts {
+                typed: 1,
+                ..Counts::default()
+            }
+        );
+        // A held Backspace counts as a held key does.
+        let mut k = KeystrokeCounter::default();
+        let deleted: u32 = (0..30).map(|i| k.add(&[del(1)], i * 33).deleted).sum();
+        assert_eq!(deleted, REPEAT_ALLOWED);
+        // A change that removes nothing deletes nothing.
+        let cut = Change {
+            text: "",
+            replaced: 0,
+        };
+        assert!(!is_deletion(&[cut]));
     }
 
     #[test]
@@ -573,8 +624,8 @@ mod tests {
             Some("/a.rs"),
             None,
             Counts {
-                typed: 0,
                 other: 400,
+                ..Counts::default()
             },
             1,
         );
@@ -582,14 +633,22 @@ mod tests {
             "file:///b.rs",
             Some("/b.rs"),
             Some("/"),
-            Counts { typed: 1, other: 0 },
+            Counts {
+                typed: 1,
+                deleted: 1,
+                ..Counts::default()
+            },
             2,
         );
         b.add(
             "file:///b.rs",
             Some("/b.rs"),
             Some("/"),
-            Counts { typed: 1, other: 9 },
+            Counts {
+                typed: 1,
+                other: 9,
+                deleted: 0,
+            },
             3,
         );
         let out = b.drain();
@@ -597,6 +656,7 @@ mod tests {
         let r = &out[0];
         assert_eq!(r.file.as_deref(), Some("/b.rs"));
         assert_eq!((r.typed_chars, r.other_chars, r.ts), (2, 9, Some(3)));
+        assert_eq!(r.deleted_keys, Some(1));
         assert!(b.is_empty());
     }
 }
