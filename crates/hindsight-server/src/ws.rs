@@ -29,7 +29,9 @@ pub async fn ws(
     let user_id = match q.username {
         Some(name) => {
             let row: Option<(Uuid, bool)> = sqlx::query_as(
-                "SELECT id, public_profile FROM users WHERE lower(username) = lower($1)",
+                // As the stats: a held account is never public.
+                "SELECT id, public_profile AND held_at IS NULL
+                 FROM users WHERE lower(username) = lower($1)",
             )
             .bind(name)
             .fetch_optional(&s.pool)

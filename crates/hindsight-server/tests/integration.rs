@@ -879,6 +879,22 @@ async fn migrations_device_flow_uploads_and_stats() {
         .collect();
     assert_eq!(names, vec!["hindsight"]);
 
+    // Held by the review panel: gone for everyone else, public or not; back once let go.
+    sqlx::query("UPDATE users SET held_at = now() WHERE id = $1")
+        .bind(user_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (st, _) = call(&app, "GET", "/api/v1/users/orpheus/stats", None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "a held account looks missing");
+    sqlx::query("UPDATE users SET held_at = NULL WHERE id = $1")
+        .bind(user_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (st, _) = call(&app, "GET", "/api/v1/users/orpheus/stats", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+
     // The legacy client-reported table is no longer written.
     let (legacy,): (i64,) = sqlx::query_as("SELECT count(*) FROM minute_buckets")
         .fetch_one(&db.pool)

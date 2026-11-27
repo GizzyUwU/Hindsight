@@ -68,12 +68,14 @@ pub async fn stats(
     Query(q): Query<StatsQuery>,
 ) -> AppResult<Json<StatsResponse>> {
     let user: Option<(Uuid, String, bool)> = sqlx::query_as(
-        "SELECT id, username, public_profile FROM users WHERE lower(username) = lower($1)",
+        "SELECT id, username, public_profile AND held_at IS NULL
+         FROM users WHERE lower(username) = lower($1)",
     )
     .bind(&username)
     .fetch_optional(&s.pool)
     .await?;
-    // Private profiles look exactly like missing ones to everyone but their owner.
+    // Private profiles, and held accounts, look exactly like missing ones to everyone but
+    // their owner.
     let (user_id, username) = match user {
         Some((id, name, public)) if public || session == Some(id) => (id, name),
         _ => return Err(AppError::not_found("user not found")),
