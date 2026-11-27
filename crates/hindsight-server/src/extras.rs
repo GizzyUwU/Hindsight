@@ -28,6 +28,7 @@ pub struct Extras {
     pub summaries: BTreeMap<NaiveDate, String>,
     pub plan_monthly_usd: Option<f64>,
     pub summaries_on: bool,
+    pub upload_pictures: bool,
     pub settings_changed_at: Option<DateTime<Utc>>,
 }
 
@@ -41,6 +42,7 @@ pub fn validate(req: ExtrasRequest, now: DateTime<Utc>) -> Result<Extras, String
     let mut out = Extras {
         plan_monthly_usd: req.settings.plan_monthly_usd,
         summaries_on: req.settings.summaries,
+        upload_pictures: req.settings.upload_pictures,
         // A clock far ahead mustn't pin its settings over every later change.
         settings_changed_at: req.settings.changed_at.map(|t| t.min(now)),
         ..Extras::default()
@@ -148,16 +150,19 @@ pub async fn put(
     // The most recently changed settings win; a device that never changed them only fills
     // in a missing row.
     sqlx::query(
-        "INSERT INTO user_settings (user_id, plan_monthly_usd, summaries, changed_at)
-         VALUES ($1, $2, $3, COALESCE($4, '-infinity'::timestamptz))
+        "INSERT INTO user_settings
+             (user_id, plan_monthly_usd, summaries, upload_pictures, changed_at)
+         VALUES ($1, $2, $3, $4, COALESCE($5, '-infinity'::timestamptz))
          ON CONFLICT (user_id) DO UPDATE
          SET plan_monthly_usd = EXCLUDED.plan_monthly_usd, summaries = EXCLUDED.summaries,
+             upload_pictures = EXCLUDED.upload_pictures,
              changed_at = EXCLUDED.changed_at, updated_at = now()
          WHERE user_settings.changed_at < EXCLUDED.changed_at",
     )
     .bind(auth.user_id)
     .bind(extras.plan_monthly_usd)
     .bind(extras.summaries_on)
+    .bind(extras.upload_pictures)
     .bind(extras.settings_changed_at)
     .execute(&mut *tx)
     .await?;
@@ -187,6 +192,7 @@ mod tests {
             settings: DashboardSettings {
                 plan_monthly_usd: Some(20.0),
                 summaries: true,
+                upload_pictures: true,
                 changed_at: None,
             },
         }

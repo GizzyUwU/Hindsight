@@ -1176,3 +1176,165 @@ async fn snapshot_pictures_go_up_come_back_and_leave() {
     assert_eq!(st, StatusCode::NOT_FOUND);
     db.drop().await;
 }
+
+#[tokio::test]
+async fn a_revealed_picture_verifies_and_a_changed_one_or_a_strangers_is_refused() {
+    use base64::Engine;
+    use hindsight_core::evidence;
+
+    let Ok(base_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping Postgres integration test");
+        return;
+    };
+    let db = TestDb::create(&base_url).await;
+    hindsight_server::prepare_database(&db.pool)
+        .await
+        .expect("migrations");
+    let state = AppState::new(db.pool.clone(), Config::for_tests(db.url.clone())).unwrap();
+    let app = hindsight_server::router(state);
+
+    let mut users = Vec::new();
+    for (hca, name) in [("ident!ev", "prover"), ("ident!other", "stranger")] {
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO users (hca_id, username, verification_status)
+             VALUES ($1, $2, 'verified') RETURNING id",
+        )
+        .bind(hca)
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        users.push(id);
+    }
+    let (mac, laptop, stranger) = ("hsd_evidence_mac", "hsd_evidence_laptop", "hsd_stranger");
+    for (user, name, key) in [
+        (users[0], "mac", mac),
+        (users[0], "laptop", laptop),
+        (users[1], "pc", stranger),
+    ] {
+        sqlx::query("INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, $2, $3)")
+            .bind(user)
+            .bind(name)
+            .bind(blake3::hash(key.as_bytes()).as_bytes().to_vec())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+
+    // The mac takes a snapshot: its event carries the commitment, the picture stays home.
+    let salt = [42u8; evidence::SALT_BYTES];
+    let picture = vec![0xFF, 0xD8, 0xFF, 0xE0, 7, 7, 7, 7];
+    let t = chrono::DateTime::from_timestamp(minute_ago(5), 0).unwrap();
+    let mut snap = Event::new(t, Source::Desktop, EventKind::CheckinAnswered);
+    snap.meta.checkin_kind = Some(CheckinKind::Snapshot);
+    snap.meta.evidence_hash = Some(evidence::commit(&salt, &picture));
+    let ts = snap.ts.timestamp_millis();
+    let batch = Batch::seal(1, GENESIS, vec![snap.clone()]);
+    let body = json!({"schema_version": 1, "batches": [WireBatch::from(&batch)]});
+    let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(mac), Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(
+        resp["accepted_events"], 1,
+        "the server takes the commitment"
+    );
+
+    let reveal = |key: &'static str, event_id: Uuid, salt: &[u8], image: &[u8]| {
+        let app = app.clone();
+        let body = json!({
+            "event_id": event_id,
+            "salt": hex::encode(salt),
+            "image": base64::engine::general_purpose::STANDARD.encode(image),
+        });
+        async move {
+            call(
+                &app,
+                "POST",
+                "/api/v1/evidence/reveal",
+                Some(key),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let listed = |key: &'static str| {
+        let app = app.clone();
+        async move {
+            call(&app, "GET", "/api/v1/snapshots", Some(key), None)
+                .await
+                .1
+        }
+    };
+
+    // Someone else's device, even with the right picture and salt, finds nothing.
+    let (st, _) = reveal(stranger, snap.id, &salt, &picture).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = reveal(mac, Uuid::now_v7(), &salt, &picture).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // A changed picture, or the right one under another salt, is refused and keeps nothing.
+    let mut edited = picture.clone();
+    edited[5] = 8;
+    let (st, body) = reveal(mac, snap.id, &salt, &edited).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (st, _) = reveal(mac, snap.id, &[1; evidence::SALT_BYTES], &picture).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM snapshot_pictures")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+
+    // The real one verifies, from any of the owner's devices.
+    let thumb = vec![0xFF, 0xD8, 0xFF, 0xE0, 1];
+    let base = format!("/api/v1/snapshots/{ts}");
+    let (st, _) = raw(&app, "PUT", &format!("{base}/thumb.jpg"), mac, thumb).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, body) = reveal(laptop, snap.id, &salt, &picture).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{body}");
+    let list = listed(mac).await;
+    assert_eq!(list["pictures"], json!([ts]));
+    assert_eq!(list["verified"], json!([ts]));
+    let (st, got) = raw(&app, "GET", &format!("{base}/full.jpg"), mac, vec![]).await;
+    assert_eq!((st, got), (StatusCode::OK, picture.clone()));
+    assert_eq!(listed(stranger).await["pictures"], json!([]));
+
+    // A full picture put any other way is no longer the verified one.
+    let other = vec![0xFF, 0xD8, 0xFF, 0xE0, 9];
+    let (st, _) = raw(&app, "PUT", &format!("{base}/full.jpg"), mac, other).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(listed(mac).await["verified"], json!([]));
+    let (st, _) = reveal(mac, snap.id, &salt, &picture).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(listed(mac).await["verified"], json!([ts]));
+
+    // The upload setting is kept per user, like the dashboard's other settings.
+    let settings = |upload: bool| {
+        json!({
+            "kept": [],
+            "summaries": [],
+            "settings": {
+                "plan_monthly_usd": null,
+                "summaries": true,
+                "upload_pictures": upload,
+                "changed_at": Utc::now().timestamp_millis(),
+            },
+        })
+    };
+    let (st, body) = call(
+        &app,
+        "PUT",
+        "/api/v1/extras",
+        Some(mac),
+        Some(settings(false)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{body}");
+    let (uploads,): (bool,) =
+        sqlx::query_as("SELECT upload_pictures FROM user_settings WHERE user_id = $1")
+            .bind(users[0])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(!uploads);
+    db.drop().await;
+}

@@ -7,7 +7,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::{Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -26,7 +27,7 @@ use uuid::Uuid;
 use crate::config::{Config, Device};
 use crate::db::Db;
 use crate::history::{self, HistoryPayload, Settings};
-use crate::{account, byte, editor, git, recap, sync, wakatime};
+use crate::{account, byte, editor, git, pictures, recap, sync, wakatime};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -70,7 +71,13 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/editor", post(editor::post))
         .route("/v1/checkins", post(post_checkin))
         .route("/v1/notes", post(post_note))
-        .route("/v1/snapshot", post(post_snapshot))
+        .route(
+            "/v1/snapshot",
+            // Larger than any picture that gets a commitment, so a huge capture still
+            // records its snapshot (without proof) instead of being turned away.
+            post(post_snapshot).layer(DefaultBodyLimit::max(4 * pictures::MAX_PICTURE_BYTES)),
+        )
+        .route("/v1/snapshots/{ts}/reveal", post(post_reveal))
         .route("/v1/snooze", post(post_snooze))
         .route("/v1/recap/today", get(get_recap))
         .route("/v1/history", get(get_history))
@@ -242,10 +249,21 @@ async fn post_note(
 /// A manual marker that says "I am here and working". When the project's repo is known it
 /// also notes the branch, commit and how many files are changed. The desktop app keeps a
 /// picture of the screen next to it, which `pictures` uploads on its own: the event never
-/// carries one.
+/// carries one. The app sends the full picture as the body (empty when the capture
+/// failed, or from an app that predates commitments), and the event carries the
+/// picture's commitment ([`pictures::commit`]).
 /// Answers with the event's time (`ts`, ms), which names that picture.
-async fn post_snapshot(State(s): State<AppState>) -> ApiResult<serde_json::Value> {
+async fn post_snapshot(State(s): State<AppState>, picture: Bytes) -> ApiResult<serde_json::Value> {
     let mut event = checkin_event(&s.db, CheckinKind::Snapshot, "")?;
+    // Committed before the event is stored, so the commitment is in the chain from the
+    // start. A salt that can't be saved costs the proof, never the snapshot.
+    if pictures::committable(&picture) {
+        let dir = pictures::dir(&s.cfg);
+        match pictures::commit(&dir, event.ts.timestamp_millis(), event.id, &picture) {
+            Ok(hash) => event.meta.evidence_hash = Some(hash),
+            Err(e) => tracing::warn!("snapshot recorded without proof of its picture: {e:#}"),
+        }
+    }
     let root = match &event.project {
         Some(p) => s.db.repo_root(p)?,
         None => None,
@@ -264,13 +282,41 @@ async fn post_snapshot(State(s): State<AppState>) -> ApiResult<serde_json::Value
         });
         event.meta.commit_hash = commit;
         event.meta.files_changed = dirty;
-        event.check_text().map_err(ApiError::bad_request)?;
     }
+    event.check_text().map_err(ApiError::bad_request)?;
     s.db.insert_event(&event)?;
     s.history.invalidate();
-    Ok(Json(
-        serde_json::json!({ "recorded": true, "ts": event.ts.timestamp_millis() }),
-    ))
+    Ok(Json(serde_json::json!({
+        "recorded": true,
+        "ts": event.ts.timestamp_millis(),
+        "committed": event.meta.evidence_hash.is_some(),
+    })))
+}
+
+/// Upload one snapshot's picture and have the server verify it against its commitment,
+/// whatever the upload setting. How you show a picture you kept to yourself.
+async fn post_reveal(
+    State(s): State<AppState>,
+    Path(ts): Path<i64>,
+) -> ApiResult<serde_json::Value> {
+    let Some(device) = Device::load(&s.cfg) else {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this computer isn't signed in".into(),
+        ));
+    };
+    let client = sync::client()?;
+    match pictures::reveal_now(&s.db, &s.cfg, &device, &client, ts).await {
+        Ok(Ok(())) => Ok(Json(serde_json::json!({ "verified": true }))),
+        Ok(Err(why)) => Err(ApiError(StatusCode::CONFLICT, why.message().into())),
+        Err(e) => {
+            tracing::warn!(ts, "verifying a snapshot picture failed: {e:#}");
+            Err(ApiError(
+                StatusCode::BAD_GATEWAY,
+                "couldn't reach the Hindsight server to verify the picture".into(),
+            ))
+        }
+    }
 }
 
 async fn post_snooze(
@@ -295,9 +341,19 @@ async fn get_settings(State(s): State<AppState>) -> ApiResult<Settings> {
     Ok(Json(Settings::load(&s.db)?))
 }
 
+/// New settings. An app that predates the picture setting doesn't send it, and saving its
+/// other settings mustn't turn uploads back on.
+#[derive(Debug, serde::Deserialize)]
+struct SettingsRequest {
+    plan_monthly_usd: Option<f64>,
+    summaries: bool,
+    #[serde(default)]
+    upload_pictures: Option<bool>,
+}
+
 async fn post_settings(
     State(s): State<AppState>,
-    Json(req): Json<Settings>,
+    Json(req): Json<SettingsRequest>,
 ) -> ApiResult<Settings> {
     if req
         .plan_monthly_usd
@@ -307,7 +363,16 @@ async fn post_settings(
             "plan price must be between 0 and 10000",
         ));
     }
-    req.save(&s.db)?;
+    let upload_pictures = match req.upload_pictures {
+        Some(on) => on,
+        None => Settings::load(&s.db)?.upload_pictures,
+    };
+    Settings {
+        plan_monthly_usd: req.plan_monthly_usd,
+        summaries: req.summaries,
+        upload_pictures,
+    }
+    .save(&s.db)?;
     s.history.invalidate();
     Ok(Json(Settings::load(&s.db)?))
 }
@@ -1003,6 +1068,75 @@ mod project_attribution_tests {
         assert_eq!(
             texts,
             vec![Some("fixing sync".into()), Some("tired".into()), None]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_commits_to_the_picture_the_app_sends_and_keeps_its_salt() {
+        let dir = std::env::temp_dir().join(format!("hindsight-test-evidence-{}", Uuid::now_v7()));
+        let mut s = state();
+        s.cfg = Arc::new(Config {
+            data_dir: dir.clone(),
+            port: 0,
+            server_url: "http://localhost".into(),
+        });
+        let picture = b"\xFF\xD8\xFF\xE0 the screen".to_vec();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/snapshot")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .body(Body::from(picture.clone()))
+            .unwrap();
+        let r = router(s.clone()).oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer["committed"], true);
+
+        let events = s.db.events_since(Utc::now() - Duration::hours(1)).unwrap();
+        let [e] = events.as_slice() else {
+            panic!("one snapshot, got {events:?}")
+        };
+        assert_eq!(answer["ts"], e.ts.timestamp_millis());
+        let kept = pictures::evidence(&pictures::dir(&s.cfg), e.ts.timestamp_millis())
+            .expect("the salt is kept beside where the picture goes");
+        assert_eq!(kept.event_id, e.id);
+        let salt = hindsight_core::evidence::parse_salt(&kept.salt).unwrap();
+        let hash = e.meta.evidence_hash.as_deref().unwrap();
+        assert!(hindsight_core::evidence::verify(hash, &salt, &picture));
+        // The event carries the hash, never the salt.
+        assert!(!serde_json::to_string(e).unwrap().contains(&kept.salt));
+
+        // A failed capture, or an app that predates commitments, sends no picture.
+        assert_eq!(post(&s, "/v1/snapshot", "{}").await, StatusCode::OK);
+        let events = s.db.events_since(Utc::now() - Duration::hours(1)).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().any(|e| e.meta.evidence_hash.is_none()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn saving_settings_from_an_older_app_leaves_picture_uploads_off() {
+        let s = state();
+        let off = r#"{"plan_monthly_usd":null,"summaries":true,"upload_pictures":false}"#;
+        assert_eq!(post(&s, "/v1/settings", off).await, StatusCode::OK);
+        // An app without the setting saves its own two and nothing else.
+        let old_app = r#"{"plan_monthly_usd":20,"summaries":false}"#;
+        assert_eq!(post(&s, "/v1/settings", old_app).await, StatusCode::OK);
+        let saved = Settings::load(&s.db).unwrap();
+        assert_eq!(saved.plan_monthly_usd, Some(20.0));
+        assert!(!saved.upload_pictures);
+    }
+
+    #[tokio::test]
+    async fn showing_a_picture_needs_a_signed_in_computer() {
+        let s = state();
+        assert_eq!(
+            post(&s, "/v1/snapshots/1764000000000/reveal", "{}").await,
+            StatusCode::CONFLICT
         );
     }
 

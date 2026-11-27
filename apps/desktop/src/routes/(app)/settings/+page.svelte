@@ -13,7 +13,8 @@
     setStartAtLogin,
     snoozeByte,
     syncNow,
-    type LoginState
+    type LoginState,
+    type Settings
   } from '$lib/api';
   import { live, loadHistory, refresh } from '$lib/live.svelte';
 
@@ -186,7 +187,9 @@
   }
 
   // ---- plan price and summaries ----
-  const settings = $derived(live.history?.settings ?? { plan_monthly_usd: preview ? 20 : null, summaries: true });
+  const settings = $derived(
+    live.history?.settings ?? { plan_monthly_usd: preview ? 20 : null, summaries: true, upload_pictures: true }
+  );
   let planInput = $state('');
   let planTouched = $state(false);
   let savingSettings = $state(false);
@@ -194,7 +197,7 @@
   let planSaved = $state(false);
   const planShown = $derived(planTouched ? planInput : settings.plan_monthly_usd === null ? '' : String(settings.plan_monthly_usd));
 
-  async function save(next: { plan_monthly_usd: number | null; summaries: boolean }) {
+  async function save(next: Settings) {
     if (preview) return;
     savingSettings = true;
     settingsError = null;
@@ -371,6 +374,27 @@
       </div>
     </div>
 
+    <div class="row">
+      <span class="row-text">
+        <span class="row-label" id="pictures-label">Upload snapshot pictures</span>
+        <span class="row-hint" id="pictures-hint">
+          Off, pictures stay on this computer and only proof of each one is sent. Verify a picture from Snapshots to show it later.
+        </span>
+      </span>
+      <div class="row-control">
+        <button
+          type="button"
+          role="switch"
+          class="switch"
+          aria-checked={settings.upload_pictures}
+          aria-labelledby="pictures-label"
+          aria-describedby="pictures-hint"
+          disabled={savingSettings}
+          onclick={() => save({ ...settings, upload_pictures: !settings.upload_pictures })}
+        ><span class="knob"></span></button>
+      </div>
+    </div>
+
     {#if startAtLogin !== null}
       <div class="row">
         <span class="row-label" id="login-label">Start at login</span>
@@ -431,6 +455,18 @@
     font-size: 15px;
     font-weight: 500;
     color: var(--ink);
+  }
+
+  .row-text {
+    display: grid;
+    gap: 4px;
+  }
+
+  .row-hint {
+    max-width: 52ch;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--muted);
   }
 
   .handle {

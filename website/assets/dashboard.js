@@ -175,7 +175,7 @@ if (snapData) {
     viewer.innerHTML = `<header class="ds-v-bar"><div class="ds-v-title"><h2 id="ds-viewer-title">${esc(s.project)}</h2><span class="mono">${esc(s.day)} · ${esc(s.at)}</span></div>
         <div class="ds-v-actions"><span class="mono ds-v-count">${at + 1} / ${order.length}</span><button class="ds-v-icon" type="button" data-vclose aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div></header>
       <div class="ds-v-stage">${arrow(-1, 'Previous snapshot', 'M12 4.5 6.5 10l5.5 5.5')}<div class="ds-v-picture">${s.picture ? `<img src="/api/v1/snapshots/${s.picture}/full.jpg" alt="Your screen on ${esc(s.day)} at ${esc(s.at)}, ${esc(s.project)}" decoding="async" draggable="false">` : s.frame}</div>${arrow(1, 'Next snapshot', 'M8 4.5 13.5 10 8 15.5')}</div>
-      <footer class="ds-v-foot mono"><span>${esc(s.ref)}</span>${s.files ? `<span>${esc(s.files)}</span>` : ''}<span>Session ${esc(s.window)}</span></footer>`;
+      <footer class="ds-v-foot mono"><span>${esc(s.ref)}</span>${s.files ? `<span>${esc(s.files)}</span>` : ''}<span>Session ${esc(s.window)}</span>${s.verified ? '<span>Picture verified at capture time</span>' : ''}</footer>`;
     viewer.querySelector('[data-vclose]').addEventListener('click', () => viewer.close());
     viewer.querySelectorAll('[data-vstep]').forEach((b) => b.addEventListener('click', () => step(Number(b.dataset.vstep))));
   };

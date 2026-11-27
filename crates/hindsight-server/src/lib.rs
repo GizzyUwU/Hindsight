@@ -8,6 +8,7 @@ pub mod credit;
 pub mod dashboard;
 pub mod device;
 pub mod error;
+pub mod evidence;
 pub mod extras;
 pub mod health;
 pub mod history;
@@ -63,6 +64,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/extras",
             put(extras::put).layer(DefaultBodyLimit::max(MAX_EXTRAS_BYTES)),
+        )
+        .route(
+            "/api/v1/evidence/reveal",
+            post(evidence::reveal).layer(DefaultBodyLimit::max(evidence::MAX_REVEAL_BYTES)),
         )
         .route("/api/v1/snapshots", get(snapshots::list))
         .route("/api/v1/snapshots/{ts}", delete(snapshots::delete))

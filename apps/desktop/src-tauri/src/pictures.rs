@@ -2,11 +2,13 @@
 //! one for the website's dashboard (only its owner can see it there) and removes it from the
 //! server once it is deleted here.
 //!
-//! The snapshot event (daemon, `/v1/snapshot`) carries no picture. The app captures the
-//! monitor under the cursor, with Hindsight's own windows out of the way, and saves it as
-//! `<data dir>/snapshots/<ts>.jpg` with a small `<ts>.thumb.jpg` beside it, `ts` being the
-//! event's time in milliseconds. The dashboard loads them through the `snapshot` URI scheme
-//! (`serve`), which only ever answers with those two names.
+//! The snapshot event (daemon, `/v1/snapshot`) carries no picture, only a commitment to it.
+//! The app captures the monitor under the cursor, with Hindsight's own windows out of the
+//! way, encodes it, hands the daemon the full picture with the snapshot (the daemon keeps
+//! its salt as `<ts>.evidence.json`), then saves it as `<data dir>/snapshots/<ts>.jpg` with a
+//! small `<ts>.thumb.jpg` beside it, `ts` being the event's time in milliseconds. The
+//! dashboard loads them through the `snapshot` URI scheme (`serve`), which only ever answers
+//! with those two names.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,11 @@ const SETTLE: Duration = Duration::from_millis(280);
 
 pub fn dir() -> Option<PathBuf> {
     crate::data_dir().map(|d| d.join("snapshots"))
+}
+
+/// The salt the daemon keeps beside a picture (its `pictures::commit`).
+fn evidence_file(dir: &Path, ts: i64) -> PathBuf {
+    dir.join(format!("{ts}.evidence.json"))
 }
 
 fn file(dir: &Path, ts: i64, thumb: bool) -> PathBuf {
@@ -82,10 +89,15 @@ fn jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
-/// Save a capture under the snapshot's time, full size and as a thumbnail.
-pub fn save(ts: i64, shot: RgbaImage) -> Result<(), String> {
-    let dir = dir().ok_or("no home directory")?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+/// A capture as JPEGs: full size and a thumbnail.
+pub struct Encoded {
+    pub full: Vec<u8>,
+    pub thumb: Vec<u8>,
+}
+
+/// Encode a capture. Done before the snapshot is recorded, so the daemon commits to the
+/// very bytes that are saved.
+pub fn encode(shot: RgbaImage) -> Result<Encoded, String> {
     let img = DynamicImage::ImageRgba8(shot);
     let thumb = if img.width() > THUMB_WIDTH {
         let h = (u64::from(img.height()) * u64::from(THUMB_WIDTH) / u64::from(img.width())) as u32;
@@ -93,9 +105,19 @@ pub fn save(ts: i64, shot: RgbaImage) -> Result<(), String> {
     } else {
         img.clone()
     };
-    std::fs::write(file(&dir, ts, false), jpeg(&img, FULL_QUALITY)?).map_err(|e| e.to_string())?;
-    std::fs::write(file(&dir, ts, true), jpeg(&thumb, THUMB_QUALITY)?)
-        .map_err(|e| e.to_string())?;
+    Ok(Encoded {
+        full: jpeg(&img, FULL_QUALITY)?,
+        thumb: jpeg(&thumb, THUMB_QUALITY)?,
+    })
+}
+
+/// Save an encoded capture under the snapshot's time. The thumbnail goes last: the daemon
+/// takes a settled thumbnail to mean the picture is complete.
+pub fn save(ts: i64, picture: &Encoded) -> Result<(), String> {
+    let dir = dir().ok_or("no home directory")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(file(&dir, ts, false), &picture.full).map_err(|e| e.to_string())?;
+    std::fs::write(file(&dir, ts, true), &picture.thumb).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -118,11 +140,16 @@ pub fn list() -> Vec<i64> {
     out
 }
 
-/// Delete a snapshot's picture. The snapshot itself stays in your history.
+/// Delete a snapshot's picture, and its salt: without the picture it proves nothing. The
+/// snapshot itself stays in your history, its commitment with it.
 pub fn delete(ts: i64) -> Result<(), String> {
     let dir = dir().ok_or("no home directory")?;
-    for thumb in [false, true] {
-        match std::fs::remove_file(file(&dir, ts, thumb)) {
+    for path in [
+        file(&dir, ts, false),
+        file(&dir, ts, true),
+        evidence_file(&dir, ts),
+    ] {
+        match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
             _ => {}
         }

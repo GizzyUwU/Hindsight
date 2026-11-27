@@ -125,7 +125,8 @@ pub enum CheckinKind {
     /// A free-form note the user chose to write.
     Note,
     /// A manual "snapshot" marker. The event never carries its picture; the daemon uploads
-    /// that separately, for its owner alone (`/api/v1/snapshots`).
+    /// that separately, for its owner alone (`/api/v1/snapshots`), and only when picture
+    /// uploads are on. It may carry a commitment to it ([`EventMeta::evidence_hash`]).
     Snapshot,
 }
 
@@ -228,6 +229,11 @@ pub struct EventMeta {
     /// events only. Always one of the names in [`crate::app`], never the raw app name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// Snapshots only: `blake3(salt || picture)` (hex), a commitment to the picture taken
+    /// with the snapshot. The salt and the picture stay on your computer; the hash reveals
+    /// nothing about the picture until you choose to show both. See [`crate::evidence`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_hash: Option<String>,
 }
 
 /// Longest Byte answer or note, in characters.
@@ -305,8 +311,9 @@ impl Event {
     /// [`MAX_CHECKIN_TEXT_CHARS`]; a branch name and commit hash only on commits and
     /// snapshots; a model name only on a finished run; an app's name only on input and
     /// editor events, and only a name from [`crate::app`]; a tool call's outcome only on a
-    /// tool call, and interrupts only on a finished run. Checked by the daemon before
-    /// storing and by the server before accepting.
+    /// tool call, and interrupts only on a finished run; a picture's commitment only on a
+    /// snapshot, and only as a hash. Checked by the daemon before storing and by the server
+    /// before accepting.
     pub fn check_text(&self) -> Result<(), &'static str> {
         self.check_git_fields()?;
         let m = &self.meta;
@@ -319,6 +326,11 @@ impl Event {
         }
         if m.interrupts.is_some() && self.kind != EventKind::AgentRunFinished {
             return Err("only a finished agent run may count interrupts");
+        }
+        if let Some(hash) = &m.evidence_hash {
+            if !self.is_snapshot() || !crate::evidence::is_hash(hash) {
+                return Err("only a snapshot may carry an evidence hash, as 64 hex characters");
+            }
         }
         if let Some(app) = &self.meta.app {
             let ok_kind = matches!(
@@ -357,6 +369,12 @@ impl Event {
         Ok(())
     }
 
+    /// A snapshot marker ([`CheckinKind::Snapshot`]).
+    pub fn is_snapshot(&self) -> bool {
+        self.kind == EventKind::CheckinAnswered
+            && self.meta.checkin_kind == Some(CheckinKind::Snapshot)
+    }
+
     fn check_git_fields(&self) -> Result<(), &'static str> {
         let m = &self.meta;
         let says_who = m.agent_lines.is_some() || m.own_lines.is_some() || m.typed_lines.is_some();
@@ -366,10 +384,7 @@ impl Event {
         if m.git_branch.is_none() && m.commit_hash.is_none() {
             return Ok(());
         }
-        let is_commit_or_snapshot = self.kind == EventKind::Commit
-            || (self.kind == EventKind::CheckinAnswered
-                && m.checkin_kind == Some(CheckinKind::Snapshot));
-        if !is_commit_or_snapshot {
+        if !(self.kind == EventKind::Commit || self.is_snapshot()) {
             return Err("only commits and snapshots may carry a branch or commit hash");
         }
         if let Some(b) = &m.git_branch {
@@ -466,6 +481,28 @@ mod tests {
         );
         assert!(Source::opencode().is_agent());
         assert!(!Source::Other("zed".into()).is_agent());
+    }
+
+    #[test]
+    fn only_a_snapshot_carries_an_evidence_hash_and_only_a_hash() {
+        let hash = crate::evidence::commit(&[1; crate::evidence::SALT_BYTES], b"picture");
+        let mut snap = Event::new(Utc::now(), Source::Desktop, EventKind::CheckinAnswered);
+        snap.meta.checkin_kind = Some(CheckinKind::Snapshot);
+        snap.meta.evidence_hash = Some(hash.clone());
+        assert_eq!(snap.check_text(), Ok(()));
+
+        let mut note = snap.clone();
+        note.meta.checkin_kind = Some(CheckinKind::Note);
+        assert!(note.check_text().is_err());
+        let mut prompt = Event::new(Utc::now(), Source::ClaudeCode, EventKind::PromptSubmitted);
+        prompt.meta.evidence_hash = Some(hash);
+        assert!(prompt.check_text().is_err());
+
+        // A field that takes 64 characters must not carry anything but a hash.
+        snap.meta.evidence_hash = Some(format!("{:<64}", "some words in the hash"));
+        assert!(snap.check_text().is_err());
+        snap.meta.evidence_hash = Some("ab".repeat(16));
+        assert!(snap.check_text().is_err());
     }
 
     #[test]

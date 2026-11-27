@@ -29,7 +29,7 @@ use crate::history::{Settings, SETTINGS_CHANGED_KEY};
 /// Once a minute, so the server (and any page built on it) is never more than a minute behind.
 pub const SYNC_INTERVAL: StdDuration = StdDuration::from_secs(60);
 
-static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Where the last rules the server sent are kept.
 const RULES_KEY: &str = "credit_rules";
@@ -215,6 +215,7 @@ pub fn extras(db: &Db) -> Result<ExtrasRequest> {
         settings: DashboardSettings {
             plan_monthly_usd: settings.plan_monthly_usd,
             summaries: settings.summaries,
+            upload_pictures: settings.upload_pictures,
             changed_at: db.kv_get_ms(SETTINGS_CHANGED_KEY)?,
         },
     })
@@ -312,6 +313,7 @@ mod tests {
         Settings {
             plan_monthly_usd: Some(20.0),
             summaries: true,
+            upload_pictures: false,
         }
         .save(&db)
         .unwrap();
@@ -328,6 +330,10 @@ mod tests {
         );
         assert_eq!(e.summaries[0].text, "You wired up sync.");
         assert_eq!(e.settings.plan_monthly_usd, Some(20.0));
+        assert!(
+            !e.settings.upload_pictures,
+            "the server learns uploads are off"
+        );
         assert!(e.settings.changed_at.is_some());
         let json = serde_json::to_string(&e).unwrap();
         assert!(!json.contains("h1") && !json.contains("h2"));

@@ -149,6 +149,8 @@ export interface DayRollup {
 export interface Settings {
   plan_monthly_usd: number | null;
   summaries: boolean;
+  /** Snapshot pictures go up to the website. Off, only proof of each one travels. */
+  upload_pictures: boolean;
 }
 
 export interface History {
@@ -213,6 +215,8 @@ export const takeSnapshot = () => invoke<SnapshotTaken>('take_snapshot');
 export const snapshotPictures = () => invoke<number[]>('snapshot_pictures');
 /** Deletes a snapshot's picture; the snapshot stays in your history. */
 export const deleteSnapshotPicture = (ts: number) => invoke<void>('delete_snapshot_picture', { ts });
+/** Upload one picture and have the server check it is the one taken with its snapshot. */
+export const verifySnapshotPicture = (ts: number) => invoke<void>('verify_snapshot_picture', { ts });
 /** The tray took a snapshot. */
 export const onSnapshotTaken = (cb: () => void): Promise<UnlistenFn> =>
   listen('snapshot:taken', () => cb());

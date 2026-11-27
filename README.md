@@ -110,6 +110,15 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   can find your way back. Deleting a picture in the app deletes it on the server too, and
   leaves the snapshot in your history. Branch names are the only other text that travels, and
   only on snapshots and commits.
+- **A snapshot proves its picture without showing it.** The event also carries
+  `evidence_hash`, `blake3(salt || picture)` with a random 32-byte salt that stays next to the
+  picture on your computer, so the server holds a commitment to the picture from the moment
+  the event arrives but learns nothing about what it shows. Showing the picture and its salt
+  later lets the server recompute the hash: if it matches, the dashboard marks the picture
+  "verified at capture time", and a changed picture can't match. Turn off "Upload snapshot
+  pictures" in Settings and only the hash travels; the pictures stay on your computer until
+  you verify one from Snapshots, which uploads that one. Pictures already uploaded stay until
+  you delete them. The setting goes up with your other dashboard settings.
 - **Commits.** The daemon adds a `post-commit` hook to each repo the agent works in (never
   over a hook the repo already has; set `HINDSIGHT_GIT_HOOK=off` to stop it, or run
   `hindsight-daemon install-git-hook` yourself). It records the time, project, branch,
@@ -148,7 +157,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   get a one-line summary. Turn it off in Settings. Those runs record nothing.
 - **Everything on the dashboard is on the server.** Besides the events, each sync uploads
   the kept-code counts, the day summaries and your dashboard settings (plan cost, summaries
-  on or off) when they change. The server rolls up each of your computers' days from its
+  on or off, picture uploads on or off) when they change. The server rolls up each of your computers' days from its
   events, and every dashboard adds in the others', so all your computers show the same
   prompts, tokens, commits, languages, timeline and notes. Like your check-ins, only your
   own devices can read any of it back.

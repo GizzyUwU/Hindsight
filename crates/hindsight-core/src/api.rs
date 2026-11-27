@@ -464,6 +464,19 @@ pub struct DaySummary {
     pub text: String,
 }
 
+/// `POST /api/v1/evidence/reveal` (device): show the server a snapshot's picture and the
+/// salt it was committed with ([`crate::evidence`]). The server recomputes the hash and,
+/// when it matches the one on the event, keeps the picture marked as verified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceReveal {
+    /// The snapshot's event ([`crate::Event::id`]).
+    pub event_id: Uuid,
+    /// The salt, hex.
+    pub salt: String,
+    /// The full picture (JPEG), base64.
+    pub image: String,
+}
+
 /// The dashboard's settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSettings {
@@ -471,10 +484,20 @@ pub struct DashboardSettings {
     pub plan_monthly_usd: Option<f64>,
     /// Whether your own Claude writes day summaries.
     pub summaries: bool,
+    /// Whether snapshot pictures go up to the server. Off, a snapshot's event still carries
+    /// the picture's commitment ([`crate::EventMeta::evidence_hash`]) and the picture stays
+    /// on your computer until you choose to show it. A daemon that predates the setting
+    /// always uploaded them.
+    #[serde(default = "uploads_on")]
+    pub upload_pictures: bool,
     /// When they were last changed on this device (unix ms); `None` if never. The server
     /// keeps the most recently changed settings across devices.
     #[serde(default, with = "chrono::serde::ts_milliseconds_option")]
     pub changed_at: Option<DateTime<Utc>>,
+}
+
+fn uploads_on() -> bool {
+    true
 }
 
 /// `PUT /api/v1/extras`: everything the dashboard shows that events don't carry. The

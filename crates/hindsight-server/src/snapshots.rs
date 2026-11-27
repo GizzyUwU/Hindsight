@@ -8,6 +8,10 @@
 //! - `DELETE /api/v1/snapshots/{ts}` (device): remove the device's own picture.
 //! - `GET /api/v1/snapshots` (device or website): the times of the pictures held.
 //! - `GET /api/v1/snapshots/{ts}/thumb.jpg` and `.../full.jpg` (device or website): one picture.
+//!
+//! A full picture can also arrive through `POST /api/v1/evidence/reveal` ([`crate::evidence`]),
+//! checked against the commitment on its snapshot's event; it is then marked verified. One
+//! uploaded here never is, and replacing a verified one clears the mark.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -85,22 +89,47 @@ pub async fn put(
 ) -> AppResult<StatusCode> {
     let size = path(ts, &file)?;
     check(ts, size, &body, Utc::now().timestamp_millis()).map_err(AppError::bad_request)?;
-    let column = match size {
-        Size::Thumb => "thumb_jpeg",
-        Size::Full => "full_jpeg",
+    store(&s.pool, &auth, ts, size, &body, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Keep one picture of `auth`'s user, then drop the oldest past [`MAX_PICTURES_PER_USER`].
+/// A full picture is `verified` only when it came through a reveal that matched; any other
+/// full picture clears the mark, since it may not be the one that was committed to.
+pub async fn store(
+    pool: &sqlx::PgPool,
+    auth: &DeviceAuth,
+    ts: i64,
+    size: Size,
+    body: &[u8],
+    verified: bool,
+) -> AppResult<()> {
+    let sql = match size {
+        Size::Thumb => {
+            "INSERT INTO snapshot_pictures (user_id, ts, device_id, thumb_jpeg)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (user_id, ts) DO UPDATE
+             SET thumb_jpeg = EXCLUDED.thumb_jpeg, device_id = EXCLUDED.device_id,
+                 uploaded_at = now()"
+        }
+        Size::Full => {
+            "INSERT INTO snapshot_pictures (user_id, ts, device_id, full_jpeg, verified_at)
+             VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() END)
+             ON CONFLICT (user_id, ts) DO UPDATE
+             SET full_jpeg = EXCLUDED.full_jpeg, device_id = EXCLUDED.device_id,
+                 verified_at = EXCLUDED.verified_at, uploaded_at = now()"
+        }
     };
-    let mut tx = s.pool.begin().await?;
-    sqlx::query(&format!(
-        "INSERT INTO snapshot_pictures (user_id, ts, device_id, {column}) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (user_id, ts) DO UPDATE
-         SET {column} = EXCLUDED.{column}, device_id = EXCLUDED.device_id, uploaded_at = now()"
-    ))
-    .bind(auth.user_id)
-    .bind(ts)
-    .bind(auth.device_id)
-    .bind(body.as_ref())
-    .execute(&mut *tx)
-    .await?;
+    let mut query = sqlx::query(sql)
+        .bind(auth.user_id)
+        .bind(ts)
+        .bind(auth.device_id)
+        .bind(body);
+    if size == Size::Full {
+        query = query.bind(verified);
+    }
+    let mut tx = pool.begin().await?;
+    query.execute(&mut *tx).await?;
     sqlx::query(
         "DELETE FROM snapshot_pictures WHERE user_id = $1 AND ts < (
              SELECT ts FROM snapshot_pictures WHERE user_id = $1
@@ -112,7 +141,7 @@ pub async fn put(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 pub async fn delete(
@@ -134,22 +163,40 @@ pub async fn delete(
 pub struct PicturesResponse {
     /// Times (unix ms) of the snapshots with a picture, oldest first.
     pub pictures: Vec<i64>,
+    /// Those whose full picture was verified against its snapshot's commitment.
+    pub verified: Vec<i64>,
 }
 
 pub async fn list(State(s): State<AppState>, auth: UserAuth) -> AppResult<Json<PicturesResponse>> {
-    let pictures = pictures(&s.pool, auth.user_id).await?;
-    Ok(Json(PicturesResponse { pictures }))
+    let all = pictures(&s.pool, auth.user_id).await?;
+    Ok(Json(PicturesResponse {
+        verified: all.iter().filter(|p| p.verified).map(|p| p.ts).collect(),
+        pictures: all.into_iter().map(|p| p.ts).collect(),
+    }))
 }
 
-/// The times (unix ms) of `user_id`'s snapshots with a picture, oldest first.
-pub async fn pictures(pool: &sqlx::PgPool, user_id: uuid::Uuid) -> AppResult<Vec<i64>> {
-    Ok(sqlx::query_scalar(
-        "SELECT ts FROM snapshot_pictures
+/// A snapshot's picture the server holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picture {
+    /// The snapshot's time, unix ms.
+    pub ts: i64,
+    /// The full picture is the one committed to when the snapshot was taken.
+    pub verified: bool,
+}
+
+/// `user_id`'s snapshots with a picture, oldest first.
+pub async fn pictures(pool: &sqlx::PgPool, user_id: uuid::Uuid) -> AppResult<Vec<Picture>> {
+    let rows: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT ts, verified_at IS NOT NULL FROM snapshot_pictures
          WHERE user_id = $1 AND thumb_jpeg IS NOT NULL ORDER BY ts",
     )
     .bind(user_id)
     .fetch_all(pool)
-    .await?)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(ts, verified)| Picture { ts, verified })
+        .collect())
 }
 
 pub async fn get(

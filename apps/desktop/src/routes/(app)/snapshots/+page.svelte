@@ -7,7 +7,8 @@
     onSnapshotTaken,
     snapshotPictures,
     snapshotPictureUrl,
-    takeSnapshot
+    takeSnapshot,
+    verifySnapshotPicture
   } from '$lib/api';
   import { dashboard, historyMessage, live, loadHistory } from '$lib/live.svelte';
   import type { Snapshot } from '$lib/mock';
@@ -164,9 +165,35 @@
   const order = $derived(snapshots);
   const shown = $derived(order[at] ?? null);
 
+  // ---- verifying a picture kept on this computer ----
+
+  /** Off, pictures stay here until you verify one, which uploads it. */
+  const keptHere = $derived(live.history?.settings.upload_pictures === false);
+  let verifying = $state(false);
+  /** Pictures verified while the page is open. */
+  let verified = $state<number[]>([]);
+  let verifyNote = $state<string | null>(null);
+
+  async function verify() {
+    if (!shown?.picture || verifying) return;
+    const ts = Number(shown.picture);
+    verifying = true;
+    verifyNote = null;
+    try {
+      await verifySnapshotPicture(ts);
+      verified = [...verified, ts];
+      verifyNote = 'Uploaded. The server checked it is the picture taken with this snapshot.';
+    } catch (e) {
+      verifyNote = String(e);
+    } finally {
+      verifying = false;
+    }
+  }
+
   function open(ts: number) {
     at = Math.max(0, order.findIndex((s) => s.ts === ts));
     confirming = false;
+    verifyNote = null;
     viewer?.showModal();
   }
 
@@ -175,6 +202,7 @@
     if (n === 0) return;
     at = (at + by + n) % n;
     confirming = false;
+    verifyNote = null;
   }
 
   function keys(e: KeyboardEvent) {
@@ -373,6 +401,12 @@
       </div>
       <div class="v-actions">
         <span class="mono count">{at + 1} / {order.length}</span>
+        {#if shown.picture && live.inApp && keptHere}
+          {@const done = verified.includes(Number(shown.picture))}
+          <button class="v-btn" type="button" onclick={verify} disabled={verifying || done}>
+            {done ? 'Verified' : verifying ? 'Verifying…' : 'Verify picture'}
+          </button>
+        {/if}
         {#if shown.picture && live.inApp}
           <button class="v-btn" class:danger={confirming} type="button" onclick={remove} onblur={() => (confirming = false)}>
             {confirming ? 'Delete it' : 'Delete picture'}
@@ -402,6 +436,7 @@
       <span>{ref(shown)}</span>
       {#if shown.commit}<span>{files(shown.filesChanged)}</span>{/if}
       <span>Session {shown.window}</span>
+      {#if verifyNote}<span class="v-note" role="status">{verifyNote}</span>{/if}
     </footer>
   {/if}
 </dialog>
@@ -884,6 +919,14 @@
     padding: 0 16px;
     font-size: 14px;
     font-weight: 500;
+  }
+
+  .v-btn:disabled {
+    opacity: 0.6;
+  }
+
+  .v-note {
+    color: var(--ink);
   }
 
   .v-btn.danger {

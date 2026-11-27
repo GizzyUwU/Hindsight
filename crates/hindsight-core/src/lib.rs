@@ -4,6 +4,7 @@
 //! - [`event`]: the versioned event schema (privacy-safe by construction)
 //! - [`privacy`]: the only sanctioned way to turn user text into event metadata
 //! - [`chain`]: the tamper-evident hash chain over event batches
+//! - [`evidence`]: commitments to snapshot pictures, revealed only when you choose
 //! - [`attention`]: attention-window crediting (Hands-on, Watching, Unattended)
 //! - [`recap`]: per-day totals built on [`attention`], shared by daemon and server
 //! - [`rollup`]: one device's day for the dashboard, built by the daemon and the server
@@ -15,6 +16,7 @@ pub mod app;
 pub mod attention;
 pub mod chain;
 pub mod event;
+pub mod evidence;
 pub mod pricing;
 pub mod privacy;
 pub mod recap;

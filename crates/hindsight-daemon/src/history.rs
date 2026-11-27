@@ -53,6 +53,9 @@ pub struct Settings {
     pub plan_monthly_usd: Option<f64>,
     /// Let your own Claude write a one-line summary of each finished day.
     pub summaries: bool,
+    /// Upload snapshot pictures for the website. On by default, as they always were; off,
+    /// only each picture's commitment travels (see `crate::pictures`).
+    pub upload_pictures: bool,
 }
 
 impl Settings {
@@ -63,6 +66,7 @@ impl Settings {
                 .and_then(|v| v.parse().ok())
                 .filter(|v: &f64| v.is_finite() && *v >= 0.0),
             summaries: db.kv_get("summaries")?.as_deref() != Some("off"),
+            upload_pictures: db.kv_get("upload_pictures")?.as_deref() != Some("off"),
         })
     }
 
@@ -74,6 +78,8 @@ impl Settings {
             _ => db.kv_set("plan_monthly_usd", "")?,
         }
         db.kv_set("summaries", if self.summaries { "on" } else { "off" })?;
+        let uploads = if self.upload_pictures { "on" } else { "off" };
+        db.kv_set("upload_pictures", uploads)?;
         db.kv_set_ms(SETTINGS_CHANGED_KEY, Utc::now())
     }
 }
@@ -812,12 +818,14 @@ mod tests {
             Settings::load(&db).unwrap(),
             Settings {
                 plan_monthly_usd: None,
-                summaries: true
+                summaries: true,
+                upload_pictures: true,
             }
         );
         let s = Settings {
             plan_monthly_usd: Some(20.0),
             summaries: false,
+            upload_pictures: false,
         };
         s.save(&db).unwrap();
         assert_eq!(Settings::load(&db).unwrap(), s);

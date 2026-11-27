@@ -199,6 +199,26 @@ async fn post<B: Serialize + Sync>(
     } else {
         req = req.header("content-type", "application/json").body("{}");
     }
+    send(req).await
+}
+
+/// POST raw bytes (a picture) to the daemon.
+async fn post_bytes(
+    client: &reqwest::Client,
+    path: &str,
+    content_type: &str,
+    body: Vec<u8>,
+) -> Result<reqwest::Response, String> {
+    let d = Daemon::connect()?;
+    let req = client
+        .post(format!("{}{path}", d.base))
+        .bearer_auth(&d.token)
+        .header("content-type", content_type)
+        .body(body);
+    send(req).await
+}
+
+async fn send(req: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
     let resp = req
         .send()
         .await
@@ -417,6 +437,7 @@ async fn get_connections(state: State<'_, AppState>) -> Result<serde_json::Value
 pub struct DashboardSettings {
     pub plan_monthly_usd: Option<f64>,
     pub summaries: bool,
+    pub upload_pictures: bool,
 }
 
 #[tauri::command]
@@ -534,6 +555,19 @@ async fn take_snapshot(app: AppHandle) -> Result<SnapshotTaken, String> {
     snapshot(&app).await
 }
 
+/// Upload one snapshot's picture and have the server verify it against the commitment its
+/// snapshot carries: how a picture kept on this computer is shown.
+#[tauri::command]
+async fn verify_snapshot_picture(state: State<'_, AppState>, ts: i64) -> Result<(), String> {
+    // A full-size picture goes to the server on the way, so the slow client.
+    post_json::<()>(
+        &state.slow_client,
+        &format!("/v1/snapshots/{ts}/reveal"),
+        None,
+    )
+    .await
+}
+
 /// The times of the snapshots that have a picture on this computer.
 #[tauri::command]
 fn snapshot_pictures() -> Vec<i64> {
@@ -627,19 +661,33 @@ struct SnapshotRecorded {
     ts: Option<i64>,
 }
 
-/// Capture the screen, then record the snapshot and keep the picture under its time. A
-/// failed capture still records the snapshot, and says why it has no picture.
+/// Capture the screen, then record the snapshot and keep the picture under its time. The
+/// daemon gets the full picture with the snapshot and puts a commitment to it on the event,
+/// so the picture can be shown later to prove it is the one taken then; the app then saves
+/// exactly those bytes. A failed capture still records the snapshot, and says why it has
+/// no picture.
 async fn snapshot(app: &AppHandle) -> Result<SnapshotTaken, String> {
-    let shot = pictures::capture(app).await;
+    let encoded = match pictures::capture(app).await {
+        Ok(img) => tauri::async_runtime::spawn_blocking(move || pictures::encode(img))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r),
+        Err(e) => Err(e),
+    };
     let client = app.state::<AppState>().client.clone();
-    let recorded: SnapshotRecorded = post_for::<_, ()>(&client, "/v1/snapshot", None).await?;
+    let full = encoded.as_ref().map(|p| p.full.clone()).unwrap_or_default();
+    let recorded: SnapshotRecorded = post_bytes(&client, "/v1/snapshot", "image/jpeg", full)
+        .await?
+        .json()
+        .await
+        .map_err(|e| format!("bad daemon response: {e}"))?;
     let ts = recorded.ts.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64)
     });
-    let saved = match shot {
-        Ok(img) => tauri::async_runtime::spawn_blocking(move || pictures::save(ts, img))
+    let saved = match encoded {
+        Ok(p) => tauri::async_runtime::spawn_blocking(move || pictures::save(ts, &p))
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r),
@@ -893,6 +941,7 @@ pub fn run() {
             take_snapshot,
             snapshot_pictures,
             delete_snapshot_picture,
+            verify_snapshot_picture,
             snooze_byte,
             daemon_info,
             start_daemon,

@@ -2017,6 +2017,7 @@ fn viewer_data(list: &[&Snapshot<'_>]) -> String {
             serde_json::json!({
                 "ts": s.ts,
                 "picture": s.picture,
+                "verified": s.verified,
                 "project": s.project,
                 "day": format_day(s.date),
                 "at": s.at,
@@ -2169,7 +2170,7 @@ pub fn snapshots_page(m: &Model, by_project: bool, project: Option<&str>) -> Str
             format!(
                 r#"{chips}<section class="ds-card ds-latest" aria-labelledby="s-latest">{}
         <div class="facts"><div><span class="when mono">{} · {}</span><h2 id="s-latest" class="ds-card__title">{}</h2></div>
-          <dl class="ds-kv"><div><dt>Branch</dt><dd class="mono">{}</dd></div><div><dt>Commit</dt><dd class="mono">{}</dd></div><div><dt>Working tree</dt><dd>{}</dd></div><div><dt>Session</dt><dd class="mono">{}</dd></div></dl>
+          <dl class="ds-kv"><div><dt>Branch</dt><dd class="mono">{}</dd></div><div><dt>Commit</dt><dd class="mono">{}</dd></div><div><dt>Working tree</dt><dd>{}</dd></div><div><dt>Session</dt><dd class="mono">{}</dd></div>{}</dl>
           {}</div></section>
         {days}
         <script type="application/json" id="ds-snaps">{}</script>"#,
@@ -2200,6 +2201,11 @@ pub fn snapshots_page(m: &Model, by_project: bool, project: Option<&str>) -> Str
                     snap_files(latest.files)
                 },
                 latest.window,
+                if latest.verified {
+                    r#"<div><dt>Picture</dt><dd>Verified at capture time</dd></div>"#
+                } else {
+                    ""
+                },
                 if latest.picture.is_some() {
                     ""
                 } else {
@@ -2372,7 +2378,10 @@ mod tests {
             today,
             &history,
             Some(&RollupsResponse { days: vec![day] }),
-            vec![at(10, 0) + 2000],
+            vec![crate::snapshots::Picture {
+                ts: at(10, 0) + 2000,
+                verified: true,
+            }],
         );
         let v = Viewer {
             username: "orpheus".into(),
@@ -2412,6 +2421,8 @@ mod tests {
         assert!(snaps.contains("/api/v1/snapshots/"));
         assert!(snaps.contains(r#"id="ds-snaps""#));
         assert!(!snaps.contains("<b>tests"));
+        assert!(snaps.contains("Verified at capture time"));
+        assert!(snaps.contains(r#""verified":true"#));
 
         let list = projects(&m, Sort::Recent, "APP");
         assert!(list.contains("my &lt;<mark>app</mark>&gt;"));

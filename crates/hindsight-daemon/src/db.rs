@@ -19,6 +19,7 @@ use hindsight_core::chain::{self, Batch, Hash, GENESIS};
 use hindsight_core::privacy::Hasher;
 use hindsight_core::{Event, Source};
 use rusqlite::{params, Connection, OptionalExtension};
+use uuid::Uuid;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -660,6 +661,21 @@ impl Db {
             });
         }
         Ok(out)
+    }
+
+    /// Whether the event is in a batch the server has taken. The server looks a snapshot's
+    /// event up to check its picture, so a picture waits for its event.
+    pub fn event_uploaded(&self, id: Uuid) -> Result<bool> {
+        let uploaded: Option<bool> = self
+            .conn()
+            .query_row(
+                "SELECT b.synced_at IS NOT NULL FROM events e JOIN batches b ON b.seq = e.batch_seq
+                 WHERE e.id = ?1",
+                params![id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(uploaded.unwrap_or(false))
     }
 
     pub fn mark_synced(&self, up_to_seq: u64) -> Result<()> {

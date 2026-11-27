@@ -11,6 +11,7 @@ use hindsight_core::api::{HistoryResponse, RollupsResponse};
 use hindsight_core::rollup::{Block, DayRollup, Marker, MarkerKind, ProjectDay};
 
 use super::text::{add_days, days_between, iso, midnight_ms, parse_iso, pct, ratio};
+use crate::snapshots::Picture;
 
 /// A picture belongs to the snapshot recorded within this long of it (the app's rule).
 const MATCH_MS: i64 = 5_000;
@@ -62,7 +63,7 @@ pub struct Model {
     pub days: Vec<Day>,
     /// Whether the rollups came (the timeline, prompts, languages…); the official time always does.
     pub detailed: bool,
-    pub pictures: Vec<i64>,
+    pub pictures: Vec<Picture>,
 }
 
 impl Model {
@@ -87,7 +88,7 @@ pub fn build(
     end: NaiveDate,
     history: &HistoryResponse,
     rollups: Option<&RollupsResponse>,
-    pictures: Vec<i64>,
+    pictures: Vec<Picture>,
 ) -> Model {
     let official: HashMap<&str, _> = history.days.iter().map(|d| (d.date.as_str(), d)).collect();
     let rolled: HashMap<&str, &DayRollup> = rollups
@@ -837,6 +838,8 @@ pub struct Snapshot<'a> {
     pub at: String,
     pub ts: i64,
     pub picture: Option<i64>,
+    /// The picture was checked against the commitment the snapshot carried when taken.
+    pub verified: bool,
     pub project: String,
     pub branch: &'a str,
     pub commit: &'a str,
@@ -859,15 +862,13 @@ pub fn snapshots(m: &Model) -> Vec<Snapshot<'_>> {
                         let block = d.blocks.iter().find(|b| {
                             b.counted && b.start <= k.ts + 60_000 && b.end >= k.ts - 60_000
                         });
+                        let picture = m.pictures.iter().find(|p| (p.ts - k.ts).abs() < MATCH_MS);
                         Snapshot {
                             date: d.date,
                             at: hhmm(m.tz, k.ts),
                             ts: k.ts,
-                            picture: m
-                                .pictures
-                                .iter()
-                                .copied()
-                                .find(|t| (t - k.ts).abs() < MATCH_MS),
+                            picture: picture.map(|p| p.ts),
+                            verified: picture.is_some_and(|p| p.verified),
                             project: project_name(&k.project).to_string(),
                             branch: k.branch.as_deref().unwrap_or(""),
                             commit: k.commit.as_deref().unwrap_or(""),
