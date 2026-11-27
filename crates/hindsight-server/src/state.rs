@@ -1,6 +1,4 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::Arc;
 
 use axum::extract::FromRef;
 use axum_extra::extract::cookie::Key;
@@ -34,7 +32,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Slack names and pictures by Slack ID, with when each was looked up, so drawing a
     /// dashboard page doesn't wait on Slack every time.
-    pub slack: Arc<Mutex<HashMap<String, (Instant, crate::auth::SlackProfile)>>>,
+    pub slack: Arc<crate::auth::SlackCache>,
 }
 
 impl FromRef<AppState> for Key {

@@ -37,6 +37,8 @@ services:
       HCA_CLIENT_ID: ${HCA_CLIENT_ID:?set HCA_CLIENT_ID}
       HCA_CLIENT_SECRET: ${HCA_CLIENT_SECRET:?set HCA_CLIENT_SECRET}
       RUST_LOG: ${RUST_LOG:-hindsight_server=info,tower_http=info}
+      # Who sees the Admin link in the dashboard (the admin panel keeps its own list).
+      ADMIN_HCA_IDS: ${ADMIN_HCA_IDS:-}
     ports:
       - "127.0.0.1:${HINDSIGHT_PORT:-8080}:8080"
     # If your reverse proxy runs in Docker (Nginx Proxy Manager, Traefik, Caddy), also join

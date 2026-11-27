@@ -43,6 +43,7 @@ In your app at <https://auth.hackclub.com> (Developer Apps), add the redirect UR
 | `HCA_CLIENT_ID`     | from step 2                                                        |
 | `HCA_CLIENT_SECRET` | from step 2                                                        |
 | `HINDSIGHT_PORT`    | optional, the host port on 127.0.0.1 (default `8080`)              |
+| `ADMIN_HCA_IDS`     | optional, the admin panel's Hack Club Auth ids, comma-separated: they see an Admin link in the dashboard |
 
 **Deploy the stack.** The server applies its migrations on startup; its logs should end
 with `hindsight-server listening`.

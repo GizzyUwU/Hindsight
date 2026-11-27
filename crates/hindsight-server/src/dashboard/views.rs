@@ -29,6 +29,8 @@ pub struct Viewer {
     pub name: String,
     pub picture: Option<String>,
     pub now: DateTime<Tz>,
+    /// The admin panel's address, for an admin (`ADMIN_HCA_IDS`); `None` for everyone else.
+    pub admin_url: Option<String>,
 }
 
 impl Viewer {
@@ -2389,6 +2391,7 @@ mod tests {
             name: "Orpheus Dino".into(),
             picture: None,
             now: tz.with_ymd_and_hms(2026, 11, 26, 12, 0, 0).unwrap(),
+            admin_url: None,
         };
         (m, v)
     }

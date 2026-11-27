@@ -96,6 +96,11 @@ html, body { background: #ffffff; }
 
 .ds-nav a[aria-current='page'] { background: var(--d-surface); color: var(--d-ink); font-weight: 600; }
 
+/* A link out of this set of pages (the admin panel for an admin, back to the dashboard from
+   it): under a rule, with its mark, so it never reads as another tab. */
+.ds-nav__rule { height: 1px; margin: 10px 12px; background: var(--d-line); }
+.ds-nav a svg { width: 18px; height: 18px; margin-right: 10px; flex-shrink: 0; }
+
 @media (hover: hover) and (pointer: fine) {
   .ds-nav a:not([aria-current='page']):hover { color: var(--d-ink); background: color-mix(in srgb, var(--d-surface) 55%, transparent); }
 }
@@ -722,6 +727,7 @@ html, body { background: #ffffff; }
   .ds-nav { grid-column: 1 / -1; flex-direction: row; gap: 4px; margin: 0 -16px; padding: 0 16px 10px; overflow-x: auto; scrollbar-width: none; }
   .ds-nav::-webkit-scrollbar { display: none; }
   .ds-nav a { flex: none; min-height: 44px; padding: 0 14px; }
+  .ds-nav__rule { flex: none; align-self: center; width: 1px; height: 24px; margin: 0 6px; }
   .ds-main { padding: 24px 20px 56px; }
   .ds-prow { grid-template-columns: minmax(0, 1fr) 90px 100px; }
   .ds-prow .weeks, .ds-prow > .num:nth-child(3), .ds-prow--head > :nth-child(2), .ds-prow--head > :nth-child(3) { display: none; }

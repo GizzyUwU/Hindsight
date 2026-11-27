@@ -174,8 +174,25 @@ async fn load(s: &AppState, user_id: Uuid, tz: Tz, tab: Tab) -> AppResult<(Viewe
         name,
         picture: slack.image_url,
         now,
+        admin_url: admin_url(s, user_id).await?,
     };
     Ok((viewer, data?))
+}
+
+/// The admin panel's address when `user_id` is an admin. Only the link: the panel checks its
+/// own list on every request.
+async fn admin_url(s: &AppState, user_id: Uuid) -> AppResult<Option<String>> {
+    if s.cfg.admin_hca_ids.is_empty() {
+        return Ok(None);
+    }
+    let hca_id: String = sqlx::query_scalar("SELECT hca_id FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&s.pool)
+        .await?;
+    Ok(s.cfg
+        .admin_hca_ids
+        .contains(&hca_id)
+        .then(|| s.cfg.admin_url.clone()))
 }
 
 fn html(status: StatusCode, body: String) -> Response {
@@ -233,6 +250,7 @@ async fn page(
                 slack_id: me.slack_id,
                 picture: None,
                 now: Utc::now().with_timezone(&tz),
+                admin_url: admin_url(s, user_id).await.ok().flatten(),
             };
             (StatusCode::SERVICE_UNAVAILABLE, viewer, views::trouble())
         }
@@ -254,6 +272,12 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
             } else {
                 ""
             }
+        ));
+    }
+    if let Some(href) = &v.admin_url {
+        nav.push_str(&format!(
+            r#"<span class="ds-nav__rule" aria-hidden="true"></span><a href="{}">{ICON_SHIELD}Admin</a>"#,
+            esc(href)
         ));
     }
     let same = v.name == v.username;
@@ -322,6 +346,9 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
         },
     )
 }
+
+/// The admin link's mark: a shield, for the review panel.
+const ICON_SHIELD: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 3 8.4 7 10 4-1.6 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>"#;
 
 /// Keeps the `hs_tz` cookie on the browser's zone; when it was missing or wrong, the page was
 /// drawn in the wrong days, so it reloads once (only if the cookie took, so never in a loop).
@@ -476,5 +503,27 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("/auth/login?return_to=%2Fprojects%2Fmy%2520app%3Frange%3D7d")
         );
+    }
+
+    #[test]
+    fn only_an_admin_sees_the_admin_link_in_the_sidebar() {
+        let mut v = Viewer {
+            username: "orpheus".into(),
+            slack_id: None,
+            name: "orpheus".into(),
+            picture: None,
+            now: Utc::now().with_timezone(&Tz::UTC),
+            admin_url: None,
+        };
+        let page = shell(Tab::Home, "Home", &v, "");
+        assert!(!page.contains(">Admin</a>"), "{page}");
+
+        v.admin_url = Some("http://localhost:8090/admin".into());
+        let page = shell(Tab::Home, "Home", &v, "");
+        assert!(
+            page.contains(r#"href="http://localhost:8090/admin">"#),
+            "{page}"
+        );
+        assert!(page.contains(">Admin</a></nav>"));
     }
 }

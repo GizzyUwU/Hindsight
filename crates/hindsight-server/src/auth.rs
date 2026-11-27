@@ -4,6 +4,7 @@
 //! `/oauth/authorize`, `/oauth/token`, `/oauth/userinfo`. The stable user id is the `sub`
 //! claim (e.g. `ident!abc123`); there is no username claim, so we derive one from `nickname`.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 
 use axum::extract::{FromRef, FromRequestParts, Query, State};
@@ -283,12 +284,25 @@ pub async fn slack_profile(
 const SLACK_KEEP: std::time::Duration = std::time::Duration::from_secs(3600);
 const SLACK_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// Slack names and pictures by Slack ID, with when each was looked up.
+pub type SlackCache = std::sync::Mutex<HashMap<String, (std::time::Instant, SlackProfile)>>;
+
 /// The Slack name and picture for `slack_id`, from the cache when it's fresh enough.
 pub async fn slack_lookup(s: &AppState, slack_id: Option<&str>) -> SlackProfile {
+    slack_lookup_in(&s.http, &s.slack, slack_id).await
+}
+
+/// [`slack_lookup`] with a client and cache of its own, for the admin panel, which shows its
+/// admin the way the dashboard shows its user.
+pub async fn slack_lookup_in(
+    http: &reqwest::Client,
+    cache: &SlackCache,
+    slack_id: Option<&str>,
+) -> SlackProfile {
     let Some(id) = slack_id.filter(|id| valid_slack_id(id)) else {
         return SlackProfile::default();
     };
-    let cached = s.slack.lock().ok().and_then(|c| c.get(id).cloned());
+    let cached = cache.lock().ok().and_then(|c| c.get(id).cloned());
     if let Some((at, profile)) = &cached {
         let found = profile.display_name.is_some() || profile.image_url.is_some();
         if at.elapsed() < if found { SLACK_KEEP } else { SLACK_RETRY } {
@@ -296,8 +310,7 @@ pub async fn slack_lookup(s: &AppState, slack_id: Option<&str>) -> SlackProfile 
         }
     }
     let mut profile = SlackProfile::default();
-    let found = s
-        .http
+    let found = http
         .get(format!("{CACHET_URL}/users/{id}"))
         .timeout(std::time::Duration::from_secs(5))
         .send()
@@ -320,7 +333,7 @@ pub async fn slack_lookup(s: &AppState, slack_id: Option<&str>) -> SlackProfile 
             }
         }
     }
-    if let Ok(mut c) = s.slack.lock() {
+    if let Ok(mut c) = cache.lock() {
         if c.len() > 10_000 {
             c.clear();
         }

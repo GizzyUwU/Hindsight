@@ -1,5 +1,6 @@
 //! Server configuration, read from environment variables (see `.env.example`).
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
@@ -32,6 +33,13 @@ pub struct Config {
     pub attention_window_s: i64,
     /// Credited time must lie within this many seconds of a contribution (0: no limit).
     pub contribution_window_s: i64,
+    /// Hack Club Auth ids (`ADMIN_HCA_IDS`) shown a link to the admin panel in the
+    /// dashboard's sidebar. The panel (Hindsight-Secrets) checks the same list itself; this
+    /// only decides who sees the link.
+    pub admin_hca_ids: BTreeSet<String>,
+    /// Where the link goes (`ADMIN_URL`): `/admin` on this host, where the reverse proxy
+    /// sends it to the panel, unless set (`http://localhost:8090/admin` in development).
+    pub admin_url: String,
 }
 
 /// A whole number of seconds from `key`, `default` when unset, checked against `range`.
@@ -109,6 +117,14 @@ impl Config {
             object_store_endpoint: opt("OBJECT_STORE_ENDPOINT"),
             attention_window_s,
             contribution_window_s,
+            admin_hca_ids: opt("ADMIN_HCA_IDS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(String::from)
+                .collect(),
+            admin_url: opt("ADMIN_URL").unwrap_or_else(|| "/admin".into()),
         })
     }
 
@@ -148,6 +164,8 @@ impl Config {
             object_store_endpoint: None,
             attention_window_s: DEFAULT_WINDOW_SECS,
             contribution_window_s: DEFAULT_CONTRIBUTION_SECS,
+            admin_hca_ids: BTreeSet::new(),
+            admin_url: "/admin".into(),
         }
     }
 }
