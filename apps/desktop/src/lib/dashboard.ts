@@ -29,6 +29,8 @@ export interface Overview {
     ownCode: number | null;
     /** Prompts that sent the agent back to change files it had already changed. */
     rework: number;
+    /** A tool call failed, you told the agent what to do, and it then worked. */
+    fixLoops: number;
   };
   tokens: { total: string; apiPrice: string; paid: string | null };
 }
@@ -326,7 +328,8 @@ export function fromHistory(h: History): Dashboard {
           slice.reduce((t, d) => t + (d.own_lines ?? 0), 0),
           slice.reduce((t, d) => t + (d.own_lines ?? 0) + (d.agent_lines ?? 0), 0)
         ),
-        rework: slice.reduce((t, d) => t + (d.rework_rounds ?? 0), 0)
+        rework: slice.reduce((t, d) => t + (d.rework_rounds ?? 0), 0),
+        fixLoops: slice.reduce((t, d) => t + (d.fix_loops ?? 0), 0)
       },
       tokens: { total: compactNumber(tokens), apiPrice: dollars(cost), paid }
     };

@@ -13,7 +13,8 @@ Licensed under the [GNU AGPLv3](LICENSE).
 ## How time is counted
 
 Every *human signal* (a prompt, editor activity, a diff review, answering Byte, browser
-research, a commit, or keyboard/mouse input while your agent's app is the focused window)
+research, a commit, stopping the agent, or keyboard/mouse input while your agent's app is the
+focused window)
 opens or extends an **attention window** of 35 seconds. Switching to another app or
 minimizing the agent closes the window immediately.
 
@@ -37,6 +38,8 @@ minimizing the agent closes the window immediately.
     the clock running.
   - A prompt given to headless Claude Code (`claude -p`) isn't one: nobody typed it into a
     session, and a script can send one every few seconds. Typing a one-off `claude -p` by hand loses only that prompt's reach.
+  - **Stopping the agent** (Esc in Claude Code) shows you were watching, and counts as a
+    quick reply.
   - An **edit** means typing in a file, as the [VS Code](adapters/vscode/README.md) and
     [Zed](adapters/zed/README.md) extensions count it: keystrokes, not pastes, completions or a held-down key. Fewer than 20
     keystrokes are a quick reply. Opening files or moving the cursor around only shows
@@ -45,8 +48,10 @@ minimizing the agent closes the window immediately.
   - **Reading** a finished result counts for as long as it takes to read, even without a
     contribution: about 4 output tokens per second, from 30 seconds up to 5 minutes.
 - **Effort** is Hands-on plus Watching. **Total** is Effort plus Unattended.
-- A run that never reports "finished" (for example you interrupted Claude Code) is closed at
-  your next prompt or shortly after the agent's last activity.
+- A run you stop in Claude Code ends when you stopped it. Claude Code doesn't report that, so
+  the daemon finds it in the session's transcript at your next prompt; one found more than 10
+  minutes later is left out. Any other run that never reports "finished" is closed at your
+  next prompt or shortly after the agent's last activity.
 
 **The server does the counting.** Your computer uploads its events and the server computes
 all of the above with one set of rules for everyone, across all your devices together (so two
@@ -71,6 +76,10 @@ different from one the agent wrote in one go:
 - **Rework rounds**: prompts that sent the agent back to change a file it had already changed
   that day. The agent revising its own work in one go doesn't count; you looking at the result
   and asking for another pass does.
+- **Failures you steered through**: a tool call failed (a command, an edit that didn't
+  apply), you then wrote the agent a real prompt in that session, and the same tool worked
+  afterwards. The agent getting past a failure by itself doesn't count, and neither does
+  "try again". Shown, never credited.
 - **AI code kept** and **reprompts per session**, as before.
 
 The exact rules, with tests for overlapping windows, idle gaps and agents that outlive the
@@ -111,6 +120,11 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   never read.
   Commits made from inside Claude Code or OpenCode are marked as the agent's and don't count as
   you being there.
+- **Failed tool calls and interrupts.** A tool call that failed is recorded as a tool call
+  with a yes/no for "failed" (and for "aborted", when Claude Code says so), never the error
+  or its output. When you stop the agent, the run's end records that it was stopped, from
+  the transcript entry Claude Code writes (`[Request interrupted by user]`), and when; nothing
+  else in it is read. The dashboard counts the failures you steered through from these.
 - **Tokens.** When a Claude Code run finishes, the daemon reads the session transcript for
   its token counts and model id only, to show what the agent would cost at API prices.
   OpenCode keeps no transcript file: its plugin counts the run's tokens itself and sends the

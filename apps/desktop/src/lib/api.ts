@@ -78,6 +78,8 @@ export interface ProjectDay {
   ai_lines_kept: number;
   /** Prompts that sent the agent back to change a file it had already changed that day. */
   rework_rounds: number;
+  /** Failed tool calls you steered the agent through. Absent from older servers. */
+  fix_loops?: number;
   /** Lines this day's commits added to code files: written by the agent, and not. */
   agent_lines: number;
   own_lines: number;
@@ -136,6 +138,7 @@ export interface DayRollup {
   ai_lines_checked: number;
   ai_lines_kept: number;
   rework_rounds: number;
+  fix_loops?: number;
   agent_lines: number;
   own_lines: number;
   /** Effort numbers are the server's (all devices). */

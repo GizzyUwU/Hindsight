@@ -3,8 +3,10 @@
 //! Field names follow the Claude Code hooks documentation
 //! (<https://code.claude.com/docs/en/hooks>): every hook receives `session_id`, `cwd` and
 //! `hook_event_name`; `UserPromptSubmit` adds `prompt`; `PostToolUse` adds `tool_name`,
-//! `tool_input`, `tool_response`, `tool_use_id` and optionally `duration_ms`; `Stop` adds
-//! `stop_hook_active` and `last_assistant_message`; `SessionStart` adds `source`, `model`.
+//! `tool_input`, `tool_response`, `tool_use_id` and optionally `duration_ms`;
+//! `PostToolUseFailure` (a call that failed) has the same but `error` and `is_interrupt`
+//! instead of `tool_response`; `Stop` adds `stop_hook_active` and `last_assistant_message`;
+//! `SessionStart` adds `source`, `model`.
 //!
 //! The OpenCode plugin (`adapters/opencode`) sends the same payloads, with OpenCode's tool
 //! names and field spellings (`edit` and `oldString`, `patch` and `patchText`), adds
@@ -16,9 +18,10 @@
 //! `new_text`, `write_file` with `content`).
 //!
 //! **Privacy:** the prompt, file paths, file contents and tool output are read only to
-//! compute a length, a line count or a keyed hash. None of them is stored. On `Stop` the
-//! session transcript (or the usage the agent reports) is read for its token counts and
-//! model id only.
+//! compute a length, a line count or a keyed hash. None of them is stored. A failed call's
+//! `error` is never read. On `Stop` the session transcript (or the usage the agent reports)
+//! is read for its token counts and model id, and on `Stop` and each prompt for when you
+//! stopped the agent (Esc fires no hook); nothing else in it is kept.
 //!
 //! Keyed hashes of the lines the agent adds are kept in a local-only table (never
 //! uploaded), so the daemon can later tell how much of the agent's code you kept.
@@ -42,10 +45,13 @@ pub struct HookInput {
     pub cwd: Option<String>,
     // UserPromptSubmit
     pub prompt: Option<String>,
-    // PostToolUse
+    // PostToolUse and PostToolUseFailure. A failure's `error` (the command's output) is
+    // never read: it isn't a field here.
     pub tool_name: Option<String>,
     pub tool_input: Option<Value>,
     pub duration_ms: Option<u64>,
+    // PostToolUseFailure: the call was aborted rather than failing on its own.
+    pub is_interrupt: Option<bool>,
     // Every hook: where Claude Code keeps the session transcript (read on Stop for tokens).
     pub transcript_path: Option<String>,
     // Stop, from agents with no transcript to read (the OpenCode plugin): the run's usage.
@@ -400,16 +406,75 @@ const MAX_TRANSCRIPT_READ: u64 = 64 * 1024 * 1024;
 /// Token use recorded in a Claude Code transcript after byte `offset`.
 #[derive(Debug, Default, PartialEq)]
 pub struct TranscriptUsage {
+    /// Tokens after the last interrupt (all of them, if there was none).
     pub tokens: Tokens,
     /// The model of the last assistant message read.
     pub model: Option<String>,
     /// Where the next read should start: just after the last complete line.
     pub next_offset: u64,
+    /// Runs you stopped, in order, each with the tokens used since the one before.
+    pub interrupts: Vec<Interrupt>,
+}
+
+/// A run you stopped (Esc in Claude Code), found in the transcript.
+#[derive(Debug, Default, PartialEq)]
+pub struct Interrupt {
+    /// When you stopped it, from the transcript entry.
+    pub at: Option<DateTime<Utc>>,
+    pub tokens: Tokens,
+    pub model: Option<String>,
+    /// Just after the interrupt's line.
+    pub next_offset: u64,
+}
+
+/// The entries Claude Code writes when you stop it: Esc while it writes, or while (or
+/// instead of) running a tool. Each ends the run, and no hook fires for it.
+const INTERRUPT_MARKERS: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
+
+/// A user entry that is exactly an interrupt marker, as Claude Code writes it: one text
+/// part. A prompt that quotes the marker is a plain string, or has more parts around it.
+fn is_interrupt_entry(v: &Value) -> bool {
+    if v.get("type").and_then(Value::as_str) != Some("user")
+        || v.get("isSidechain").and_then(Value::as_bool) == Some(true)
+    {
+        return false;
+    }
+    let Some(Value::Array(parts)) = v.pointer("/message/content") else {
+        return false;
+    };
+    matches!(parts.as_slice(), [p]
+        if p.get("type").and_then(Value::as_str) == Some("text")
+            && p.get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| INTERRUPT_MARKERS.contains(&t)))
+}
+
+/// The complete lines after `offset`, and where they start. `Err(len)` if the file is
+/// shorter than `offset`: it was rewritten (compacted), so reading starts over at its end.
+fn transcript_tail(path: &Path, offset: u64) -> std::io::Result<Result<(Vec<u8>, u64), u64>> {
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    if len < offset {
+        return Ok(Err(len));
+    }
+    let start = offset.max(len.saturating_sub(MAX_TRANSCRIPT_READ));
+    f.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    f.take(len - start).read_to_end(&mut buf)?;
+    let complete = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    buf.truncate(complete);
+    Ok(Ok((buf, start)))
 }
 
 /// Sum `message.usage` of assistant entries in the complete lines after `offset`. Claude
 /// Code writes one entry per content block, each repeating the message's usage, so entries
 /// are counted once per message id. Only numbers and the model id are kept.
+///
+/// Interrupts split the sum: the tokens before each go with it (see
+/// [`TranscriptUsage::interrupts`]). Of an interrupt entry only its timestamp is read.
 ///
 /// With `since`, entries timestamped before it are skipped: on the first read of a session
 /// (no offset yet) the transcript can hold usage from before Hindsight tracked the session,
@@ -419,37 +484,77 @@ pub fn transcript_usage(
     offset: u64,
     since: Option<DateTime<Utc>>,
 ) -> std::io::Result<TranscriptUsage> {
-    let mut f = std::fs::File::open(path)?;
-    let len = f.metadata()?.len();
-    if len < offset {
-        // Rewritten (compacted) since last time: start over from the end, never re-count.
-        return Ok(TranscriptUsage {
+    Ok(match transcript_tail(path, offset)? {
+        Ok((buf, start)) => parse_transcript(&buf, start, since),
+        // Rewritten since last time: start over from the end, never re-count.
+        Err(len) => TranscriptUsage {
             next_offset: len,
             ..TranscriptUsage::default()
-        });
+        },
+    })
+}
+
+/// Like [`transcript_usage`], but `None` unless the new lines hold an interrupt, found
+/// without parsing them: cheap enough to run on every prompt.
+pub fn transcript_interrupts(
+    path: &Path,
+    offset: u64,
+    since: Option<DateTime<Utc>>,
+) -> std::io::Result<Option<TranscriptUsage>> {
+    let Ok((buf, start)) = transcript_tail(path, offset)? else {
+        return Ok(None);
+    };
+    let marker = b"[Request interrupted by user";
+    if !buf.windows(marker.len()).any(|w| w == marker) {
+        return Ok(None);
     }
-    let start = offset.max(len.saturating_sub(MAX_TRANSCRIPT_READ));
-    f.seek(SeekFrom::Start(start))?;
-    let mut buf = Vec::new();
-    f.take(len - start).read_to_end(&mut buf)?;
-    let complete = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let mut per_message: HashMap<String, (Tokens, Option<String>)> = HashMap::new();
+    Ok(Some(parse_transcript(&buf, start, since)))
+}
+
+fn parse_transcript(buf: &[u8], start: u64, since: Option<DateTime<Utc>>) -> TranscriptUsage {
+    type PerMessage = HashMap<String, (Tokens, Option<String>)>;
+    /// Tokens and model of the messages in `order`, in order, emptying both.
+    fn drain(per_message: &mut PerMessage, order: &mut Vec<String>) -> (Tokens, Option<String>) {
+        let (mut tokens, mut model) = (Tokens::default(), None);
+        for id in order.drain(..) {
+            if let Some((t, m)) = per_message.remove(&id) {
+                tokens.add(&t);
+                if m.is_some() {
+                    model = m;
+                }
+            }
+        }
+        (tokens, model)
+    }
+    let mut per_message: PerMessage = HashMap::new();
     let mut order: Vec<String> = Vec::new();
-    for (n, line) in buf[..complete].split(|&b| b == b'\n').enumerate() {
+    let mut interrupts = Vec::new();
+    let mut pos = start;
+    for (n, line) in buf.split(|&b| b == b'\n').enumerate() {
+        pos += line.len() as u64 + 1;
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        if v.get("type").and_then(Value::as_str) != Some("assistant") {
+        let at = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.with_timezone(&Utc));
+        if since.is_some_and(|since| at.is_some_and(|at| at < since)) {
             continue;
         }
-        if let Some(since) = since {
-            let at = v
-                .get("timestamp")
-                .and_then(Value::as_str)
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
-            if at.is_some_and(|at| at < since) {
-                continue;
-            }
+        if is_interrupt_entry(&v) {
+            let (tokens, model) = drain(&mut per_message, &mut order);
+            interrupts.push(Interrupt {
+                at,
+                tokens,
+                model,
+                next_offset: pos,
+            });
+            continue;
+        }
+        if v.get("type").and_then(Value::as_str) != Some("assistant") {
+            continue;
         }
         let Some(msg) = v.get("message") else {
             continue;
@@ -479,19 +584,60 @@ pub fn transcript_usage(
         // Later entries of a message carry the final output count.
         per_message.insert(id, (tokens, model));
     }
-    let mut out = TranscriptUsage {
-        next_offset: start + complete as u64,
-        ..TranscriptUsage::default()
-    };
-    for id in order {
-        if let Some((t, model)) = per_message.remove(&id) {
-            out.tokens.add(&t);
-            if model.is_some() {
-                out.model = model;
-            }
+    let (tokens, model) = drain(&mut per_message, &mut order);
+    TranscriptUsage {
+        tokens,
+        model,
+        next_offset: start + buf.len() as u64,
+        interrupts,
+    }
+}
+
+/// How old an interrupt may be when the daemon finds it and still be recorded when it
+/// happened. Claude Code fires no hook on Esc, so the daemon only finds it at your next
+/// prompt (or the session's next `Stop`); that is usually seconds later. An interrupt found
+/// later than this is left uncounted rather than dated long after its id was minted, which
+/// is what backdated activity looks like (the review tools allow 30 minutes).
+pub const MAX_INTERRUPT_AGE_SECS: i64 = 10 * 60;
+
+/// The runs to end, from what a transcript read found.
+#[derive(Debug, Default, PartialEq)]
+pub struct RunEnds {
+    /// Runs you stopped: when, and their tokens and model.
+    pub stopped: Vec<(DateTime<Utc>, Tokens, Option<String>)>,
+    /// At a `Stop`: the tokens of the run finishing now. They include those of runs
+    /// stopped too long ago to date, so no token goes uncounted.
+    pub tokens: Tokens,
+    pub model: Option<String>,
+    /// Where the next read starts; `None` leaves the stored offset as it is.
+    pub next_offset: Option<u64>,
+}
+
+/// Split a transcript read into runs. At a `Stop` everything read is used up. At a prompt
+/// only what the dated interrupts cover is: the rest belongs to a run not finished yet, and
+/// is read again at its `Stop`.
+pub fn run_ends(u: TranscriptUsage, now: DateTime<Utc>, at_stop: bool) -> RunEnds {
+    let oldest = now - chrono::Duration::seconds(MAX_INTERRUPT_AGE_SECS);
+    let mut out = RunEnds::default();
+    let (mut carry, mut carry_model) = (Tokens::default(), None);
+    for i in u.interrupts {
+        carry.add(&i.tokens);
+        if i.model.is_some() {
+            carry_model = i.model;
+        }
+        if let Some(at) = i.at.filter(|at| *at >= oldest) {
+            let tokens = std::mem::take(&mut carry);
+            out.stopped.push((at.min(now), tokens, carry_model.take()));
+            out.next_offset = Some(i.next_offset);
         }
     }
-    Ok(out)
+    if at_stop {
+        carry.add(&u.tokens);
+        out.tokens = carry;
+        out.model = u.model.or(carry_model);
+        out.next_offset = Some(u.next_offset);
+    }
+    out
 }
 
 /// Prompts Claude Code submits by itself rather than the user typing them. Only the opening
@@ -540,11 +686,15 @@ pub fn map_hook(
                 new_event(EventKind::AgentRunStarted, EventMeta::default()),
             ]
         }
-        Some("PostToolUse") => {
+        // Claude Code fires PostToolUseFailure, not PostToolUse, for a call that failed.
+        Some(name @ ("PostToolUse" | "PostToolUseFailure")) => {
+            let failed = name == "PostToolUseFailure";
             let tool = input.tool_name.clone().unwrap_or_default();
             let mut meta = EventMeta {
                 tool_name: Some(tool.clone()),
                 duration_ms: input.duration_ms,
+                tool_failed: failed.then_some(true),
+                interrupted: (failed && input.is_interrupt == Some(true)).then_some(true),
                 ..EventMeta::default()
             };
             if let Some(ti) = &input.tool_input {
@@ -554,7 +704,10 @@ pub fn map_hook(
                     meta.entity_hash = Some(hasher.hash(p));
                     meta.language = language_from_path(p).map(str::to_string);
                 }
-                (meta.lines_added, meta.lines_removed) = edit_lines(&tool, ti);
+                // A failed edit changed nothing, so it has no lines to count.
+                if !failed {
+                    (meta.lines_added, meta.lines_removed) = edit_lines(&tool, ti);
+                }
             }
             vec![new_event(EventKind::ToolUsed, meta)]
         }
@@ -672,6 +825,184 @@ mod tests {
         // Everything read is consumed, skipped or not: the next run starts after it.
         assert_eq!(u.next_offset, text.len() as u64);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_failed_tool_call_is_recorded_without_its_error_or_lines() {
+        let payload = |is_interrupt: bool| {
+            json!({
+                "session_id": "s",
+                "cwd": "/home/me/proj",
+                "hook_event_name": "PostToolUseFailure",
+                "tool_name": "Edit",
+                "tool_input": {"file_path": "/home/me/proj/src/main.rs",
+                    "old_string": "a", "new_string": "fn secret_fn() {}\nmore"},
+                "tool_use_id": "toolu_1",
+                "error": "Exit code 2\nls: cannot access '/home/me/secret_dir'",
+                "is_interrupt": is_interrupt,
+                "duration_ms": 20,
+                "prompt_id": "p1"
+            })
+        };
+        let events = map(payload(false));
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.kind, EventKind::ToolUsed);
+        assert_eq!(e.meta.tool_name.as_deref(), Some("Edit"));
+        assert_eq!(e.meta.tool_failed, Some(true));
+        assert_eq!(e.meta.interrupted, None);
+        assert_eq!(e.meta.duration_ms, Some(20));
+        assert_eq!(e.meta.language.as_deref(), Some("Rust"));
+        // The edit didn't apply: no lines, and none remembered as the agent's.
+        assert_eq!((e.meta.lines_added, e.meta.lines_removed), (None, None));
+        assert!(ai_line_hashes(&parse(payload(false)), &hasher()).is_empty());
+        assert_eq!(e.check_text(), Ok(()));
+        let json = serde_json::to_string(&events).unwrap();
+        for secret in ["secret_dir", "Exit code", "secret_fn", "main.rs"] {
+            assert!(!json.contains(secret), "{secret} leaked: {json}");
+        }
+
+        let aborted = map(payload(true));
+        assert_eq!(aborted[0].meta.interrupted, Some(true));
+        // A successful call says nothing about failing.
+        let ok = map(
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "is_interrupt": true}),
+        );
+        assert_eq!(
+            (ok[0].meta.tool_failed, ok[0].meta.interrupted),
+            (None, None)
+        );
+    }
+
+    fn write_transcript(lines: &[Value]) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("hindsight-tx-{}.jsonl", uuid::Uuid::now_v7()));
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+    fn assistant(id: &str, at: &str, out: u64) -> Value {
+        json!({"type": "assistant", "timestamp": at, "message": {"id": id,
+            "model": "claude-opus-5-5", "content": [{"type": "text", "text": "secret words"}],
+            "usage": {"input_tokens": 1, "output_tokens": out}}})
+    }
+    fn stopped(text: &str, at: &str) -> Value {
+        json!({"type": "user", "timestamp": at,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+    }
+
+    #[test]
+    fn interrupts_split_the_transcripts_tokens() {
+        let path = write_transcript(&[
+            json!({"type": "user", "timestamp": "2026-11-27T10:00:00Z",
+                "message": {"content": "do the thing"}}),
+            assistant("m1", "2026-11-27T10:00:05Z", 10),
+            stopped("[Request interrupted by user]", "2026-11-27T10:00:09Z"),
+            assistant("m2", "2026-11-27T10:01:00Z", 20),
+            stopped(
+                "[Request interrupted by user for tool use]",
+                "2026-11-27T10:01:30Z",
+            ),
+            // You typing the marker yourself, a part beside it, or a subagent's: no interrupt.
+            json!({"type": "user", "message": {"content": "[Request interrupted by user]"}}),
+            json!({"type": "user", "message": {"content": [
+                {"type": "text", "text": "[Request interrupted by user]"},
+                {"type": "text", "text": "and then"}]}}),
+            {
+                let mut v = stopped("[Request interrupted by user]", "2026-11-27T10:01:40Z");
+                v["isSidechain"] = json!(true);
+                v
+            },
+            assistant("m3", "2026-11-27T10:02:00Z", 30),
+        ]);
+        let u = transcript_usage(&path, 0, None).unwrap();
+        let at = |s: &str| Some(s.parse::<DateTime<Utc>>().unwrap());
+        assert_eq!(u.interrupts.len(), 2);
+        assert_eq!(u.interrupts[0].at, at("2026-11-27T10:00:09Z"));
+        assert_eq!(u.interrupts[0].tokens.output, 10);
+        assert_eq!(u.interrupts[1].at, at("2026-11-27T10:01:30Z"));
+        assert_eq!(u.interrupts[1].tokens.output, 20);
+        assert_eq!(u.tokens.output, 30);
+        assert!(u.interrupts[0].next_offset < u.interrupts[1].next_offset);
+        assert!(u.interrupts[1].next_offset < u.next_offset);
+
+        // The prompt-time read finds them too, from the same offset.
+        let quick = transcript_interrupts(&path, 0, None).unwrap().unwrap();
+        assert_eq!(quick, u);
+        // And reads nothing when there is no interrupt after the offset.
+        let after = u.interrupts[1].next_offset;
+        let rest = transcript_interrupts(&path, after, None).unwrap();
+        assert!(rest.is_some(), "the quoted markers are still there");
+        assert_eq!(rest.unwrap().interrupts, Vec::new());
+        assert_eq!(
+            transcript_interrupts(&path, u.next_offset, None).unwrap(),
+            None
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn stopped_runs_are_dated_when_fresh_and_their_tokens_never_lost() {
+        let t = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        let now = t("2026-11-27T12:00:00Z");
+        let interrupt = |at: &str, out: u64, next_offset: u64| Interrupt {
+            at: Some(t(at)),
+            tokens: Tokens {
+                output: out,
+                ..Tokens::default()
+            },
+            model: Some("claude-opus-5-5".into()),
+            next_offset,
+        };
+        let read = || TranscriptUsage {
+            tokens: Tokens {
+                output: 5,
+                ..Tokens::default()
+            },
+            model: Some("claude-opus-5-5".into()),
+            next_offset: 400,
+            interrupts: vec![
+                // Esc, then you came back 20 minutes later: too old to date.
+                interrupt("2026-11-27T11:30:00Z", 100, 100),
+                // Esc a minute ago: dated, with the stale run's tokens too.
+                interrupt("2026-11-27T11:59:00Z", 20, 200),
+                // Esc again just now.
+                interrupt("2026-11-27T11:59:50Z", 3, 300),
+            ],
+        };
+        let ends = run_ends(read(), now, false);
+        let stopped: Vec<_> = ends
+            .stopped
+            .iter()
+            .map(|(at, tk, _)| (*at, tk.output))
+            .collect();
+        assert_eq!(
+            stopped,
+            vec![
+                (t("2026-11-27T11:59:00Z"), 120),
+                (t("2026-11-27T11:59:50Z"), 3)
+            ]
+        );
+        // At a prompt the run still going isn't read: it is read again at its Stop.
+        assert_eq!(ends.next_offset, Some(300));
+        assert_eq!(ends.tokens, Tokens::default());
+
+        let at_stop = run_ends(read(), now, true);
+        assert_eq!(at_stop.stopped.len(), 2);
+        assert_eq!(at_stop.tokens.output, 5);
+        assert_eq!(at_stop.next_offset, Some(400));
+
+        // Only stale interrupts: no run is dated, and their tokens go to the Stop's run.
+        let mut old = read();
+        old.interrupts.truncate(1);
+        let ends = run_ends(old, now, true);
+        assert!(ends.stopped.is_empty());
+        assert_eq!(ends.tokens.output, 105);
+        let mut old = read();
+        old.interrupts.truncate(1);
+        let ends = run_ends(old, now, false);
+        assert_eq!(ends, RunEnds::default(), "a prompt leaves the offset alone");
     }
 
     #[test]

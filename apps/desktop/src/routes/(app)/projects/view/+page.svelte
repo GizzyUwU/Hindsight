@@ -48,6 +48,7 @@
       commits: sum(slice, (r) => r.commits),
       reprompts: ratio(sum(slice, (r) => r.reprompts), sum(slice, (r) => r.tasks)),
       rework: sum(slice, (r) => r.rework_rounds),
+      fixLoops: sum(slice, (r) => r.fix_loops ?? 0),
       checkins: sum(slice, (r) => r.checkins),
       kept: pct(sum(keptRows, (r) => r.ai_lines_kept), sum(keptRows, (r) => r.ai_lines_checked)),
       own,
@@ -190,6 +191,10 @@
         <div title="Times you sent a file back to the agent">
           <dt>Rework rounds</dt>
           <dd class="mono">{v.rework}</dd>
+        </div>
+        <div title="A tool call failed, you told the agent what to do, and it then worked">
+          <dt>Failures you steered through</dt>
+          <dd class="mono">{v.fixLoops}</dd>
         </div>
         <div title="Check-ins answered for Byte">
           <dt>Check-ins</dt>

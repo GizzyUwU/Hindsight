@@ -305,11 +305,11 @@ const toolMix: Record<Range, [string, number][]> = {
 
 const steering: Record<
   Range,
-  { reprompts: number; repromptsBefore: number; keptAi: number; checkins: number; ownCode: number; rework: number }
+  { reprompts: number; repromptsBefore: number; keptAi: number; checkins: number; ownCode: number; rework: number; fixLoops: number }
 > = {
-  '7d': { reprompts: 2.1, repromptsBefore: 2.9, keptAi: 78, checkins: 21, ownCode: 34, rework: 17 },
-  '30d': { reprompts: 2.5, repromptsBefore: 3.3, keptAi: 74, checkins: 84, ownCode: 29, rework: 61 },
-  all: { reprompts: 2.8, repromptsBefore: 4.6, keptAi: 71, checkins: 402, ownCode: 31, rework: 288 }
+  '7d': { reprompts: 2.1, repromptsBefore: 2.9, keptAi: 78, checkins: 21, ownCode: 34, rework: 17, fixLoops: 9 },
+  '30d': { reprompts: 2.5, repromptsBefore: 3.3, keptAi: 74, checkins: 84, ownCode: 29, rework: 61, fixLoops: 33 },
+  all: { reprompts: 2.8, repromptsBefore: 4.6, keptAi: 71, checkins: 402, ownCode: 31, rework: 288, fixLoops: 140 }
 };
 
 const tokenUse: Record<Range, { total: string; apiPrice: string; paid: string }> = {
@@ -581,6 +581,7 @@ export function projectDetail(name: string, endIso: string): ProjectDetail | nul
       ai_lines_checked: checked,
       ai_lines_kept: Math.round((checked * meta.keptAi) / 100),
       rework_rounds: Math.round(tasks * meta.reprompts * 0.5),
+      fix_loops: Math.round(tasks * meta.reprompts * 0.25),
       agent_lines: Math.round((lines * (100 - meta.handShare)) / 100),
       own_lines: Math.round((lines * meta.handShare) / 100),
       tokens,

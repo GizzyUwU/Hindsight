@@ -311,6 +311,8 @@ pub struct Steering {
     pub checkins: u64,
     pub own_code: Option<u64>,
     pub rework: u64,
+    /// Failed tool calls you steered the agent through.
+    pub fix_loops: u64,
 }
 
 pub struct Overview<'a> {
@@ -424,6 +426,7 @@ pub fn overview(m: &Model, range: Range) -> Overview<'_> {
             checkins: sum(&|d| d.checkins, slice),
             own_code: pct(own, own + agent),
             rework: sum(&|d| d.rework_rounds, slice),
+            fix_loops: sum(&|d| d.fix_loops, slice),
         },
         tokens: sum(&|d| tokens_of(&d.tokens), slice),
         cost: slice.iter().map(|d| d.cost_usd).sum(),

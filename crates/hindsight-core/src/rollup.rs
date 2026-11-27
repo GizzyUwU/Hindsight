@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 9;
 /// Events from this long before a day go into [`compute`] too, so runs that started before
 /// midnight are complete.
 pub const LOOKBEHIND: Duration = Duration::hours(6);
@@ -64,6 +64,9 @@ pub struct ProjectDay {
     /// Prompts that sent the agent back to change a file it had already changed that day.
     #[serde(default)]
     pub rework_rounds: u64,
+    /// Failed tool calls you steered the agent through (see [`fix_loops`]).
+    #[serde(default)]
+    pub fix_loops: u64,
     /// Lines this day's commits added to code files: not typed by you (the agent's, pasted
     /// or generated), and typed by you. Only commits that say what you typed count.
     #[serde(default)]
@@ -161,6 +164,10 @@ pub struct DayRollup {
     /// iteration you drove, as opposed to a one-shot.
     #[serde(default)]
     pub rework_rounds: u64,
+    /// Failed tool calls you steered the agent through: a command failed, you wrote it a
+    /// real prompt, and the same tool then worked. Shown, never credited.
+    #[serde(default)]
+    pub fix_loops: u64,
     /// Lines this day's commits added to code files: not typed by you (the agent's, pasted
     /// or generated), and typed by you in an editor with the Hindsight extension. Commits
     /// from before typed lines were tracked say nothing about either and are left out.
@@ -232,6 +239,7 @@ impl DayRollup {
         self.ai_lines_checked += o.ai_lines_checked;
         self.ai_lines_kept += o.ai_lines_kept;
         self.rework_rounds += o.rework_rounds;
+        self.fix_loops += o.fix_loops;
         self.agent_lines += o.agent_lines;
         self.own_lines += o.own_lines;
         if self.summary.is_none() {
@@ -257,6 +265,7 @@ impl ProjectDay {
         self.ai_lines_checked += o.ai_lines_checked;
         self.ai_lines_kept += o.ai_lines_kept;
         self.rework_rounds += o.rework_rounds;
+        self.fix_loops += o.fix_loops;
         self.agent_lines += o.agent_lines;
         self.own_lines += o.own_lines;
         self.tokens.add(&o.tokens);
@@ -475,6 +484,46 @@ fn rework_rounds<'a>(events: impl Iterator<Item = &'a Event>) -> HashMap<Option<
     out
 }
 
+/// Fix loops per project: Jadud's Error Quotient, adapted to agents. A tool call fails in
+/// a session, you write a real prompt in that session (not a quick "try again", see
+/// [`attention::is_quick_reply`]), and later the same tool works there: a failure you
+/// steered through. A failure the agent gets past on its own before you write anything
+/// doesn't count, and several failures of one tool before the fix make one loop. Counted
+/// on the day of the success, for its project.
+fn fix_loops<'a>(events: impl Iterator<Item = &'a Event>) -> HashMap<Option<String>, u64> {
+    #[derive(PartialEq)]
+    enum Stage {
+        Failed,
+        Steered,
+    }
+    let mut open: HashMap<(Option<&str>, &str), Stage> = HashMap::new();
+    let mut out: HashMap<Option<String>, u64> = HashMap::new();
+    for e in events {
+        let session = e.meta.session_hash.as_deref();
+        match e.kind {
+            EventKind::ToolUsed => {
+                let Some(tool) = e.meta.tool_name.as_deref() else {
+                    continue;
+                };
+                if e.meta.tool_failed == Some(true) {
+                    open.entry((session, tool)).or_insert(Stage::Failed);
+                } else if open.remove(&(session, tool)) == Some(Stage::Steered) {
+                    *out.entry(e.project.clone()).or_default() += 1;
+                }
+            }
+            EventKind::PromptSubmitted if !attention::is_quick_reply(e) => {
+                for ((s, _), stage) in &mut open {
+                    if *s == session {
+                        *stage = Stage::Steered;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn marker(e: &Event) -> Option<Marker> {
     let kind = match (e.kind, e.meta.checkin_kind) {
         (EventKind::CheckinAnswered, Some(CheckinKind::Note)) => MarkerKind::Note,
@@ -578,6 +627,12 @@ pub fn compute(
     for (project, n) in rework_rounds(today.iter().copied()) {
         day.rework_rounds += n;
         day.project_mut(&project).rework_rounds = n;
+    }
+
+    // Failures you steered through. Like rework, shown and never credited.
+    for (project, n) in fix_loops(today.iter().copied()) {
+        day.fix_loops += n;
+        day.project_mut(&project).fix_loops = n;
     }
 
     // Counts, tokens, markers.
@@ -849,6 +904,55 @@ mod tests {
         let d = day(&events);
         assert_eq!(d.rework_rounds, 2);
         assert_eq!(d.projects[0].rework_rounds, 2);
+    }
+
+    #[test]
+    fn fix_loops_count_failures_you_steered_through() {
+        let tool = |secs, session: &str, name: &str, failed: bool| {
+            let mut e = ev(EventKind::ToolUsed, secs, "a", session);
+            e.meta.tool_name = Some(name.into());
+            e.meta.tool_failed = failed.then_some(true);
+            e
+        };
+        let prompt = |secs, session: &str, len: u32| {
+            let mut e = ev(EventKind::PromptSubmitted, secs, "a", session);
+            e.meta.text_len = Some(len);
+            e
+        };
+        let events = [
+            // Bash fails twice, you explain what's wrong, and it works: one loop.
+            tool(100, "s1", "Bash", true),
+            tool(110, "s1", "Bash", true),
+            prompt(120, "s1", 60),
+            tool(130, "s1", "Bash", false),
+            // The agent gets past a failure on its own: no loop.
+            tool(200, "s1", "Bash", true),
+            tool(210, "s1", "Bash", false),
+            // "try again" isn't steering, so the success after it isn't a loop either.
+            tool(300, "s1", "Edit", true),
+            prompt(310, "s1", 9),
+            tool(320, "s1", "Edit", false),
+            // A prompt in another session steers nothing here, and a success of another
+            // tool doesn't close the loop.
+            tool(400, "s1", "Bash", true),
+            prompt(410, "s2", 60),
+            tool(420, "s1", "Bash", false),
+            tool(500, "s1", "Edit", true),
+            prompt(510, "s1", 60),
+            tool(520, "s1", "Read", false),
+            tool(530, "s1", "Edit", false),
+        ];
+        let d = day(&events);
+        assert_eq!(d.fix_loops, 2);
+        assert_eq!(d.projects[0].fix_loops, 2);
+        // Shown, never credited: the same day with every call a success earns the same.
+        let mut succeeded = events.to_vec();
+        for e in &mut succeeded {
+            e.meta.tool_failed = None;
+        }
+        let plain = day(&succeeded);
+        assert_eq!(plain.fix_loops, 0);
+        assert_eq!((plain.hand, plain.ai, plain.away), (d.hand, d.ai, d.away));
     }
 
     #[test]

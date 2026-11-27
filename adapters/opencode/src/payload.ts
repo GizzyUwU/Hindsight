@@ -15,7 +15,12 @@ export interface Usage {
 }
 
 export interface Payload {
-  hook_event_name: "UserPromptSubmit" | "AgentRunStart" | "PostToolUse" | "Stop";
+  hook_event_name:
+    | "UserPromptSubmit"
+    | "AgentRunStart"
+    | "PostToolUse"
+    | "PostToolUseFailure"
+    | "Stop";
   session_id: string;
   cwd?: string;
   prompt?: string;
@@ -159,7 +164,9 @@ export class Tracker {
     const started = this.toolStarts.get(call.id);
     this.toolStarts.delete(call.id);
     const payload: Payload = {
-      hook_event_name: "PostToolUse",
+      // Named as Claude Code names it, so the daemon records that the call failed (never
+      // why: OpenCode's error isn't sent).
+      hook_event_name: call.failed ? "PostToolUseFailure" : "PostToolUse",
       session_id: call.sessionID,
       cwd: this.directory,
       tool_name: call.tool,

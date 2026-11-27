@@ -293,8 +293,11 @@ test("a failed edit sends no input, and a tool call is in the plugin's directory
     input: { path: "/x", content: "y" },
   });
   assert.equal(p.tool_input, undefined);
+  assert.equal(p.hook_event_name, "PostToolUseFailure");
   assert.equal(p.cwd, DIR);
   assert.equal(p.duration_ms, undefined);
+  const [ok] = t.toolFinished({ tool: "read", sessionID: "s1", id: "d", failed: false, input: {} });
+  assert.equal(ok.hook_event_name, "PostToolUse");
 });
 
 test("secrets other than the prompt and written text never reach the payloads", () => {

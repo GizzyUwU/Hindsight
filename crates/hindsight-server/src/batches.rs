@@ -51,6 +51,9 @@ const MAX_RUN_TOKENS: u64 = 10_000_000_000;
 const MAX_LINES: u32 = 100_000_000;
 const MAX_TEXT_LEN: u32 = 10_000_000;
 const MAX_DURATION_MS: u64 = 7 * 24 * 3_600_000;
+/// Interrupts on one finished run. Stopping the agent ends its run, so a run is stopped at
+/// most once: the daemon records each stopped run as its own finish.
+const MAX_RUN_INTERRUPTS: u32 = 1;
 
 /// Numbers no real client sends: out-of-range counts, or token counts on anything but the
 /// finished run they describe.
@@ -70,6 +73,9 @@ fn check_numbers(e: &Event) -> Result<(), &'static str> {
     }
     if m.duration_ms.is_some_and(|n| n > MAX_DURATION_MS) {
         return Err("duration_ms is out of range");
+    }
+    if m.interrupts.is_some_and(|n| n > MAX_RUN_INTERRUPTS) {
+        return Err("a run can only be stopped once");
     }
     let lines = [
         m.lines_added,
@@ -515,6 +521,26 @@ mod tests {
     }
 
     #[test]
+    fn failed_tool_calls_and_stopped_runs_are_accepted_where_they_belong() {
+        let json = |kind: &str, meta: &str| {
+            format!(
+                r#"{{"schema_version":1,"id":"01a21da4-6081-738d-b767-4e9a55c30b82","ts":1799999000000,"source":"claude_code","kind":"{kind}","meta":{meta}}}"#
+            )
+        };
+        let parse = |kind, meta| serde_json::from_str::<Event>(&json(kind, meta)).unwrap();
+        let failed = parse(
+            "tool_used",
+            r#"{"tool_name":"Bash","tool_failed":true,"interrupted":true}"#,
+        );
+        assert_eq!(validate_event(&failed), Ok(()));
+        let stopped = parse("agent_run_finished", r#"{"interrupts":1}"#);
+        assert_eq!(validate_event(&stopped), Ok(()));
+        // Anywhere else they refuse the upload, like text where it doesn't belong.
+        assert!(validate_event(&parse("prompt_submitted", r#"{"tool_failed":true}"#)).is_err());
+        assert!(validate_event(&parse("tool_used", r#"{"interrupts":1}"#)).is_err());
+    }
+
+    #[test]
     fn events_no_client_sends_are_accepted_but_set_aside() {
         let base = ev(1_799_999_000);
         let reason = |f: &dyn Fn(&mut Event)| {
@@ -556,6 +582,15 @@ mod tests {
         );
         assert_eq!(reason(&|e| e.meta.duration_ms = Some(u64::MAX)), numbers);
         assert_eq!(reason(&|e| e.meta.lines_added = Some(u32::MAX)), numbers);
+        // A stopped run is stopped once.
+        let stopped = |n: u32| {
+            move |e: &mut Event| {
+                e.kind = EventKind::AgentRunFinished;
+                e.meta.interrupts = Some(n);
+            }
+        };
+        assert_eq!(reason(&stopped(1)), None);
+        assert_eq!(reason(&stopped(2)), numbers);
         // Deletions belong on an edit, and are some of its keystrokes.
         let edit = |e: &mut Event| {
             e.kind = EventKind::EditorActivity;

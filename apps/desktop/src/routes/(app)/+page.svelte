@@ -207,6 +207,10 @@
         <dt>Rework rounds</dt>
         <dd class="mono">{o.steering.rework}</dd>
       </div>
+      <div title="A tool call failed, you told the agent what to do, and it then worked">
+        <dt>Failures you steered through</dt>
+        <dd class="mono">{o.steering.fixLoops}</dd>
+      </div>
       <div title="Check-ins answered for Byte">
         <dt>Check-ins</dt>
         <dd class="mono">{o.steering.checkins}</dd>

@@ -764,7 +764,13 @@ mod tests {
         assert_eq!(settings["model"], "opus");
         let cmds = commands(&settings);
         let ours = hook_command(&exe());
-        for event in ["UserPromptSubmit", "PostToolUse", "Stop", "SessionStart"] {
+        for event in [
+            "UserPromptSubmit",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "Stop",
+            "SessionStart",
+        ] {
             let n = cmds
                 .iter()
                 .filter(|(e, c)| e == event && *c == ours)

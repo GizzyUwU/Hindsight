@@ -643,6 +643,7 @@ pub fn home(m: &Model, v: &Viewer, range: Range) -> String {
         <div title="AI-written lines still there a week later"><dt>AI code kept</dt><dd class="mono">{}</dd></div>
         <div title="Share of committed lines you typed yourself"><dt>Code by you</dt><dd class="mono">{}</dd></div>
         <div title="Times you sent a file back to the agent"><dt>Rework rounds</dt><dd class="mono">{}</dd></div>
+        <div title="A tool call failed, you told the agent what to do, and it then worked"><dt>Failures you steered through</dt><dd class="mono">{}</dd></div>
         <div title="Check-ins answered for Byte"><dt>Check-ins</dt><dd class="mono">{}</dd></div>
       </dl>
     </section>
@@ -726,6 +727,7 @@ pub fn home(m: &Model, v: &Viewer, range: Range) -> String {
         s.kept_ai.map_or("–".into(), |p| format!("{p}%")),
         s.own_code.map_or("–".into(), |p| format!("{p}%")),
         s.rework,
+        s.fix_loops,
         s.checkins,
         if o.tokens == 0 {
             r#"<p class="ds-sub">No agent tokens in this range.</p>"#.to_string()
@@ -1319,6 +1321,7 @@ pub fn project(m: &Model, name: &str, range: Range) -> String {
       <dl class="ds-kv">
         <div title="AI-written lines still there a week later"><dt>AI code kept</dt><dd class="mono">{}</dd></div>
         <div title="Times you sent a file back to the agent"><dt>Rework rounds</dt><dd class="mono">{}</dd></div>
+        <div title="A tool call failed, you told the agent what to do, and it then worked"><dt>Failures you steered through</dt><dd class="mono">{}</dd></div>
         <div title="Check-ins answered for Byte"><dt>Check-ins</dt><dd class="mono">{}</dd></div>
       </dl>
       <div class="ds-authors"><div class="ds-authors__head"><h3>Who wrote the code</h3><span class="mono">{}</span></div>
@@ -1378,6 +1381,7 @@ pub fn project(m: &Model, name: &str, range: Range) -> String {
         reprompts.map_or("–".into(), one_place),
         kept.map_or("–".into(), |k| format!("{k}%")),
         sum(&|r| r.p.rework_rounds, &sl),
+        sum(&|r| r.p.fix_loops, &sl),
         sum(&|r| r.checkins, &sl),
         own_pct.map_or("–".into(), |p| format!("{p}% yours")),
         if own + agent > 0 {

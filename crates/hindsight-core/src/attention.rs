@@ -101,7 +101,7 @@ pub const MIN_READ_SECS: i64 = 30;
 /// credit the same events differently.** The server stores the version (with its configured
 /// windows) and recomputes everyone's stored time when it changes, so no minute stays
 /// credited under rules that no longer apply.
-pub const RULES_VERSION: u32 = 5;
+pub const RULES_VERSION: u32 = 6;
 
 /// How far either side of `e` credit may count, if `e` is a contribution: `full` (the
 /// configured contribution window), or at most [`QUICK_REPLY_SECS`] for a quick reply.
@@ -119,8 +119,12 @@ pub fn contribution_reach(e: &Event, full: Duration) -> Option<Duration> {
 /// A prompt, an answer to Byte or an edit with too little typed text to show much thought.
 /// Text of unknown length gets the benefit of the doubt; a snapshot isn't text at all, and
 /// an edit is only judged when it says how much of it was typed (WakaTime heartbeats
-/// don't).
-fn is_quick_reply(e: &Event) -> bool {
+/// don't). Stopping the agent is a single key, so it's always a quick reply: it shows you
+/// were watching, and what you do next (usually a prompt) shows the thought.
+pub(crate) fn is_quick_reply(e: &Event) -> bool {
+    if e.is_interrupt() {
+        return true;
+    }
     let has_text = match e.kind {
         EventKind::PromptSubmitted => true,
         EventKind::EditorActivity => e.meta.typed_permille.is_some(),
@@ -1217,6 +1221,49 @@ mod tests {
         assert_eq!(run(&events), vec![(H, 0, 200), (Ai, 200, 260)]);
     }
 
+    fn interrupted(secs: i64) -> Event {
+        let mut e = ev(AgentRunFinished, secs);
+        e.meta.interrupts = Some(1);
+        e
+    }
+
+    #[test]
+    fn an_interrupt_ends_the_run_where_you_pressed_esc() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(ToolUsed, 30),
+            interrupted(50),
+            ev(PromptSubmitted, 400),
+            ev(AgentRunStarted, 400),
+            ev(AgentRunFinished, 460),
+        ];
+        // Run 1 is over at 50, not at the next prompt: nothing of it is left unattended.
+        assert_eq!(run(&events), vec![(H, 0, 50), (Ai, 400, 460)]);
+        assert!(unattended(&events).is_empty());
+        // Without it, the run lasted until 5 minutes after its last tool call, outliving
+        // the window.
+        let mut dangling = events.to_vec();
+        dangling.remove(3);
+        assert_eq!(unattended(&dangling), [(300, 330)]);
+    }
+
+    #[test]
+    fn stopping_the_agent_confirms_the_watching_before_it() {
+        // Hands off after the prompt; the window closes at 90 and you press Esc at 100.
+        let watched = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            interrupted(100),
+        ];
+        assert_eq!(run_confirmed(&watched), vec![(Ai, 0, 90)]);
+        assert_eq!(unattended_confirmed(&watched), [(90, 100)]);
+        // A run that finished on its own at 100 proves nothing about you.
+        let mut finished = watched.to_vec();
+        finished[2].meta.interrupts = None;
+        assert!(run_confirmed(&finished).is_empty());
+    }
+
     #[test]
     fn input_order_does_not_matter() {
         let events = vec![
@@ -1826,6 +1873,13 @@ mod tests {
         typed.meta.typed_permille = Some(50);
         assert_eq!(reach(&typed), Some(600));
         assert_eq!(reach(&ev(UserActive, 0)), None);
+        // Stopping the agent is one key: a quick reply. A run that just ends is no
+        // contribution at all, and neither is a tool call that failed.
+        assert_eq!(reach(&interrupted(0)), Some(60));
+        assert_eq!(reach(&ev(AgentRunFinished, 0)), None);
+        let mut failed = ev(ToolUsed, 0);
+        failed.meta.tool_failed = Some(true);
+        assert_eq!(reach(&failed), None);
         // A window shorter than a quick reply's reach caps it.
         let short = Duration::seconds(30);
         let quick = text(ev(PromptSubmitted, 0), 2);

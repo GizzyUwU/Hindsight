@@ -169,6 +169,18 @@ pub struct EventMeta {
     pub checkin_kind: Option<CheckinKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// Tool calls only: the call failed (a command exited non-zero, an edit didn't apply).
+    /// Never why: the error message stays on your computer. See [`Event::check_text`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_failed: Option<bool>,
+    /// Failed tool calls only: the call was aborted rather than failing on its own. Claude
+    /// Code aborts calls itself too, so this is no sign of you.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<bool>,
+    /// Finished agent runs only: how many times you stopped the agent (Esc in Claude Code)
+    /// to end this run. See [`Event::is_interrupt`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupts: Option<u32>,
     /// What you wrote to Byte: the text of an answer or a note. Uploaded so it's part of
     /// your history; only you can read it back. Never prompt text or code: it is only
     /// allowed on [`EventKind::CheckinAnswered`] events of kind `question` or `note`.
@@ -266,8 +278,18 @@ impl Event {
     /// A sign a person is at the computer. Like [`EventKind::is_human_signal`], except a
     /// commit the agent made (the git hook records it with the agent's source, such as
     /// `claude_code`) is not.
+    /// An interrupt also is: the agent's run ended because you stopped it.
     pub fn is_human_signal(&self) -> bool {
-        self.kind.is_human_signal() && !(self.kind == EventKind::Commit && self.source.is_agent())
+        let agents_commit = self.kind == EventKind::Commit && self.source.is_agent();
+        (self.kind.is_human_signal() && !agents_commit) || self.is_interrupt()
+    }
+
+    /// A run you ended by stopping the agent: you were watching closely enough to see it
+    /// going the wrong way. Claude Code fires no hook when you press Esc, so the daemon
+    /// finds the interrupt in the session transcript and records the run's end, dated when
+    /// you pressed it.
+    pub fn is_interrupt(&self) -> bool {
+        self.kind == EventKind::AgentRunFinished && self.meta.interrupts.is_some_and(|n| n > 0)
     }
 
     /// Something you *did* to the work, not just a sign you were there: a prompt, an edit,
@@ -282,10 +304,22 @@ impl Event {
     /// Text may only travel as a Byte answer or note, and only up to
     /// [`MAX_CHECKIN_TEXT_CHARS`]; a branch name and commit hash only on commits and
     /// snapshots; a model name only on a finished run; an app's name only on input and
-    /// editor events, and only a name from [`crate::app`]. Checked by the daemon before
+    /// editor events, and only a name from [`crate::app`]; a tool call's outcome only on a
+    /// tool call, and interrupts only on a finished run. Checked by the daemon before
     /// storing and by the server before accepting.
     pub fn check_text(&self) -> Result<(), &'static str> {
         self.check_git_fields()?;
+        let m = &self.meta;
+        if (m.tool_failed.is_some() || m.interrupted.is_some()) && self.kind != EventKind::ToolUsed
+        {
+            return Err("only tool calls may say whether they failed");
+        }
+        if m.interrupted.is_some() && m.tool_failed != Some(true) {
+            return Err("only a failed tool call may say it was aborted");
+        }
+        if m.interrupts.is_some() && self.kind != EventKind::AgentRunFinished {
+            return Err("only a finished agent run may count interrupts");
+        }
         if let Some(app) = &self.meta.app {
             let ok_kind = matches!(
                 self.kind,
@@ -505,6 +539,46 @@ mod tests {
         let mut prompt = Event::new(Utc::now(), Source::ClaudeCode, EventKind::PromptSubmitted);
         prompt.meta.app = Some("VS Code".into());
         assert!(prompt.check_text().is_err());
+    }
+
+    #[test]
+    fn a_tool_calls_outcome_only_on_tool_calls_and_interrupts_only_on_finished_runs() {
+        let mut failed = Event::new(Utc::now(), Source::ClaudeCode, EventKind::ToolUsed);
+        failed.meta.tool_failed = Some(true);
+        assert_eq!(failed.check_text(), Ok(()));
+        failed.meta.interrupted = Some(true);
+        assert_eq!(failed.check_text(), Ok(()));
+        // Aborted only makes sense for a call that failed.
+        failed.meta.tool_failed = None;
+        assert!(failed.check_text().is_err());
+
+        let mut prompt = Event::new(Utc::now(), Source::ClaudeCode, EventKind::PromptSubmitted);
+        prompt.meta.tool_failed = Some(true);
+        assert!(prompt.check_text().is_err());
+
+        let mut fin = Event::new(Utc::now(), Source::ClaudeCode, EventKind::AgentRunFinished);
+        fin.meta.interrupts = Some(1);
+        assert_eq!(fin.check_text(), Ok(()));
+        let mut tool = Event::new(Utc::now(), Source::ClaudeCode, EventKind::ToolUsed);
+        tool.meta.interrupts = Some(1);
+        assert!(tool.check_text().is_err());
+    }
+
+    #[test]
+    fn stopping_the_agent_is_a_human_signal_and_its_failures_are_not() {
+        let mut fin = Event::new(Utc::now(), Source::ClaudeCode, EventKind::AgentRunFinished);
+        assert!(!fin.is_human_signal());
+        fin.meta.interrupts = Some(0);
+        assert!(!fin.is_interrupt());
+        fin.meta.interrupts = Some(1);
+        assert!(fin.is_interrupt());
+        assert!(fin.is_human_signal());
+        assert!(fin.is_contribution());
+
+        let mut aborted = Event::new(Utc::now(), Source::ClaudeCode, EventKind::ToolUsed);
+        aborted.meta.tool_failed = Some(true);
+        aborted.meta.interrupted = Some(true);
+        assert!(!aborted.is_human_signal());
     }
 
     #[test]

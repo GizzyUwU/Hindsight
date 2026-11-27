@@ -219,6 +219,11 @@ fn snapshot(thread: &Value) -> Snapshot {
                 let (Some(id), Some(name)) = (field("id"), field("name")) else {
                     continue;
                 };
+                // TODO: failed tool calls. The message's `tool_results` should hold each
+                // call's result with an `is_error` flag (unverified against a real thread),
+                // but a call is recorded as soon as it is saved, often before its result is.
+                // Telling failures apart means holding a call back until its result is
+                // saved, then sending `PostToolUseFailure` for one with `is_error`.
                 items.push(Item::Tool {
                     id,
                     name,

@@ -254,30 +254,33 @@ fn emit(source: &str) -> Result<()> {
     let db = Db::open(&cfg.db_path())?;
     let hasher = db.hasher()?;
     let now = Utc::now();
-    let mut events = hook::map_hook(&input, source, now, &hasher);
+    let mut events = hook::map_hook(&input, source.clone(), now, &hasher);
     let project = input.cwd.as_deref().and_then(hook::project_from_cwd);
 
     // A finished run: add the tokens it used. An agent with no transcript (OpenCode) counts
     // them itself; Claude Code's are read from the session transcript.
-    let finished = events
-        .iter_mut()
-        .find(|e| e.kind == EventKind::AgentRunFinished);
-    match (
-        finished,
-        &input.agent_usage,
-        input.transcript_path.as_deref(),
-    ) {
-        (Some(fin), Some(u), _) => attach_usage(fin, &u.tokens(), u.model.clone()),
-        (Some(fin), None, Some(path)) => {
+    let at_stop = events.iter().any(|e| e.kind == EventKind::AgentRunFinished);
+    let at_prompt = input.hook_event_name.as_deref() == Some("UserPromptSubmit");
+    let session_hash = events.first().and_then(|e| e.meta.session_hash.clone());
+    match (&input.agent_usage, input.transcript_path.as_deref()) {
+        (Some(u), _) => {
+            if let Some(fin) = finished_run(&mut events) {
+                attach_usage(fin, &u.tokens(), u.model.clone());
+            }
+        }
+        // Claude Code fires no hook when you stop it, so the transcript is also read at
+        // each prompt (your next move after Esc, usually) for the runs you stopped.
+        (None, Some(path)) if at_stop || at_prompt => {
+            let path = std::path::Path::new(path);
             let key = format!(
                 "transcript_offset:{}",
-                fin.meta.session_hash.as_deref().unwrap_or("none")
+                session_hash.as_deref().unwrap_or("none")
             );
             let stored = db.kv_get(&key)?.and_then(|v| v.parse::<u64>().ok());
             // First read of this session: count only usage since we started seeing it (its
-            // first event; this Stop itself if there is none). Earlier usage, or history a
+            // first event; this hook itself if there is none). Earlier usage, or history a
             // resumed session carries over, belongs to no run recorded here.
-            let since = match (stored, fin.meta.session_hash.as_deref()) {
+            let since = match (stored, session_hash.as_deref()) {
                 (None, Some(s)) => Some(
                     db.first_session_event(s, now - chrono::Duration::days(7))?
                         .unwrap_or(now),
@@ -286,9 +289,30 @@ fn emit(source: &str) -> Result<()> {
                 (Some(_), _) => None,
             };
             let offset = stored.unwrap_or(0);
-            if let Ok(u) = hook::transcript_usage(std::path::Path::new(path), offset, since) {
-                db.kv_set(&key, &u.next_offset.to_string())?;
-                attach_usage(fin, &u.tokens, u.model);
+            let read = if at_stop {
+                hook::transcript_usage(path, offset, since).map(Some)
+            } else {
+                hook::transcript_interrupts(path, offset, since)
+            };
+            if let Ok(Some(u)) = read {
+                let ends = hook::run_ends(u, now, at_stop);
+                if let Some(next) = ends.next_offset {
+                    db.kv_set(&key, &next.to_string())?;
+                }
+                if let Some(fin) = finished_run(&mut events) {
+                    attach_usage(fin, &ends.tokens, ends.model);
+                }
+                // Each stopped run ends when you stopped it, before this hook's events.
+                let stopped = ends.stopped.into_iter().map(|(at, tokens, model)| {
+                    let mut fin =
+                        hindsight_core::Event::new(at, source.clone(), EventKind::AgentRunFinished)
+                            .with_project(project.clone());
+                    fin.meta.session_hash.clone_from(&session_hash);
+                    fin.meta.interrupts = Some(1);
+                    attach_usage(&mut fin, &tokens, model);
+                    fin
+                });
+                events.splice(0..0, stopped);
             }
         }
         _ => {}
@@ -331,6 +355,13 @@ pub(crate) fn note_repo(db: &Db, project: &str, cwd: &str) -> Result<()> {
 }
 
 /// Put a finished run's token counts and model id on its event.
+/// The run this hook finishes, if it finishes one.
+fn finished_run(events: &mut [hindsight_core::Event]) -> Option<&mut hindsight_core::Event> {
+    events
+        .iter_mut()
+        .find(|e| e.kind == EventKind::AgentRunFinished)
+}
+
 pub(crate) fn attach_usage(
     fin: &mut hindsight_core::Event,
     tokens: &hindsight_core::pricing::Tokens,

@@ -18,7 +18,7 @@ The Hindsight installer does this for you (see [INSTALL.md](../../INSTALL.md)), 
    - one project (shared with the team): `.claude/settings.json`
    - one project (just you): `.claude/settings.local.json`
 
-   If the file already has a `"hooks"` key, add the four events to it instead of replacing it.
+   If the file already has a `"hooks"` key, add the five events to it instead of replacing it.
 3. Restart Claude Code (or run `/hooks` to confirm the hooks are loaded).
 4. Check that events arrive:
 
@@ -34,7 +34,9 @@ The Hindsight installer does this for you (see [INSTALL.md](../../INSTALL.md)), 
 | ------------------ | --------------------------------------- | ----------------------------------------------- |
 | `UserPromptSubmit` | `PromptSubmitted` + `AgentRunStarted`   | prompt **length** and a keyed **hash**          |
 | `PostToolUse`      | `ToolUsed`                              | tool name, duration, language, lines +/-, path **hash** |
-| `Stop`             | `AgentRunFinished`                      | nothing else                                    |
+| `PostToolUseFailure` | `ToolUsed` that failed                | the same, but no lines; never the error         |
+| `Stop`             | `AgentRunFinished`                      | tokens and model id from the transcript         |
+| (Esc: no hook)     | `AgentRunFinished` that you stopped     | when, read from the transcript at your next prompt or `Stop` |
 | `SessionStart`     | none yet                                | reserved for session tracking                   |
 
 **Never stored:** prompt text, file paths, file contents, command lines, tool output, or
@@ -59,8 +61,12 @@ reopens the window. See `crates/hindsight-core/src/attention.rs` for the exact r
 - `emit` writes straight to the local SQLite database, so it works whether or not
   `hindsight-daemon run` is running.
 - Each hook has a 5 second timeout; a typical call takes a few milliseconds.
-- `Stop` does not fire when you interrupt Claude. Hindsight closes such dangling runs at the
-  next prompt, or 5 minutes after the last agent activity.
+- `Stop` does not fire when you interrupt Claude. At your next prompt (or the session's next
+  `Stop`) the daemon finds the interrupt in the transcript and ends the run when you pressed
+  Esc; one found more than 10 minutes later is left out. Runs that end some other way without
+  `Stop` are closed at the next prompt, or 5 minutes after the last agent activity.
+- Older installs have no `PostToolUseFailure` hook: run `hindsight-daemon connect` again to
+  add it.
 
 ## Troubleshooting
 
