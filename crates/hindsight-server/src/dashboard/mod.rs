@@ -276,7 +276,7 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
     }
     if let Some(href) = &v.admin_url {
         nav.push_str(&format!(
-            r#"<span class="ds-nav__rule" aria-hidden="true"></span><a href="{}">{ICON_SHIELD}Admin</a>"#,
+            r#"<span class="ds-nav__rule" aria-hidden="true"></span><a href="{}">{ICON_ADMIN}Admin</a>"#,
             esc(href)
         ));
     }
@@ -347,8 +347,8 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
     )
 }
 
-/// The admin link's mark: a shield, for the review panel.
-const ICON_SHIELD: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 3 8.4 7 10 4-1.6 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>"#;
+/// The admin link's mark: a person with a star (Lucide's `user-star`), for the review panel.
+const ICON_ADMIN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.051 12.616a1 1 0 0 1 1.909.024l.737 1.452a1 1 0 0 0 .737.535l1.634.256a1 1 0 0 1 .588 1.806l-1.172 1.168a1 1 0 0 0-.282.866l.259 1.613a1 1 0 0 1-1.541 1.134l-1.465-.75a1 1 0 0 0-.912 0l-1.465.75a1 1 0 0 1-1.539-1.133l.258-1.613a1 1 0 0 0-.282-.866l-1.156-1.153a1 1 0 0 1 .572-1.822l1.633-.256a1 1 0 0 0 .737-.535z"/><path d="M8 15H7a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/></svg>"#;
 
 /// Keeps the `hs_tz` cookie on the browser's zone; when it was missing or wrong, the page was
 /// drawn in the wrong days, so it reloads once (only if the cookie took, so never in a loop).
