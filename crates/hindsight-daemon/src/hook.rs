@@ -50,6 +50,29 @@ pub struct HookInput {
     pub transcript_path: Option<String>,
     // Stop, from agents with no transcript to read (the OpenCode plugin): the run's usage.
     pub agent_usage: Option<ReportedUsage>,
+    /// Claude Code was started headless (`claude -p`), so nobody typed its prompts into a
+    /// session. Set by `emit` from the environment (see [`is_headless`]), never from the
+    /// payload: whoever writes the payload must not be able to claim a prompt was typed.
+    #[serde(skip)]
+    pub headless: bool,
+}
+
+/// Whether a Claude Code hook runs under a headless session, from the two environment
+/// variables Claude Code sets for its hooks.
+///
+/// `CLAUDE_CODE_SESSION_ATTENDED` is `1` in an interactive session and `0` under
+/// `claude -p`, and Claude Code sets it itself whatever the parent environment held, so it
+/// can't be faked from outside. Agent SDK apps (`sdk-ts`, `sdk-py`, such as Zed's Claude
+/// Code agent over ACP) also report `0`, but a person may be typing into them, so those
+/// entrypoints still count. `CLAUDE_CODE_ENTRYPOINT` alone can be inherited from the parent
+/// environment, so it decides only when `ATTENDED` is missing (Claude Code versions before
+/// it), and then only `sdk-cli`, the entrypoint `claude -p` reports, means headless.
+pub fn is_headless(attended: Option<&str>, entrypoint: Option<&str>) -> bool {
+    match attended {
+        Some("0") => !matches!(entrypoint, Some("sdk-ts" | "sdk-py")),
+        Some(_) => false,
+        None => entrypoint == Some("sdk-cli"),
+    }
 }
 
 /// Token use an agent counted itself over a run. Numbers and the model id only.
@@ -504,8 +527,10 @@ pub fn map_hook(
             let prompt = input.prompt.as_deref().unwrap_or("");
             // Claude Code feeds some messages to the agent as prompts on its own (a background
             // task finished, a subagent or another session wrote in). The agent runs, but
-            // nobody prompted it, so it's no human signal.
-            if is_automated_prompt(prompt) {
+            // nobody prompted it, so it's no human signal. Neither is a prompt handed to a
+            // headless `claude -p`: nobody typed it into a session, and a script can send
+            // one every few seconds.
+            if input.headless || is_automated_prompt(prompt) {
                 return vec![new_event(EventKind::AgentRunStarted, EventMeta::default())];
             }
             // Claude Code cannot tell us typed-vs-pasted, so that ratio stays unset.
@@ -686,6 +711,61 @@ mod tests {
         let events = map(json!({"hook_event_name": "UserPromptSubmit",
             "prompt": "<ide_selection>x</ide_selection> fix this"}));
         assert_eq!(events[0].kind, EventKind::PromptSubmitted);
+    }
+
+    #[test]
+    fn headless_sessions_are_told_apart_by_attended_then_entrypoint() {
+        // (attended, entrypoint, headless)
+        let cases = [
+            (Some("1"), Some("cli"), false),
+            (Some("0"), Some("sdk-cli"), true),
+            // ATTENDED wins over an entrypoint inherited from the parent environment.
+            (Some("0"), Some("cli"), true),
+            (Some("0"), Some("claude-vscode"), true),
+            (Some("0"), None, true),
+            (Some("1"), Some("sdk-cli"), false),
+            // Agent SDK apps (Zed over ACP) may have a person typing.
+            (Some("0"), Some("sdk-ts"), false),
+            (Some("0"), Some("sdk-py"), false),
+            (Some("true"), None, false),
+            (Some(""), Some("sdk-cli"), false),
+            // Older Claude Code without ATTENDED: only `claude -p`'s entrypoint is headless.
+            (None, Some("sdk-cli"), true),
+            (None, Some("cli"), false),
+            (None, Some("sdk-ts"), false),
+            (None, None, false),
+        ];
+        for (attended, entrypoint, headless) in cases {
+            assert_eq!(
+                is_headless(attended, entrypoint),
+                headless,
+                "{attended:?} {entrypoint:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_payload_cannot_claim_to_be_headless_or_not() {
+        let input = parse(json!({"hook_event_name": "UserPromptSubmit",
+            "prompt": "fix the bug", "headless": true}));
+        assert!(!input.headless);
+        let input = parse(json!({"hook_event_name": "UserPromptSubmit",
+            "prompt": "fix the bug", "headless": false}));
+        assert!(!input.headless);
+    }
+
+    #[test]
+    fn a_headless_prompt_starts_a_run_but_is_not_a_human_signal() {
+        let mut input = parse(json!({"hook_event_name": "UserPromptSubmit",
+            "session_id": "s", "prompt": "refactor the whole parser for me please"}));
+        input.headless = true;
+        let events = map_hook(&input, Source::ClaudeCode, Utc::now(), &hasher());
+        let kinds: Vec<_> = events.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![EventKind::AgentRunStarted]);
+        // Tool use and the finished run are still recorded, as Unattended agent work.
+        input.hook_event_name = Some("Stop".into());
+        let events = map_hook(&input, Source::ClaudeCode, Utc::now(), &hasher());
+        assert_eq!(events[0].kind, EventKind::AgentRunFinished);
     }
 
     #[test]

@@ -35,6 +35,8 @@ minimizing the agent closes the window immediately.
   - A **quick reply** (a prompt or answer under 20 characters, like "continue" or "ok")
     only reaches 1 minute either side, so typing "continue" every few minutes doesn't keep
     the clock running.
+  - A prompt given to headless Claude Code (`claude -p`) isn't one: nobody typed it into a
+    session, and a script can send one every few seconds. Typing a one-off `claude -p` by hand loses only that prompt's reach.
   - An **edit** means typing in a file, as the [VS Code](adapters/vscode/README.md) and
     [Zed](adapters/zed/README.md) extensions count it: keystrokes, not pastes, completions or a held-down key. Fewer than 20
     keystrokes are a quick reply. Opening files or moving the cursor around only shows

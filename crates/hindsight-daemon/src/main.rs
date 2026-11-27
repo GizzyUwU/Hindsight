@@ -240,12 +240,21 @@ fn emit(source: &str) -> Result<()> {
         .take(8 * 1024 * 1024)
         .read_to_end(&mut bytes)?;
     let raw = hook::decode_stdin(&bytes);
-    let input: hook::HookInput = serde_json::from_str(&raw).context("parsing hook JSON")?;
+    let mut input: hook::HookInput = serde_json::from_str(&raw).context("parsing hook JSON")?;
+    let source = Source::parse(source);
+    // Hooks inherit Claude Code's environment, which says whether the session is headless.
+    if source == Source::ClaudeCode {
+        let var = |name| std::env::var(name).ok();
+        input.headless = hook::is_headless(
+            var("CLAUDE_CODE_SESSION_ATTENDED").as_deref(),
+            var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
+        );
+    }
 
     let db = Db::open(&cfg.db_path())?;
     let hasher = db.hasher()?;
     let now = Utc::now();
-    let mut events = hook::map_hook(&input, Source::parse(source), now, &hasher);
+    let mut events = hook::map_hook(&input, source, now, &hasher);
     let project = input.cwd.as_deref().and_then(hook::project_from_cwd);
 
     // A finished run: add the tokens it used. An agent with no transcript (OpenCode) counts
