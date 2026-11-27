@@ -6,7 +6,7 @@
 
 use std::convert::Infallible;
 
-use axum::extract::{FromRequestParts, Query, State};
+use axum::extract::{FromRef, FromRequestParts, Query, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use axum::response::Redirect;
@@ -101,12 +101,20 @@ pub fn base_username(info: &UserInfo) -> String {
 // ---- extractors ------------------------------------------------------------------------
 
 /// The logged-in browser user, if any.
+///
+/// Works with any state that holds the cookie key, not only [`AppState`]: the private admin
+/// panel reads the same session (with a key derived from the same `SESSION_SECRET` by
+/// [`crate::state::derive_cookie_key`]) rather than parsing the cookie itself.
 pub struct OptionalSession(pub Option<Uuid>);
 
-impl FromRequestParts<AppState> for OptionalSession {
+impl<S> FromRequestParts<S> for OptionalSession
+where
+    S: Send + Sync,
+    Key: FromRef<S>,
+{
     type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Infallible> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Infallible> {
         let jar = match PrivateCookieJar::<Key>::from_request_parts(parts, state).await {
             Ok(jar) => jar,
             Err(e) => match e {},
