@@ -14,6 +14,19 @@ use rust_embed::Embed;
 #[exclude = "shots/**"]
 struct Site;
 
+/// `/{path}?v=…`, the address of a site file with a hash of its contents in it, so a cache in
+/// between (Cloudflare keeps CSS and scripts for hours whatever we say) never pairs a new page
+/// with an old stylesheet.
+pub fn versioned(path: &str) -> String {
+    match Site::get(path) {
+        Some(file) => format!(
+            "/{path}?v={}",
+            hex::encode(&file.metadata.sha256_hash()[..6])
+        ),
+        None => format!("/{path}"),
+    }
+}
+
 /// Serves a site file for any GET or HEAD the API routes don't match; `/` and paths ending
 /// in `/` get that folder's `index.html`.
 pub async fn serve(method: Method, uri: Uri) -> Response {
@@ -84,6 +97,15 @@ mod tests {
             .filter(|p| p.starts_with('.') || p.starts_with("shots/"))
             .collect();
         assert!(leaked.is_empty(), "{leaked:?}");
+    }
+
+    #[test]
+    fn versioned_addresses_follow_the_contents() {
+        let a = versioned("assets/dashboard.css");
+        assert!(a.starts_with("/assets/dashboard.css?v="), "{a}");
+        assert_eq!(a.len(), "/assets/dashboard.css?v=".len() + 12);
+        assert_ne!(a, versioned("assets/dashboard.js").replace(".js", ".css"));
+        assert_eq!(versioned("nope.css"), "/nope.css");
     }
 
     #[tokio::test]

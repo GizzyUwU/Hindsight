@@ -282,6 +282,9 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
         ));
     }
     let same = v.name == v.username;
+    let system_css = crate::site::versioned("assets/system.css");
+    let dashboard_css = crate::site::versioned("assets/dashboard.css");
+    let dashboard_js = crate::site::versioned("assets/dashboard.js");
     format!(
         r##"<!doctype html>
 <html lang="en" data-type="software" data-radius="soft" data-buttons="solid">
@@ -296,7 +299,7 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/system.css">
+<link rel="stylesheet" href="{system_css}">
 <style>
 :root {{
   --p-bg: #ffffff; --p-surface: #f4f4f4; --p-ink: #111111; --p-muted: #6b6b6b;
@@ -307,8 +310,8 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
   --display-weight: 500;
 }}
 </style>
-<link rel="stylesheet" href="/assets/dashboard.css">
-<script type="module" src="/assets/dashboard.js"></script>
+<link rel="stylesheet" href="{dashboard_css}">
+<script type="module" src="{dashboard_js}"></script>
 </head>
 <body>
 <div class="dash">
