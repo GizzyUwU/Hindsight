@@ -2,7 +2,8 @@
 //!
 //! Endpoints and claims come from `https://auth.hackclub.com/.well-known/openid-configuration`:
 //! `/oauth/authorize`, `/oauth/token`, `/oauth/userinfo`. The stable user id is the `sub`
-//! claim (e.g. `ident!abc123`); there is no username claim, so we derive one from `nickname`.
+//! claim (e.g. `ident!abc123`); there is no username claim, so we derive one: from the Slack
+//! display name people know each other by on Hack Club's Slack, else from `nickname`.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -66,32 +67,43 @@ pub fn safe_return_to(s: &str) -> String {
 
 const RESERVED_USERNAMES: &[&str] = &["current", "me", "admin", "api", "root", "hindsight", "byte"];
 
-/// Lowercase `[a-z0-9-]`, no repeated or edge dashes, max 32 chars.
+/// Lowercase `[a-z0-9_-]`: an underscore stays one, as Slack names use them (`mixid_mbb`),
+/// and other separators become a dash; no repeated or edge separators, max 32 chars.
 pub fn slugify(s: &str) -> String {
+    let separated = |o: &String| o.ends_with('-') || o.ends_with('_');
     let mut out = String::new();
     for c in s.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() {
             out.push(c);
-        } else if matches!(c, ' ' | '-' | '_' | '.') && !out.ends_with('-') {
+        } else if c == '_' && !separated(&out) {
+            out.push('_');
+        } else if matches!(c, ' ' | '-' | '.') && !separated(&out) {
             out.push('-');
         }
     }
-    let trimmed = out.trim_matches('-');
-    trimmed
+    let edge = |c: char| c == '-' || c == '_';
+    out.trim_matches(edge)
         .chars()
         .take(32)
         .collect::<String>()
-        .trim_matches('-')
+        .trim_matches(edge)
         .to_string()
 }
 
-pub fn base_username(info: &UserInfo) -> String {
-    let base = [&info.nickname, &info.name, &info.given_name]
-        .into_iter()
-        .flatten()
-        .map(|s| slugify(s))
-        .find(|s| s.len() >= 2)
-        .unwrap_or_else(|| "hacker".to_string());
+/// The username to give someone: their Slack display name when cachet knows it, else their
+/// Hack Club nickname or name.
+pub fn base_username(slack_name: Option<&str>, info: &UserInfo) -> String {
+    let base = [
+        slack_name,
+        info.nickname.as_deref(),
+        info.name.as_deref(),
+        info.given_name.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(slugify)
+    .find(|s| s.len() >= 2)
+    .unwrap_or_else(|| "hacker".to_string());
     if RESERVED_USERNAMES.contains(&base.as_str()) {
         format!("{base}-user")
     } else {
@@ -473,7 +485,8 @@ pub async fn callback(
         .json()
         .await?;
 
-    let (user_id, username) = upsert_user(&s.pool, &info).await?;
+    let slack = slack_lookup(&s, info.slack_id.as_deref()).await;
+    let (user_id, username) = upsert_user(&s.pool, &info, slack.display_name.as_deref()).await?;
     tracing::info!(%username, "user logged in");
 
     let secure = s.cfg.secure_cookies();
@@ -489,8 +502,24 @@ pub async fn callback(
     Ok((jar, Redirect::to(&return_to)))
 }
 
-/// Create or update the user for a Hack Club Auth identity. Returns `(id, username)`.
-pub async fn upsert_user(pool: &PgPool, info: &UserInfo) -> Result<(Uuid, String), AppError> {
+/// Whether `username` is one this server made from the Hack Club Auth claims alone, before
+/// usernames came from Slack: the name itself, or with the 4-hex suffix a clash adds.
+fn named_from_auth(username: &str, info: &UserInfo) -> bool {
+    let base = base_username(None, info);
+    let stem = format!("{}-", base.chars().take(27).collect::<String>());
+    username == base
+        || username.strip_prefix(&stem).is_some_and(|suffix| {
+            suffix.len() == 4 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+/// Create or update the user for a Hack Club Auth identity, named after `slack_name` (their
+/// Slack display name) when there is one. Returns `(id, username)`.
+pub async fn upsert_user(
+    pool: &PgPool,
+    info: &UserInfo,
+    slack_name: Option<&str>,
+) -> Result<(Uuid, String), AppError> {
     let display = info.name.clone().or_else(|| info.nickname.clone());
 
     let existing: Option<(Uuid, String)> = sqlx::query_as(
@@ -504,11 +533,34 @@ pub async fn upsert_user(pool: &PgPool, info: &UserInfo) -> Result<(Uuid, String
     .bind(&info.verification_status)
     .fetch_optional(pool)
     .await?;
-    if let Some(row) = existing {
-        return Ok(row);
+    if let Some((id, username)) = existing {
+        // An account named before usernames came from Slack takes its Slack name once, if
+        // it's free. After that the name stays put when the Slack one changes, so links to
+        // the profile keep working.
+        let wanted = base_username(slack_name, info);
+        if slack_name.is_some() && wanted != username && named_from_auth(&username, info) {
+            let renamed: Option<String> = sqlx::query_scalar(
+                "UPDATE users SET username = $2, updated_at = now()
+                 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM users WHERE username = $2)
+                 RETURNING username",
+            )
+            .bind(id)
+            .bind(&wanted)
+            .fetch_optional(pool)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("could not rename {username} to {wanted}: {e}");
+                None
+            });
+            if let Some(name) = renamed {
+                tracing::info!(from = %username, to = %name, "username now from Slack");
+                return Ok((id, name));
+            }
+        }
+        return Ok((id, username));
     }
 
-    let base = base_username(info);
+    let base = base_username(slack_name, info);
     for attempt in 0..10 {
         let candidate = if attempt == 0 {
             base.clone()
@@ -562,23 +614,57 @@ mod tests {
     #[test]
     fn slugify_cases() {
         assert_eq!(slugify("Orpheus the Dino"), "orpheus-the-dino");
-        assert_eq!(slugify("  --Hi__There!! "), "hi-there");
+        assert_eq!(slugify("  --Hi__There!! "), "hi_there");
+        assert_eq!(slugify("mixid_mbb"), "mixid_mbb");
+        assert_eq!(slugify("_a. _b_"), "a-b");
         assert_eq!(slugify("ÅÄÖ"), "");
         assert_eq!(slugify(&"a".repeat(100)).len(), 32);
     }
 
     #[test]
-    fn username_prefers_nickname_then_name() {
-        assert_eq!(base_username(&info(Some("Zed"), Some("Zachary"))), "zed");
-        assert_eq!(base_username(&info(None, Some("Zachary Q"))), "zachary-q");
-        assert_eq!(base_username(&info(Some("x"), None)), "hacker");
-        assert_eq!(base_username(&info(None, None)), "hacker");
+    fn username_prefers_slack_name_then_nickname_then_name() {
+        let zed = info(Some("Zed"), Some("Zachary"));
+        assert_eq!(base_username(Some("zed_codes"), &zed), "zed_codes");
+        assert_eq!(
+            base_username(Some("?"), &zed),
+            "zed",
+            "an unusable Slack name is skipped"
+        );
+        assert_eq!(base_username(None, &zed), "zed");
+        assert_eq!(
+            base_username(None, &info(None, Some("Zachary Q"))),
+            "zachary-q"
+        );
+        assert_eq!(base_username(None, &info(Some("x"), None)), "hacker");
+        assert_eq!(base_username(None, &info(None, None)), "hacker");
     }
 
     #[test]
     fn reserved_usernames_are_avoided() {
-        assert_eq!(base_username(&info(Some("current"), None)), "current-user");
-        assert_eq!(base_username(&info(Some("Admin"), None)), "admin-user");
+        assert_eq!(
+            base_username(None, &info(Some("current"), None)),
+            "current-user"
+        );
+        assert_eq!(
+            base_username(Some("Admin"), &info(None, None)),
+            "admin-user"
+        );
+    }
+
+    #[test]
+    fn only_names_made_from_auth_are_moved_to_slack_names() {
+        let maks = info(Some("Maksymilian"), Some("Maksymilian Bytom"));
+        assert!(named_from_auth("maksymilian", &maks));
+        assert!(
+            named_from_auth("maksymilian-3fa0", &maks),
+            "with a clash's suffix"
+        );
+        assert!(
+            !named_from_auth("mixid_mbb", &maks),
+            "already from Slack: stays put"
+        );
+        assert!(!named_from_auth("maksymilian-bytom", &maks));
+        assert!(!named_from_auth("maksymilian-xyz9", &maks));
     }
 
     #[test]
