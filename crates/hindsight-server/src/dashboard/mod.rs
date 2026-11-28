@@ -41,12 +41,13 @@ enum Tab {
 }
 
 impl Tab {
-    const NAV: [(Tab, &'static str, &'static str); 5] = [
-        (Tab::Home, "/", "Home"),
-        (Tab::Today, "/today", "Today"),
-        (Tab::Projects, "/projects", "Projects"),
-        (Tab::Recaps, "/recaps", "Recaps"),
-        (Tab::Snapshots, "/snapshots", "Snapshots"),
+    /// Each tab's path, name and icon, as the desktop app's sidebar draws them.
+    const NAV: [(Tab, &'static str, &'static str, &'static str); 5] = [
+        (Tab::Home, "/", "Home", ICON_HOME),
+        (Tab::Today, "/today", "Today", ICON_TODAY),
+        (Tab::Projects, "/projects", "Projects", ICON_PROJECTS),
+        (Tab::Recaps, "/recaps", "Recaps", ICON_RECAPS),
+        (Tab::Snapshots, "/snapshots", "Snapshots", ICON_SNAPSHOTS),
     ];
 
     fn title(self) -> &'static str {
@@ -264,9 +265,9 @@ async fn page(
 /// The document around a page: the head, the sidebar with the app's tabs, the page itself.
 fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
     let mut nav = String::new();
-    for (t, href, label) in Tab::NAV {
+    for (t, href, label, icon) in Tab::NAV {
         nav.push_str(&format!(
-            r#"<a href="{href}"{}>{label}</a>"#,
+            r#"<a href="{href}"{}>{icon}{label}</a>"#,
             if t == tab {
                 r#" aria-current="page""#
             } else {
@@ -348,6 +349,13 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
 }
 
 /// The admin link's mark: a person with a star (Lucide's `user-star`), for the review panel.
+// The tabs' icons, left of their names: Lucide's house, calendar-days, folder-git-2, scroll-text
+// and camera (lucide.dev, v1.82.0, ISC licence), the same as the desktop app's sidebar.
+const ICON_HOME: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>"#;
+const ICON_TODAY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></svg>"#;
+const ICON_PROJECTS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></svg>"#;
+const ICON_RECAPS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></svg>"#;
+const ICON_SNAPSHOTS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></svg>"#;
 const ICON_ADMIN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.051 12.616a1 1 0 0 1 1.909.024l.737 1.452a1 1 0 0 0 .737.535l1.634.256a1 1 0 0 1 .588 1.806l-1.172 1.168a1 1 0 0 0-.282.866l.259 1.613a1 1 0 0 1-1.541 1.134l-1.465-.75a1 1 0 0 0-.912 0l-1.465.75a1 1 0 0 1-1.539-1.133l.258-1.613a1 1 0 0 0-.282-.866l-1.156-1.153a1 1 0 0 1 .572-1.822l1.633-.256a1 1 0 0 0 .737-.535z"/><path d="M8 15H7a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/></svg>"#;
 
 /// Keeps the `hs_tz` cookie on the browser's zone; when it was missing or wrong, the page was
