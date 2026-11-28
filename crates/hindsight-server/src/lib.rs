@@ -1,5 +1,6 @@
 //! Hindsight central API.
 
+pub mod admin_proxy;
 pub mod auth;
 pub mod batches;
 pub mod checkins;
@@ -20,7 +21,7 @@ pub mod stats;
 pub mod ws;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::Router;
 use tower_http::trace::TraceLayer;
 
@@ -87,6 +88,15 @@ pub fn router(state: AppState) -> Router {
         .route("/recaps", get(dashboard::recaps))
         .route("/snapshots", get(dashboard::snapshots))
         .route("/settings", get(dashboard::settings))
+        // The private admin panel, on this same address when `ADMIN_UPSTREAM` names it.
+        .route(
+            "/admin",
+            any(admin_proxy::forward).layer(DefaultBodyLimit::max(admin_proxy::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/admin/{*rest}",
+            any(admin_proxy::forward).layer(DefaultBodyLimit::max(admin_proxy::MAX_BODY_BYTES)),
+        )
         .fallback(site::serve)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

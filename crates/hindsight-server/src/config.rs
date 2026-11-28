@@ -37,9 +37,25 @@ pub struct Config {
     /// dashboard's sidebar. The panel (Hindsight-Secrets) checks the same list itself; this
     /// only decides who sees the link.
     pub admin_hca_ids: BTreeSet<String>,
-    /// Where the link goes (`ADMIN_URL`): `/admin` on this host, where the reverse proxy
-    /// sends it to the panel, unless set (`http://localhost:8090/admin` in development).
+    /// Where the link goes (`ADMIN_URL`): `/admin` on this host unless set.
     pub admin_url: String,
+    /// The admin panel this server passes `/admin` on to (`ADMIN_UPSTREAM`, such as
+    /// `http://secrets:8090`), so it's served on this address and port; unset, no `/admin`.
+    pub admin_upstream: Option<String>,
+}
+
+/// `ADMIN_UPSTREAM` checked: plain `http://` to a host on the private network, no path, so
+/// a typo stops the server instead of sending admins' cookies somewhere unexpected.
+fn admin_upstream(v: Option<String>) -> Result<Option<String>> {
+    let Some(v) = v else { return Ok(None) };
+    let v = v.trim_end_matches('/');
+    let rest = v
+        .strip_prefix("http://")
+        .context("ADMIN_UPSTREAM must start with http:// (the panel on the private network)")?;
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@']) {
+        anyhow::bail!("ADMIN_UPSTREAM must be a host and port only, such as http://secrets:8090");
+    }
+    Ok(Some(v.to_string()))
 }
 
 /// A whole number of seconds from `key`, `default` when unset, checked against `range`.
@@ -125,6 +141,7 @@ impl Config {
                 .map(String::from)
                 .collect(),
             admin_url: opt("ADMIN_URL").unwrap_or_else(|| "/admin".into()),
+            admin_upstream: admin_upstream(opt("ADMIN_UPSTREAM"))?,
         })
     }
 
@@ -166,6 +183,33 @@ impl Config {
             contribution_window_s: DEFAULT_CONTRIBUTION_SECS,
             admin_hca_ids: BTreeSet::new(),
             admin_url: "/admin".into(),
+            admin_upstream: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_admin_upstream_is_a_plain_host_on_the_private_network() {
+        let up = |v: &str| admin_upstream(Some(v.into()));
+        assert_eq!(
+            up("http://secrets:8090/").unwrap().as_deref(),
+            Some("http://secrets:8090")
+        );
+        assert_eq!(admin_upstream(None).unwrap(), None);
+        assert!(
+            up("https://secrets:8090").is_err(),
+            "the private network is plain http"
+        );
+        assert!(up("secrets:8090").is_err());
+        assert!(
+            up("http://secrets:8090/admin").is_err(),
+            "no path: /admin is added"
+        );
+        assert!(up("http://user@evil.example").is_err());
+        assert!(up("http://").is_err());
     }
 }
