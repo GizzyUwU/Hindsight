@@ -152,7 +152,7 @@
   }
 
   .hatch-line {
-    stroke: rgb(17 17 17 / 0.32);
+    stroke: color-mix(in srgb, var(--ink) 32%, transparent);
     stroke-width: 2.2;
   }
 

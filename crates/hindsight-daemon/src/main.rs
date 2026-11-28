@@ -31,6 +31,7 @@ mod login;
 mod lsp;
 mod pictures;
 mod presence;
+mod profile;
 mod recap;
 mod sync;
 mod typing;

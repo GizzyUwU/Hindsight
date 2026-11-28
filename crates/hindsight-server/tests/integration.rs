@@ -1354,3 +1354,210 @@ async fn a_revealed_picture_verifies_and_a_changed_one_or_a_strangers_is_refused
     assert!(!uploads);
     db.drop().await;
 }
+
+#[tokio::test]
+async fn profile_and_devices_change_from_settings() {
+    let Ok(base_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping Postgres integration test");
+        return;
+    };
+    let db = TestDb::create(&base_url).await;
+    hindsight_server::prepare_database(&db.pool)
+        .await
+        .expect("migrations");
+    let state = AppState::new(db.pool.clone(), Config::for_tests(db.url.clone())).unwrap();
+    let app = hindsight_server::router(state);
+
+    // No Slack ID, so reading the profile never asks Slack.
+    let (user_id,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO users (hca_id, username, display_name) VALUES ('ident!me', 'orpheus', 'Orpheus')
+         RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO users (hca_id, username) VALUES ('ident!other', 'taken_name')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let device = |name: &'static str, key: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            let (id,): (Uuid,) = sqlx::query_as(
+                "INSERT INTO devices (user_id, name, platform, api_key_hash)
+                 VALUES ($1, $2, 'windows', $3) RETURNING id",
+            )
+            .bind(user_id)
+            .bind(name)
+            .bind(blake3::hash(key.as_bytes()).as_bytes().to_vec())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let (desk_key, laptop_key) = ("hsd_desk_key", "hsd_laptop_key");
+    let desk = device("desk", desk_key).await;
+    let laptop = device("laptop", laptop_key).await;
+
+    let (st, me) = call(&app, "GET", "/api/v1/me", Some(desk_key), None).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert_eq!(me["username"], "orpheus");
+    assert_eq!(me["display_name"], "Orpheus");
+    assert_eq!(me["public_profile"], false);
+    assert!(me["username_locked_until"].is_null());
+
+    // Name, country and zone.
+    let change = json!({"display_name": "  Orpheus the Dino ", "country": "pl", "timezone": "Europe/Warsaw"});
+    let (st, me) = call(&app, "PATCH", "/api/v1/me", Some(desk_key), Some(change)).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert_eq!(me["display_name"], "Orpheus the Dino");
+    assert_eq!(me["country"], "PL");
+    assert_eq!(me["timezone"], "Europe/Warsaw");
+
+    for (bad, status) in [
+        (json!({"timezone": "Mars/Base"}), StatusCode::BAD_REQUEST),
+        (json!({"country": "POL"}), StatusCode::BAD_REQUEST),
+        (json!({"username": "Bad Name!"}), StatusCode::BAD_REQUEST),
+        (json!({"username": "settings"}), StatusCode::BAD_REQUEST),
+        (json!({"username": "taken_name"}), StatusCode::CONFLICT),
+    ] {
+        let (st, body) = call(
+            &app,
+            "PATCH",
+            "/api/v1/me",
+            Some(desk_key),
+            Some(bad.clone()),
+        )
+        .await;
+        assert_eq!(st, status, "{bad} -> {body}");
+        assert!(body["error"].is_string());
+    }
+    // A refused change leaves the rest as it was.
+    let (_, me) = call(&app, "GET", "/api/v1/me", Some(desk_key), None).await;
+    assert_eq!(me["timezone"], "Europe/Warsaw");
+    assert_eq!(me["username"], "orpheus");
+
+    // A new username, then none for 30 days.
+    let (st, me) = call(
+        &app,
+        "PATCH",
+        "/api/v1/me",
+        Some(desk_key),
+        Some(json!({"username": "Orpheus_2"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert_eq!(me["username"], "orpheus_2");
+    assert!(me["username_locked_until"].is_string());
+    let (st, body) = call(
+        &app,
+        "PATCH",
+        "/api/v1/me",
+        Some(desk_key),
+        Some(json!({"username": "orpheus_3"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    // Sending the same name again is no change, so it isn't refused.
+    let (st, _) = call(
+        &app,
+        "PATCH",
+        "/api/v1/me",
+        Some(desk_key),
+        Some(json!({"username": "orpheus_2"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Empty clears; public stats turn on.
+    let change = json!({"display_name": "", "timezone": "", "public_profile": true});
+    let (st, me) = call(&app, "PATCH", "/api/v1/me", Some(desk_key), Some(change)).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert!(me["display_name"].is_null());
+    assert!(me["timezone"].is_null());
+    assert_eq!(me["public_profile"], true);
+
+    // Computers: the one asking is marked; another is renamed, then signed out.
+    let (st, list) = call(&app, "GET", "/api/v1/devices", Some(desk_key), None).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let list = list.as_array().unwrap().clone();
+    assert_eq!(list.len(), 2);
+    let this: Vec<_> = list.iter().filter(|d| d["this_device"] == true).collect();
+    assert_eq!(this.len(), 1);
+    assert_eq!(this[0]["id"], desk.to_string());
+
+    let path = format!("/api/v1/devices/{laptop}");
+    let (st, _) = call(
+        &app,
+        "PATCH",
+        &path,
+        Some(desk_key),
+        Some(json!({"name": " MacBook "})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call(
+        &app,
+        "PATCH",
+        &path,
+        Some(desk_key),
+        Some(json!({"name": "  "})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (name,): (String,) = sqlx::query_as("SELECT name FROM devices WHERE id = $1")
+        .bind(laptop)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(name, "MacBook");
+
+    let (st, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/devices/{desk}"),
+        Some(desk_key),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "the computer asking signs itself out with Sign out"
+    );
+    let (st, _) = call(&app, "DELETE", &path, Some(desk_key), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call(&app, "GET", "/api/v1/me", Some(laptop_key), None).await;
+    assert_eq!(
+        st,
+        StatusCode::UNAUTHORIZED,
+        "a signed-out computer's key stops working"
+    );
+    let (_, list) = call(&app, "GET", "/api/v1/devices", Some(desk_key), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // Someone else's computer can't be touched.
+    let (other_id,): (Uuid,) = sqlx::query_as("SELECT id FROM users WHERE username = 'taken_name'")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let (theirs,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, 'theirs', $2) RETURNING id",
+    )
+    .bind(other_id)
+    .bind(blake3::hash(b"hsd_theirs").as_bytes().to_vec())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let (st, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/devices/{theirs}"),
+        Some(desk_key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    db.drop().await;
+}

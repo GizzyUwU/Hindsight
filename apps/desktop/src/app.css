@@ -63,6 +63,45 @@
   --m-press: 90ms;
 }
 
+/*
+ * Dark: the same system turned down. Surfaces step up in lightness the way they step down in
+ * light (bg, surface, raised), the accent lifts so it keeps its contrast, and the one dark
+ * panel per screen sits a step above the surfaces so it still stands out.
+ * `data-theme` on <html> is always `light` or `dark`: app.html resolves "System" before the
+ * first paint and theme.svelte.ts follows the system and Settings > Appearance after that.
+ */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #0e0e0f;
+  --surface: #19191b;
+  --raised: #232326;
+  --line: #29292c;
+  --line-strong: #3a3a3e;
+  --grid: #222225;
+  --ink: #f1f1f2;
+  --muted: #9b9ba1;
+  --faint: #38383c;
+  --neutral: #7d7d84;
+  --accent: #5b84ff;
+  --accent-hover: #7b9cff;
+  --accent-ink: #ffffff;
+  --accent-tint: rgb(91 132 255 / 0.24);
+  --hatch: rgb(241 241 242 / 0.24);
+
+  --field: #26262a;
+  --field-ink: #ffffff;
+  --field-muted: #a6a6ac;
+  --field-line: #3a3a3f;
+  --field-button: #ffffff;
+  --field-button-ink: #111111;
+
+  --ok: #3dbb72;
+  --off: #ef5b4f;
+
+  --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 12px 32px rgb(0 0 0 / 0.5);
+}
+
 
 *,
 *::before,

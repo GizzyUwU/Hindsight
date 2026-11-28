@@ -5,6 +5,17 @@
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Hindsight</title>
+    <script>
+      // Settings > Appearance, applied before the first paint so a dark window never flashes
+      // white. theme.svelte.ts keeps it up to date after this.
+      try {
+        var t = localStorage.getItem('hs-theme');
+        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t;
+      } catch (e) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="off">

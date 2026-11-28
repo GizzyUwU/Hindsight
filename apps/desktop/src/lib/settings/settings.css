@@ -1,0 +1,433 @@
+/*
+ * Settings: the pieces every tab shares. Flat surface cards (no borders or shadows, as the rest
+ * of the app), rows split by hairlines inside them, visible labels above every field, errors
+ * under their field. Tokens only, so the dark theme comes for free.
+ */
+
+.st-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  container-type: inline-size;
+}
+
+/* ---- a card ---- */
+
+.st-card {
+  display: flex;
+  flex-direction: column;
+  padding: var(--s-5);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+
+.st-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: var(--s-4);
+}
+
+.st-card-title {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.st-card-sub {
+  max-width: 60ch;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* ---- rows inside a card ---- */
+
+.st-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-3) var(--s-6);
+  min-height: 64px;
+  padding: 12px 0;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+
+.st-row:last-child {
+  padding-bottom: 0;
+}
+
+.st-row-text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.st-label {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.st-hint {
+  max-width: 56ch;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.st-aside {
+  margin-left: 8px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.st-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-3);
+}
+
+@container (max-width: 560px) {
+  .st-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .st-control {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
+
+/* ---- fields ---- */
+
+.st-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-5) var(--s-4);
+}
+
+@container (max-width: 600px) {
+  .st-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.st-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.st-field > label,
+.st-field-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.st-input {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--raised);
+  color: var(--ink);
+  transition:
+    border-color 140ms var(--ease),
+    box-shadow 140ms var(--ease);
+}
+
+.st-input:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+.st-input[data-invalid='true'] {
+  border-color: var(--off);
+}
+
+.st-input[data-disabled='true'] {
+  background: transparent;
+  color: var(--muted);
+}
+
+.st-input input,
+.st-input select {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+}
+
+.st-input select {
+  appearance: none;
+  cursor: pointer;
+}
+
+.st-input select option,
+.st-input select optgroup {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+.st-input .st-prefix {
+  font-family: var(--mono);
+  color: var(--muted);
+}
+
+.st-input .st-chevron {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.st-field-error {
+  font-size: 13px;
+  color: var(--off);
+}
+
+.st-link-btn {
+  align-self: flex-start;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  color: var(--accent);
+  text-align: left;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-link-btn:hover {
+    color: var(--accent-hover);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+/* A form's foot: what happened on the left, the action on the right. */
+.st-form-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-3);
+  margin-top: var(--s-5);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--line);
+}
+
+.st-form-foot .st-status {
+  margin-right: auto;
+}
+
+.st-status {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.st-status--error {
+  color: var(--off);
+}
+
+.st-status--ok {
+  color: var(--ok);
+}
+
+/* ---- buttons this page adds ---- */
+
+.btn--danger {
+  border-color: transparent;
+  background: var(--off);
+  color: #fff;
+  font-weight: 600;
+}
+
+.btn--quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.btn--sm {
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn--danger:hover:not(:disabled) {
+    border-color: transparent;
+    color: #fff;
+    background: color-mix(in srgb, var(--off) 86%, black);
+  }
+
+  .btn--quiet:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--raised);
+  }
+}
+
+/* ---- a switch: on is the accent, the knob slides and stretches while pressed ---- */
+
+.st-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 44px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--faint);
+  transition: background-color 180ms var(--ease);
+}
+
+.st-switch[aria-checked='true'] {
+  background: var(--accent);
+}
+
+.st-switch .knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  transition:
+    transform 180ms var(--ease),
+    width 90ms var(--ease);
+}
+
+.st-switch[aria-checked='true'] .knob {
+  transform: translateX(18px);
+}
+
+.st-switch:active:not(:disabled) .knob {
+  width: 24px;
+}
+
+.st-switch[aria-checked='true']:active:not(:disabled) .knob {
+  transform: translateX(14px);
+}
+
+.st-switch:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* An invisible 44px hit area around the 26px track. */
+.st-switch::after {
+  content: '';
+  position: absolute;
+  inset: -9px -4px;
+}
+
+/* ---- a step inside a card: confirming, or the sign-in code ---- */
+
+.st-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin-top: var(--s-3);
+  padding: var(--s-4) var(--s-5);
+  border-radius: 12px;
+  background: var(--raised);
+  animation: st-panel-in var(--m-in) var(--ease-enter);
+}
+
+@keyframes st-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.st-panel-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.st-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+/* A small pill after a name ("This computer", "Coming soon"). */
+.st-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--raised);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.st-pill--accent {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+/* A real brand mark beside a connection, on a white tile in both themes. */
+.st-brand {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.06);
+}
+
+.st-brand img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+/* A line glyph tile (a computer). */
+.st-glyph {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--ink);
+}
+
+.st-glyph svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-panel {
+    animation: none;
+  }
+}

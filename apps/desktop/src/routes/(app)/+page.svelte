@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatDuration, formatShortDay, localDate } from '$lib/api';
-  import { dashboard, historyMessage, live } from '$lib/live.svelte';
+  import { dashboard, displayName, historyMessage, live } from '$lib/live.svelte';
   import { streaks, type Overview } from '$lib/dashboard';
   import * as mock from '$lib/mock';
   import ActivityCalendar from '$lib/components/ActivityCalendar.svelte';
@@ -47,7 +47,7 @@
     };
   });
 
-  const name = $derived(live.inApp ? (live.slack?.display_name ?? live.status?.username ?? null) : 'orpheus');
+  const name = $derived(live.inApp ? displayName() : 'orpheus');
   const greeting = $derived.by(() => {
     const h = new Date().getHours();
     return h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';

@@ -10,6 +10,8 @@ use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use chrono_tz::Tz;
 use hindsight_core::rollup::MarkerKind;
 
+use crate::profile::Profile;
+
 use super::model::{
     self, last, overview, project_detail, project_list, project_name, recaps, snapshots, streaks,
     sum_maps, timeline_weeks, tokens_of, top_by, with_other, Day, LogDay, LogEntry, Model,
@@ -24,16 +26,51 @@ use super::text::{
 /// Who is looking, and when.
 pub struct Viewer {
     pub username: String,
-    pub slack_id: Option<String>,
-    /// Slack's name, else the username.
+    /// Their display name, else the username.
     pub name: String,
     pub picture: Option<String>,
     pub now: DateTime<Tz>,
     /// The admin panel's address, for an admin (`ADMIN_HCA_IDS`); `None` for everyone else.
     pub admin_url: Option<String>,
+    /// Everything Settings shows about them.
+    pub profile: Profile,
 }
 
 impl Viewer {
+    pub fn new(profile: Profile, now: DateTime<Tz>, admin_url: Option<String>) -> Self {
+        let name = profile
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&profile.username)
+            .to_string();
+        Viewer {
+            username: profile.username.clone(),
+            name,
+            picture: profile.avatar_url.clone(),
+            now,
+            admin_url,
+            profile,
+        }
+    }
+
+    /// Someone with nothing set but a username, for tests.
+    #[cfg(test)]
+    pub fn sample(username: &str) -> Self {
+        let profile = Profile {
+            username: username.into(),
+            display_name: None,
+            avatar_url: None,
+            slack_id: None,
+            country: None,
+            timezone: None,
+            public_profile: false,
+            username_locked_until: None,
+        };
+        Viewer::new(profile, chrono::Utc::now().with_timezone(&Tz::UTC), None)
+    }
+
     fn first_name(&self) -> &str {
         self.name
             .split_whitespace()
@@ -146,7 +183,7 @@ const ICON_ARROW: &str = r#"<svg class="ds-chev" viewBox="0 0 16 16" fill="none"
 const ICON_LEFT: &str = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>"#;
 const ICON_RIGHT: &str = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>"#;
 const ICON_GLASS: &str = r#"<svg class="ds-glass" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.3 3.3"/></svg>"#;
-const DOWNLOAD: &str = "https://github.com/MIXIDtheSilly/Hindsight/releases";
+pub(super) const DOWNLOAD: &str = "https://github.com/MIXIDtheSilly/Hindsight/releases";
 
 /// A row of choices, each a link; the current one is marked.
 fn segmented(label: &str, items: &[(String, &str, bool)]) -> String {
@@ -168,7 +205,7 @@ fn segmented(label: &str, items: &[(String, &str, bool)]) -> String {
 }
 
 /// A page's heading. `eyebrow` and `actions` are HTML.
-fn head(eyebrow: &str, title: &str, actions: &str) -> String {
+pub(super) fn head(eyebrow: &str, title: &str, actions: &str) -> String {
     format!(
         r#"<header class="ds-head"><div><span class="ds-eyebrow">{eyebrow}</span><h1 class="ds-title">{}</h1></div>{}</header>"#,
         esc(title),
@@ -2256,29 +2293,6 @@ pub fn avatar(v: &Viewer, large: bool) -> String {
     }
 }
 
-pub fn settings(v: &Viewer) -> String {
-    format!(
-        r#"{}
-  <div class="ds-duo ds-duo--even">
-    <section class="ds-card" aria-labelledby="st-acct"><div class="ds-card__head"><h2 id="st-acct" class="ds-card__title ds-card__title--sm">Hack Club account</h2></div>
-      <div class="ds-account">{}<span><b>{}</b><span class="ds-sub">@{}</span></span></div>
-      <dl class="ds-kv"><div><dt>Username</dt><dd class="mono">{}</dd></div><div><dt>Slack</dt><dd class="mono">{}</dd></div></dl>
-      <form method="post" action="/auth/logout"><button type="submit" class="btn btn--secondary">Sign out</button></form>
-    </section>
-    <section class="ds-card" aria-labelledby="st-app"><div class="ds-card__head"><h2 id="st-app" class="ds-card__title ds-card__title--sm">The app</h2></div>
-      <p class="ds-sub ds-sub--body">The app does the tracking, and its settings (your plan’s price, day notes, the attention window) live there. Every computer you sign in on with this account adds up here.</p>
-      <a class="btn btn--primary" href="{DOWNLOAD}">Download the beta</a>
-    </section>
-  </div>"#,
-        head("Your account", "Settings", ""),
-        avatar(v, true),
-        esc(&v.name),
-        esc(&v.username),
-        esc(&v.username),
-        esc(v.slack_id.as_deref().unwrap_or("–")),
-    )
-}
-
 /// Nothing has been counted on any computer yet.
 pub fn start(m: &Model, v: &Viewer) -> String {
     format!(
@@ -2385,14 +2399,9 @@ mod tests {
                 verified: true,
             }],
         );
-        let v = Viewer {
-            username: "orpheus".into(),
-            slack_id: None,
-            name: "Orpheus Dino".into(),
-            picture: None,
-            now: tz.with_ymd_and_hms(2026, 11, 26, 12, 0, 0).unwrap(),
-            admin_url: None,
-        };
+        let mut v = Viewer::sample("orpheus");
+        v.name = "Orpheus Dino".into();
+        v.now = tz.with_ymd_and_hms(2026, 11, 26, 12, 0, 0).unwrap();
         (m, v)
     }
 

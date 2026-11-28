@@ -5,7 +5,8 @@
  *   - the project search filtering as you type (the server still draws the rows),
  *   - the pills that jump between days in a project's work log,
  *   - the snapshot viewer, and keyboard shortcuts: "/" searches projects, left and right step
- *     through recaps.
+ *     through recaps,
+ *   - Settings: saving the profile, renaming and signing out computers, the theme.
  * Nothing here animates.
  */
 
@@ -197,3 +198,243 @@ if (snapData) {
     if (!viewer.open) viewer.showModal();
   }));
 }
+
+// ---- settings --------------------------------------------------------------------------------
+// The forms and switches on /settings save through the API the app uses (PATCH /api/v1/me and
+// friends, crates/hindsight-server/src/profile.rs), with the session cookie. Errors show under
+// their field or in the card's status line, in the server's own words.
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+    credentials: 'same-origin'
+  });
+  if (res.ok) return res.status === 204 ? null : res.json().catch(() => null);
+  const said = await res.json().catch(() => null);
+  throw new Error(said?.error || `The server said ${res.status}. Try again in a minute.`);
+}
+
+function say(el, text, kind) {
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('is-error', kind === 'error');
+  el.classList.toggle('is-ok', kind === 'ok');
+}
+
+// Countries and time zones are named by the browser (Intl), so the page sends only the codes.
+const COUNTRY_CODES = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
+const regionNames = (() => { try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; } })();
+const countryOf = (code) => regionNames?.of(code) ?? code;
+const browserZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ''; } })();
+
+function zoneOffset(zone, at) {
+  try {
+    return new Intl.DateTimeFormat('en-GB', { timeZone: zone, timeZoneName: 'shortOffset' }).formatToParts(at).find((p) => p.type === 'timeZoneName')?.value ?? '';
+  } catch { return ''; }
+}
+
+document.querySelectorAll('[data-country-name]').forEach((el) => { el.textContent = countryOf(el.dataset.countryName); });
+
+document.querySelectorAll('select[data-fill]').forEach((sel) => {
+  const keep = sel.dataset.value || '';
+  const first = sel.options[0];
+  sel.innerHTML = '';
+  sel.append(first);
+  if (sel.dataset.fill === 'countries') {
+    COUNTRY_CODES.map((code) => ({ code, name: countryOf(code) }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'en'))
+      .forEach(({ code, name }) => sel.append(new Option(name, code)));
+  } else {
+    const at = new Date();
+    const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [browserZone];
+    if (keep && !zones.includes(keep)) zones.push(keep);
+    const groups = new Map();
+    for (const id of zones) {
+      const slash = id.indexOf('/');
+      const region = slash > 0 ? id.slice(0, slash) : 'Other';
+      const place = (slash > 0 ? id.slice(slash + 1) : id).replaceAll('_', ' ').replaceAll('/', ', ');
+      if (!groups.has(region)) groups.set(region, []);
+      groups.get(region).push(new Option(`${place} (${zoneOffset(id, at)})`, id));
+    }
+    [...groups.keys()].sort().forEach((region) => {
+      const g = document.createElement('optgroup');
+      g.label = region;
+      g.append(...groups.get(region));
+      sel.append(g);
+    });
+  }
+  sel.value = keep;
+});
+
+const profileForm = document.querySelector('[data-profile-form]');
+if (profileForm) {
+  const fields = ['display_name', 'username', 'country', 'timezone'];
+  const input = (name) => profileForm.elements.namedItem(name);
+  const status = profileForm.querySelector('[data-status]');
+  const save = profileForm.querySelector('[data-save]');
+  const useZone = profileForm.querySelector('[data-use-zone]');
+  const initial = (name) => profileForm.dataset[`initial${name === 'display_name' ? 'Display_name' : name[0].toUpperCase() + name.slice(1)}`] ?? '';
+  const value = (name) => {
+    const v = input(name).value.trim();
+    return name === 'username' ? v.toLowerCase() : v;
+  };
+  const changes = () => {
+    const out = {};
+    for (const f of fields) if (!input(f).disabled && value(f) !== initial(f)) out[f] = value(f);
+    return out;
+  };
+  const fieldError = (name, text) => {
+    const note = document.getElementById(`st-${name}-note`);
+    const box = input(name).closest('.ds-st-input');
+    if (note && note.dataset.note) { note.textContent = text || note.dataset.note; note.classList.toggle('is-error', !!text); }
+    box?.setAttribute('data-invalid', text ? 'true' : 'false');
+    input(name).setAttribute('aria-invalid', text ? 'true' : 'false');
+  };
+  const refreshState = () => {
+    save.disabled = Object.keys(changes()).length === 0;
+    if (useZone) {
+      useZone.hidden = !browserZone || input('timezone').value === browserZone;
+      useZone.textContent = `Use this browser’s (${browserZone.split('/').pop().replaceAll('_', ' ')})`;
+    }
+  };
+  profileForm.addEventListener('input', refreshState);
+  profileForm.addEventListener('change', refreshState);
+  useZone?.addEventListener('click', () => { input('timezone').value = browserZone; refreshState(); });
+  refreshState();
+
+  profileForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = changes();
+    if (!Object.keys(body).length) return;
+    // Checked on Save, never while typing; the server checks the same again.
+    fieldError('display_name', '');
+    fieldError('username', '');
+    let bad = null;
+    if ([...(body.display_name ?? '')].length > 48) { fieldError('display_name', 'Display names are at most 48 characters.'); bad ??= 'display_name'; }
+    if ('username' in body) {
+      const u = body.username;
+      const why = u.length < 2 ? 'Usernames are at least 2 characters.'
+        : u.length > 32 ? 'Usernames are at most 32 characters.'
+        : !/^[a-z0-9](?:[a-z0-9]|[-_](?=[a-z0-9]))*$/.test(u) ? 'Use lowercase letters, numbers, - and _, not at the start or end.' : null;
+      if (why) { fieldError('username', why); bad ??= 'username'; }
+    }
+    if (bad) { input(bad).focus(); say(status, 'Fix the field marked in red.', 'error'); return; }
+    save.disabled = true;
+    const slow = setTimeout(() => say(status, 'Saving…'), 300);
+    try {
+      await api('PATCH', '/api/v1/me', body);
+      say(status, 'Saved.', 'ok');
+      // The sidebar and the card above show the new name after a reload.
+      setTimeout(() => location.reload(), 500);
+    } catch (err) {
+      if (/username/i.test(err.message)) { fieldError('username', err.message); input('username').focus(); say(status, 'Fix the field marked in red.', 'error'); }
+      else say(status, err.message, 'error');
+      save.disabled = false;
+    } finally {
+      clearTimeout(slow);
+    }
+  });
+}
+
+// Theme: kept in this browser under the same key as the app; html[data-theme] turns at once.
+const themeRadios = [...document.querySelectorAll('[data-theme-choice]')];
+if (themeRadios.length) {
+  const stored = () => { try { const t = localStorage.getItem('hs-theme'); return t === 'light' || t === 'dark' ? t : 'system'; } catch { return 'system'; } };
+  const apply = (choice) => {
+    const dark = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  };
+  const current = stored();
+  themeRadios.forEach((r) => { r.checked = r.value === current; });
+  themeRadios.forEach((r) => r.addEventListener('change', () => {
+    try { if (r.value === 'system') localStorage.removeItem('hs-theme'); else localStorage.setItem('hs-theme', r.value); } catch {}
+    apply(r.value);
+  }));
+}
+// "System" follows the computer as it changes, on every page.
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+  let t = null;
+  try { t = localStorage.getItem('hs-theme'); } catch {}
+  if (t !== 'light' && t !== 'dark') document.documentElement.dataset.theme = e.matches ? 'dark' : 'light';
+});
+
+document.querySelectorAll('[data-device]').forEach((row) => {
+  const id = row.dataset.device;
+  const actions = row.querySelector('[data-device-actions]');
+  const rename = row.querySelector('[data-rename]');
+  const revoke = row.querySelector('[data-revoke]');
+  const error = row.querySelector('[data-row-error]');
+  const nameEl = row.querySelector('[data-device-name]');
+  const field = rename.querySelector('input');
+  const showError = (text) => { error.textContent = text; error.hidden = !text; };
+  const close = () => { rename.hidden = true; revoke.hidden = true; actions.hidden = false; };
+
+  row.querySelector('[data-rename-open]').addEventListener('click', () => {
+    showError('');
+    actions.hidden = true;
+    revoke.hidden = true;
+    rename.hidden = false;
+    field.value = nameEl.textContent;
+    field.select();
+  });
+  row.querySelector('[data-rename-cancel]').addEventListener('click', close);
+  field.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  rename.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = field.value.trim();
+    if (!name) { showError('Give the computer a name.'); field.focus(); return; }
+    try {
+      await api('PATCH', `/api/v1/devices/${id}`, { name });
+      nameEl.textContent = name;
+      showError('');
+      close();
+    } catch (err) { showError(err.message); }
+  });
+
+  row.querySelector('[data-revoke-open]').addEventListener('click', () => { showError(''); rename.hidden = true; revoke.hidden = false; revoke.querySelector('[data-revoke-yes]').focus(); });
+  row.querySelector('[data-revoke-no]').addEventListener('click', close);
+  revoke.querySelector('[data-revoke-yes]').addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    e.currentTarget.textContent = 'Signing out…';
+    try {
+      await api('DELETE', `/api/v1/devices/${id}`);
+      row.remove();
+    } catch (err) {
+      showError(err.message);
+      e.currentTarget.disabled = false;
+      e.currentTarget.textContent = 'Sign it out';
+    }
+  });
+});
+
+document.querySelectorAll('[data-public]').forEach((sw) => sw.addEventListener('click', async () => {
+  const status = sw.closest('.ds-card').querySelector('[data-status]');
+  const next = sw.getAttribute('aria-checked') !== 'true';
+  sw.disabled = true;
+  say(status, '');
+  try {
+    const p = await api('PATCH', '/api/v1/me', { public_profile: next });
+    sw.setAttribute('aria-checked', String(!!p?.public_profile));
+  } catch (err) {
+    say(status, err.message, 'error');
+  } finally {
+    sw.disabled = false;
+  }
+}));
+
+document.querySelectorAll('[data-slack-refresh]').forEach((b) => b.addEventListener('click', async () => {
+  const status = b.closest('.ds-st-conn').querySelector('[data-status]');
+  b.disabled = true;
+  b.textContent = 'Copying…';
+  try {
+    await api('POST', '/api/v1/me/slack');
+    say(status, 'Your name and picture now match Slack.', 'ok');
+    setTimeout(() => location.reload(), 700);
+  } catch (err) {
+    say(status, err.message, 'error');
+    b.disabled = false;
+    b.textContent = 'Use Slack name and picture';
+  }
+}));

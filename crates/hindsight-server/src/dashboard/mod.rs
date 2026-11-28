@@ -9,6 +9,7 @@
 //! head sets it, and reloads once when it changes), and UTC stands in until it has.
 
 mod model;
+mod settings;
 mod text;
 mod views;
 
@@ -22,6 +23,7 @@ use uuid::Uuid;
 
 use crate::auth::OptionalSession;
 use crate::error::AppResult;
+use crate::profile::Profile;
 use crate::state::AppState;
 use model::{Model, Range, Unit, SPAN_DAYS};
 use text::{add_days, esc, midnight};
@@ -73,6 +75,8 @@ pub struct PageQuery {
     project: Option<String>,
     /// `rows`: only the project table, for the live search.
     part: Option<String>,
+    /// The Settings tab: `appearance`, `setup`, `connections` or `privacy`; else Profile.
+    tab: Option<String>,
 }
 
 /// The viewer's zone from the cookie, if it names one both we and Postgres know.
@@ -121,10 +125,27 @@ fn rollup_days(tab: Tab) -> Option<i64> {
     }
 }
 
-async fn load(s: &AppState, user_id: Uuid, tz: Tz, tab: Tab) -> AppResult<(Viewer, Option<Model>)> {
+/// The zone to draw days in: the one chosen in Settings, else the browser's.
+async fn day_zone(s: &AppState, profile: &Profile, headers: &HeaderMap) -> Tz {
+    match profile
+        .timezone
+        .as_deref()
+        .and_then(|z| z.parse::<Tz>().ok())
+    {
+        Some(tz) => tz,
+        None => zone(&s.pool, headers).await,
+    }
+}
+
+async fn load(
+    s: &AppState,
+    user_id: Uuid,
+    profile: Profile,
+    tz: Tz,
+    tab: Tab,
+) -> AppResult<(Viewer, Option<Model>)> {
     let now = Utc::now().with_timezone(&tz);
     let today = now.date_naive();
-    let me = crate::auth::load_me(&s.pool, user_id).await?;
     let range = |days: i64| {
         (
             midnight(tz, add_days(today, 1 - days)).with_timezone(&Utc),
@@ -132,7 +153,6 @@ async fn load(s: &AppState, user_id: Uuid, tz: Tz, tab: Tab) -> AppResult<(Viewe
         )
     };
     let (start, end) = range(SPAN_DAYS);
-    let slack = crate::auth::slack_lookup(s, me.slack_id.as_deref());
     let data = async {
         if tab == Tab::Settings {
             return Ok(None);
@@ -161,22 +181,8 @@ async fn load(s: &AppState, user_id: Uuid, tz: Tz, tab: Tab) -> AppResult<(Viewe
             pictures.unwrap_or_default(),
         )))
     };
-    let (slack, data) = tokio::join!(slack, data);
-    let name = slack
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .unwrap_or(&me.username)
-        .to_string();
-    let viewer = Viewer {
-        username: me.username,
-        slack_id: me.slack_id,
-        name,
-        picture: slack.image_url,
-        now,
-        admin_url: admin_url(s, user_id).await?,
-    };
+    let data = data.await;
+    let viewer = Viewer::new(profile, now, admin_url(s, user_id).await?);
     Ok((viewer, data?))
 }
 
@@ -223,13 +229,20 @@ async fn page(
     headers: &HeaderMap,
     tab: Tab,
     title: Option<&str>,
+    settings_tab: settings::SettingsTab,
     draw: impl FnOnce(&Model, &Viewer) -> String,
 ) -> AppResult<Option<Response>> {
     let Some(user_id) = signed_in(s, session).await? else {
         return Ok(None);
     };
-    let tz = zone(&s.pool, headers).await;
-    let (status, viewer, body) = match load(s, user_id, tz, tab).await {
+    let profile = crate::profile::load(s, user_id).await?;
+    let tz = day_zone(s, &profile, headers).await;
+    let devices = if tab == Tab::Settings {
+        crate::profile::device_list(&s.pool, user_id, None).await?
+    } else {
+        Vec::new()
+    };
+    let (status, viewer, body) = match load(s, user_id, profile.clone(), tz, tab).await {
         Ok((viewer, Some(m))) => {
             let body = if m.is_empty() && tab != Tab::Settings {
                 views::start(&m, &viewer)
@@ -239,20 +252,16 @@ async fn page(
             (StatusCode::OK, viewer, body)
         }
         Ok((viewer, None)) => {
-            let body = views::settings(&viewer);
+            let body = settings::page(&viewer, &devices, settings_tab);
             (StatusCode::OK, viewer, body)
         }
         Err(e) => {
             tracing::warn!("dashboard page failed: {e:?}");
-            let me = crate::auth::load_me(&s.pool, user_id).await?;
-            let viewer = Viewer {
-                name: me.username.clone(),
-                username: me.username,
-                slack_id: me.slack_id,
-                picture: None,
-                now: Utc::now().with_timezone(&tz),
-                admin_url: admin_url(s, user_id).await.ok().flatten(),
-            };
+            let viewer = Viewer::new(
+                profile,
+                Utc::now().with_timezone(&tz),
+                admin_url(s, user_id).await.ok().flatten(),
+            );
             (StatusCode::SERVICE_UNAVAILABLE, viewer, views::trouble())
         }
     };
@@ -296,6 +305,7 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
 <link rel="icon" href="/img/byte-wave.png" type="image/png">
 <meta name="theme-color" content="#ffffff">
 <script>{TZ_SCRIPT}</script>
+<script>{THEME_SCRIPT}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet">
@@ -365,6 +375,10 @@ const ICON_ADMIN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="current
 /// drawn in the wrong days, so it reloads once (only if the cookie took, so never in a loop).
 const TZ_SCRIPT: &str = "try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone,m=document.cookie.match(/(?:^|; )hs_tz=([^;]*)/),c=m&&decodeURIComponent(m[1]);if(z&&c!==z){document.cookie='hs_tz='+encodeURIComponent(z)+';path=/;max-age=31536000;samesite=lax';var n=document.cookie.match(/(?:^|; )hs_tz=([^;]*)/);if(n&&decodeURIComponent(n[1])===z)location.reload()}}catch(e){}";
 
+/// Settings > Appearance, kept in this browser under the same key as the app: html[data-theme]
+/// is `light` or `dark` before the first paint, "System" resolved from the browser.
+const THEME_SCRIPT: &str = "try{var t=localStorage.getItem('hs-theme');if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}";
+
 // ---- routes -----------------------------------------------------------------------------------
 
 /// `GET /`: Home when signed in, the landing page otherwise.
@@ -377,9 +391,15 @@ pub async fn home(
     Query(q): Query<PageQuery>,
 ) -> AppResult<Response> {
     let range = Range::parse(q.range.as_deref()).unwrap_or(Range::Week);
-    let page = page(&s, session, &headers, Tab::Home, None, |m, v| {
-        views::home(m, v, range)
-    })
+    let page = page(
+        &s,
+        session,
+        &headers,
+        Tab::Home,
+        None,
+        settings::SettingsTab::Profile,
+        |m, v| views::home(m, v, range),
+    )
     .await?;
     Ok(match page {
         Some(p) => p,
@@ -398,7 +418,16 @@ pub async fn today(
     headers: HeaderMap,
     uri: Uri,
 ) -> AppResult<Response> {
-    let page = page(&s, session, &headers, Tab::Today, None, views::today).await?;
+    let page = page(
+        &s,
+        session,
+        &headers,
+        Tab::Today,
+        None,
+        settings::SettingsTab::Profile,
+        views::today,
+    )
+    .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))
 }
 
@@ -416,17 +445,24 @@ pub async fn projects(
         let Some(user_id) = signed_in(&s, session).await? else {
             return Ok(StatusCode::UNAUTHORIZED.into_response());
         };
-        let tz = zone(&s.pool, &headers).await;
-        let (_, m) = load(&s, user_id, tz, Tab::Projects).await?;
+        let profile = crate::profile::load(&s, user_id).await?;
+        let tz = day_zone(&s, &profile, &headers).await;
+        let (_, m) = load(&s, user_id, profile, tz, Tab::Projects).await?;
         let rows = m.map_or_else(String::new, |m| {
             let all = model::project_list(&m);
             views::project_rows(&m, all, sort, &query)
         });
         return Ok(html(StatusCode::OK, rows));
     }
-    let page = page(&s, session, &headers, Tab::Projects, None, |m, _| {
-        views::projects(m, sort, &query)
-    })
+    let page = page(
+        &s,
+        session,
+        &headers,
+        Tab::Projects,
+        None,
+        settings::SettingsTab::Profile,
+        |m, _| views::projects(m, sort, &query),
+    )
     .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))
 }
@@ -440,9 +476,15 @@ pub async fn project(
     Query(q): Query<PageQuery>,
 ) -> AppResult<Response> {
     let range = Range::parse(q.range.as_deref()).unwrap_or(Range::Month);
-    let page = page(&s, session, &headers, Tab::Projects, Some(&name), |m, _| {
-        views::project(m, &name, range)
-    })
+    let page = page(
+        &s,
+        session,
+        &headers,
+        Tab::Projects,
+        Some(&name),
+        settings::SettingsTab::Profile,
+        |m, _| views::project(m, &name, range),
+    )
     .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))
 }
@@ -464,9 +506,15 @@ pub async fn recaps(
         .back
         .unwrap_or(0)
         .clamp(0, if unit == Unit::Week { 53 } else { 12 });
-    let page = page(&s, session, &headers, Tab::Recaps, None, |m, _| {
-        views::recaps_page(m, unit, back)
-    })
+    let page = page(
+        &s,
+        session,
+        &headers,
+        Tab::Recaps,
+        None,
+        settings::SettingsTab::Profile,
+        |m, _| views::recaps_page(m, unit, back),
+    )
     .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))
 }
@@ -480,9 +528,15 @@ pub async fn snapshots(
 ) -> AppResult<Response> {
     let by_project = q.view.as_deref() == Some("projects");
     let project = q.project.filter(|p| !p.is_empty());
-    let page = page(&s, session, &headers, Tab::Snapshots, None, |m, _| {
-        views::snapshots_page(m, by_project, project.as_deref())
-    })
+    let page = page(
+        &s,
+        session,
+        &headers,
+        Tab::Snapshots,
+        None,
+        settings::SettingsTab::Profile,
+        |m, _| views::snapshots_page(m, by_project, project.as_deref()),
+    )
     .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))
 }
@@ -492,9 +546,11 @@ pub async fn settings(
     OptionalSession(session): OptionalSession,
     headers: HeaderMap,
     uri: Uri,
+    Query(q): Query<PageQuery>,
 ) -> AppResult<Response> {
-    let page = page(&s, session, &headers, Tab::Settings, None, |_, v| {
-        views::settings(v)
+    let tab = settings::SettingsTab::parse(q.tab.as_deref());
+    let page = page(&s, session, &headers, Tab::Settings, None, tab, |_, _| {
+        String::new()
     })
     .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))
@@ -518,14 +574,7 @@ mod tests {
 
     #[test]
     fn only_an_admin_sees_the_admin_link_in_the_sidebar() {
-        let mut v = Viewer {
-            username: "orpheus".into(),
-            slack_id: None,
-            name: "orpheus".into(),
-            picture: None,
-            now: Utc::now().with_timezone(&Tz::UTC),
-            admin_url: None,
-        };
+        let mut v = Viewer::sample("orpheus");
         let page = shell(Tab::Home, "Home", &v, "");
         assert!(!page.contains(">Admin</a>"), "{page}");
 

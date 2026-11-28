@@ -178,10 +178,40 @@ export interface DaemonInfo {
   command: string;
 }
 
-export interface SlackProfile {
-  slack_id: string;
+/** Your account as the server keeps it (`Profile` in crates/hindsight-server/src/profile.rs). */
+export interface Profile {
+  username: string;
   display_name: string | null;
-  image_url: string | null;
+  /** Your Slack picture, copied when the account was made. */
+  avatar_url: string | null;
+  slack_id: string | null;
+  /** ISO 3166-1 alpha-2, like `PL`. */
+  country: string | null;
+  /** An IANA zone, like `Europe/Warsaw`; null when each computer uses its own clock. */
+  timezone: string | null;
+  public_profile: boolean;
+  /** When the username can change next (once every 30 days); null when it can now. */
+  username_locked_until: string | null;
+}
+
+/** What to change; a field left out stays. An empty country or time zone clears it. */
+export type ProfileChange = Partial<{
+  display_name: string;
+  username: string;
+  country: string;
+  timezone: string;
+  public_profile: boolean;
+}>;
+
+/** A computer signed in to your account (`DeviceRow` in profile.rs). */
+export interface Device {
+  id: string;
+  name: string;
+  /** `windows`, `macos`, `linux` or `unknown`. */
+  platform: string;
+  created_at: string;
+  last_seen_at: string | null;
+  this_device: boolean;
 }
 
 /** True when running inside the Tauri webview (false in a plain browser `vite dev` tab). */
@@ -196,9 +226,16 @@ export const getStatus = () => invoke<DaemonStatus>('get_status');
 export const getHistory = () => invoke<History>('get_history');
 export const getConnections = () => invoke<Connection[]>('get_connections');
 export const setSettings = (settings: Settings) => invoke<void>('set_settings', { settings });
-/** Slack picture and display name, looked up by Slack ID (cached per session in Rust). */
-export const getSlackProfile = (slackId: string) =>
-  invoke<SlackProfile>('get_slack_profile', { slackId });
+export const getProfile = () => invoke<Profile>('get_profile');
+export const setProfile = (change: ProfileChange) => invoke<Profile>('set_profile', { change });
+/** Copy the Slack name and picture onto your profile again. */
+export const refreshSlack = () => invoke<Profile>('refresh_slack');
+/** Opens the download page (GitHub releases) in the browser. */
+export const openDownload = () => invoke<void>('open_download');
+export const getDevices = () => invoke<Device[]>('get_devices');
+export const renameDevice = (id: string, name: string) => invoke<void>('rename_device', { id, name });
+/** Sign another computer out; its key stops working. */
+export const revokeDevice = (id: string) => invoke<void>('revoke_device', { id });
 /** Opens the Byte popup in note mode. */
 export const openNote = () => invoke<void>('open_note');
 /** Mirrors `SnapshotTaken` in src-tauri/src/lib.rs. */

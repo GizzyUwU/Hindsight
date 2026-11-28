@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
-  import { live, startPolling } from '$lib/live.svelte';
+  import { displayName, live, startPolling } from '$lib/live.svelte';
   import { inTauri } from '$lib/api';
   import TitleBar from '$lib/components/TitleBar.svelte';
 
@@ -20,10 +20,8 @@
 
   const running = $derived(live.loaded && !live.error);
   // Browser preview shows a sample profile; the app shows who this computer is signed in as.
-  const name = $derived(
-    live.inApp ? (live.slack?.display_name ?? live.status?.username ?? null) : 'orpheus'
-  );
-  const picture = $derived(live.inApp ? (live.slack?.image_url ?? null) : null);
+  const name = $derived(live.inApp ? displayName() : 'Orpheus');
+  const picture = $derived(live.inApp ? (live.profile?.avatar_url ?? null) : null);
   let pictureFailed = $state(false);
   $effect(() => {
     void picture;

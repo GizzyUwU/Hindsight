@@ -2644,6 +2644,7 @@ dependencies = [
  "gtk-layer-shell",
  "hindsight-core",
  "image",
+ "open",
  "reqwest",
  "serde",
  "serde_json",

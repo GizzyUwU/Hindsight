@@ -65,7 +65,27 @@ pub fn safe_return_to(s: &str) -> String {
     }
 }
 
-const RESERVED_USERNAMES: &[&str] = &["current", "me", "admin", "api", "root", "hindsight", "byte"];
+/// Names the site uses for itself or its pages, never given to or picked by anyone.
+pub const RESERVED_USERNAMES: &[&str] = &[
+    "current",
+    "me",
+    "admin",
+    "api",
+    "root",
+    "hindsight",
+    "byte",
+    "settings",
+    "today",
+    "projects",
+    "recaps",
+    "snapshots",
+    "auth",
+    "device",
+    "login",
+    "logout",
+    "health",
+    "ws",
+];
 
 /// Lowercase `[a-z0-9_-]`: an underscore stays one, as Slack names use them (`mixid_mbb`),
 /// and other separators become a dash; no repeated or edge separators, max 32 chars.
@@ -220,32 +240,6 @@ impl FromRequestParts<AppState> for UserAuth {
     }
 }
 
-/// `GET /api/v1/me`: who the website is signed in as.
-pub async fn me(State(s): State<AppState>, auth: UserAuth) -> AppResult<axum::Json<Me>> {
-    Ok(axum::Json(load_me(&s.pool, auth.user_id).await?))
-}
-
-/// The account behind `user_id`.
-pub async fn load_me(pool: &PgPool, user_id: Uuid) -> AppResult<Me> {
-    let (username, display_name, slack_id): (String, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT username, display_name, slack_id FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_one(pool)
-            .await?;
-    Ok(Me {
-        username,
-        display_name,
-        slack_id,
-    })
-}
-
-#[derive(Debug, serde::Serialize)]
-pub struct Me {
-    pub username: String,
-    pub display_name: Option<String>,
-    pub slack_id: Option<String>,
-}
-
 /// Hack Club's Slack profile cache, the one the app asks too: picture and name by Slack ID.
 const CACHET_URL: &str = "https://cachet.dunkirk.sh";
 
@@ -270,26 +264,6 @@ struct CachetUser {
     display_name: Option<String>,
     real_name: Option<String>,
     image_url: Option<String>,
-}
-
-/// `GET /api/v1/me/slack`: your Slack name and picture, for the website's profile, the same
-/// way the app finds them. Empty when there is no Slack ID or cachet can't be reached; the
-/// page then shows your username and initial.
-pub async fn slack_profile(
-    State(s): State<AppState>,
-    auth: UserAuth,
-) -> AppResult<(
-    [(axum::http::HeaderName, &'static str); 1],
-    axum::Json<SlackProfile>,
-)> {
-    let slack_id: Option<String> = sqlx::query_scalar("SELECT slack_id FROM users WHERE id = $1")
-        .bind(auth.user_id)
-        .fetch_one(&s.pool)
-        .await?;
-    Ok((
-        [(axum::http::header::CACHE_CONTROL, "private, max-age=3600")],
-        axum::Json(slack_lookup(&s, slack_id.as_deref()).await),
-    ))
 }
 
 /// How long a Slack answer is kept, and how long a failed lookup waits before trying again.
@@ -485,8 +459,18 @@ pub async fn callback(
         .json()
         .await?;
 
-    let slack = slack_lookup(&s, info.slack_id.as_deref()).await;
-    let (user_id, username) = upsert_user(&s.pool, &info, slack.display_name.as_deref()).await?;
+    // Slack is asked only for a new account (its username, name and picture come from
+    // there, copied once) or an old one still named from Hack Club Auth, which takes its
+    // Slack name once. Everyone else signs in without a lookup.
+    let known: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE hca_id = $1")
+        .bind(&info.sub)
+        .fetch_optional(&s.pool)
+        .await?;
+    let slack = match &known {
+        Some(username) if !named_from_auth(username, &info) => SlackProfile::default(),
+        _ => slack_lookup(&s, info.slack_id.as_deref()).await,
+    };
+    let (user_id, username) = upsert_user(&s.pool, &info, &slack).await?;
     tracing::info!(%username, "user logged in");
 
     let secure = s.cfg.secure_cookies();
@@ -513,23 +497,31 @@ fn named_from_auth(username: &str, info: &UserInfo) -> bool {
         })
 }
 
-/// Create or update the user for a Hack Club Auth identity, named after `slack_name` (their
-/// Slack display name) when there is one. Returns `(id, username)`.
+/// Create or update the user for a Hack Club Auth identity. A new account is named after its
+/// Slack display name when there is one and keeps a copy of the Slack name and picture; an
+/// existing one keeps the name and picture it has (Settings changes them). Returns
+/// `(id, username)`.
 pub async fn upsert_user(
     pool: &PgPool,
     info: &UserInfo,
-    slack_name: Option<&str>,
+    slack: &SlackProfile,
 ) -> Result<(Uuid, String), AppError> {
-    let display = info.name.clone().or_else(|| info.nickname.clone());
+    let slack_name = slack.display_name.as_deref();
+    let display = slack
+        .display_name
+        .clone()
+        .or_else(|| info.name.clone())
+        .or_else(|| info.nickname.clone());
+    // Copied when Slack answered, or when there is no Slack to ask; otherwise the profile
+    // copies it the first time it's read.
+    let copied = slack_name.is_some() || slack.image_url.is_some() || info.slack_id.is_none();
 
     let existing: Option<(Uuid, String)> = sqlx::query_as(
-        "UPDATE users SET slack_id = $2, display_name = $3, verification_status = $4,
-                updated_at = now()
+        "UPDATE users SET slack_id = $2, verification_status = $3, updated_at = now()
          WHERE hca_id = $1 RETURNING id, username",
     )
     .bind(&info.sub)
     .bind(&info.slack_id)
-    .bind(&display)
     .bind(&info.verification_status)
     .fetch_optional(pool)
     .await?;
@@ -569,8 +561,9 @@ pub async fn upsert_user(
             format!("{}-{suffix}", base.chars().take(27).collect::<String>())
         };
         let inserted: Option<(Uuid,)> = sqlx::query_as(
-            "INSERT INTO users (hca_id, slack_id, username, display_name, verification_status)
-             VALUES ($1, $2, $3, $4, $5)
+            "INSERT INTO users (hca_id, slack_id, username, display_name, verification_status,
+                                avatar_url, slack_copied_at)
+             VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END)
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(&info.sub)
@@ -578,6 +571,8 @@ pub async fn upsert_user(
         .bind(&candidate)
         .bind(&display)
         .bind(&info.verification_status)
+        .bind(&slack.image_url)
+        .bind(copied)
         .fetch_optional(pool)
         .await?;
         if let Some((id,)) = inserted {

@@ -90,6 +90,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/logout", post(post_logout))
         .route("/v1/sync", post(post_sync))
         .merge(wakatime::routes())
+        .merge(crate::profile::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .with_state(state)
 }

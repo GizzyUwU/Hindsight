@@ -13,6 +13,7 @@ pub mod evidence;
 pub mod extras;
 pub mod health;
 pub mod history;
+pub mod profile;
 pub mod rollups;
 pub mod site;
 pub mod snapshots;
@@ -21,7 +22,7 @@ pub mod stats;
 pub mod ws;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{any, delete, get, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::Router;
 use tower_http::trace::TraceLayer;
 
@@ -46,8 +47,13 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/logout", post(auth::logout))
-        .route("/api/v1/me", get(auth::me))
-        .route("/api/v1/me/slack", get(auth::slack_profile))
+        .route("/api/v1/me", get(profile::get).patch(profile::patch))
+        .route("/api/v1/me/slack", post(profile::refresh_slack))
+        .route("/api/v1/devices", get(profile::devices))
+        .route(
+            "/api/v1/devices/{id}",
+            patch(profile::rename_device).delete(profile::revoke_device),
+        )
         .route("/device/code", post(device::code))
         .route("/device/token", post(device::token))
         .route("/device", get(device::page))

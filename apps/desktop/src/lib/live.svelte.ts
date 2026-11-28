@@ -4,13 +4,13 @@
 import {
   getHistory,
   getRecap,
-  getSlackProfile,
+  getProfile,
   getStatus,
   inTauri,
   type DaemonStatus,
   type History,
-  type Recap,
-  type SlackProfile
+  type Profile,
+  type Recap
 } from './api';
 import { fromHistory, fromMock, type Dashboard } from './dashboard';
 
@@ -23,8 +23,8 @@ export const live = $state({
   /** Every day since tracking started; null until the first load finishes. */
   history: null as History | null,
   historyError: null as string | null,
-  /** The signed-in user's Slack picture and name, when their Slack ID is known. */
-  slack: null as SlackProfile | null,
+  /** The signed-in account's profile from the server; null signed out or before it loads. */
+  profile: null as Profile | null,
   error: null as string | null,
   updated: null as Date | null
 });
@@ -46,7 +46,7 @@ export async function refresh(): Promise<void> {
     live.recap = recap;
     live.status = status;
     live.error = null;
-    void loadSlack(status.slack_id ?? null);
+    void loadProfile(status.logged_in);
     void loadHistory();
   } catch (e) {
     live.error = String(e);
@@ -88,17 +88,29 @@ export function historyMessage(): string {
   return `Couldn’t load your history: ${err}`;
 }
 
-async function loadSlack(slackId: string | null): Promise<void> {
-  if (!slackId) {
-    live.slack = null;
+let profileAsked = 0;
+
+/** The profile is asked for every 10 minutes, not on every poll: it only changes from
+ * Settings (here or on the website), and Settings puts its answers in `live.profile` itself.
+ * A failed ask is tried again after a minute; offline, the last profile stays. */
+async function loadProfile(signedIn: boolean): Promise<void> {
+  if (!signedIn) {
+    live.profile = null;
     return;
   }
-  if (live.slack?.slack_id === slackId) return;
+  if (Date.now() - profileAsked < (live.profile ? 600_000 : 60_000)) return;
+  profileAsked = Date.now();
   try {
-    live.slack = await getSlackProfile(slackId);
+    live.profile = await getProfile();
   } catch {
-    live.slack = null; // offline or unknown: fall back to the username and initial
+    // the server unreachable: the name falls back to the username until the next try
   }
+}
+
+/** The display name, else the username; null when nothing is known yet. */
+export function displayName(): string | null {
+  const name = live.profile?.display_name?.trim();
+  return name || live.profile?.username || live.status?.username || null;
 }
 
 /** Start polling; returns the stop function. */

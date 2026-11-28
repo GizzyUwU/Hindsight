@@ -84,8 +84,6 @@ struct AppState {
     client: reqwest::Client,
     /// For requests that can take a while: the first history request rolls up every day.
     slow_client: reqwest::Client,
-    /// The last Slack profile looked up, so Cachet is asked once per session.
-    slack: Mutex<Option<SlackProfile>>,
     supervisor: Supervisor,
 }
 
@@ -101,7 +99,6 @@ impl AppState {
             .unwrap_or_default();
         Self {
             prompt: Mutex::new(None),
-            slack: Mutex::new(None),
             supervisor: Supervisor::new(data_dir()),
             client,
             slow_client,
@@ -448,71 +445,122 @@ async fn set_settings(
     post_json(&state.client, "/v1/settings", Some(&settings)).await
 }
 
-// ---- Slack profile ---------------------------------------------------------------------------
+// ---- profile and computers (daemon `profile.rs`, which asks the server) --------------------
 
-/// Hack Club's Slack profile cache (https://cachet.dunkirk.sh): picture and name by Slack ID.
-const CACHET_URL: &str = "https://cachet.dunkirk.sh";
-
-/// Mirrors `SlackProfile` in `src/lib/api.ts`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlackProfile {
-    pub slack_id: String,
-    pub display_name: Option<String>,
-    pub image_url: Option<String>,
+/// Send a request to the daemon and read its JSON answer (null for an empty one).
+async fn request(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let d = Daemon::connect()?;
+    let mut req = client
+        .request(method, format!("{}{path}", d.base))
+        .bearer_auth(&d.token);
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let resp = send(req).await?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("bad daemon response: {e}"))?;
+    if bytes.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("bad daemon response: {e}"))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CachetUser {
-    display_name: Option<String>,
-    real_name: Option<String>,
-    image_url: Option<String>,
+/// Your profile (`Profile` in `src/lib/api.ts`).
+#[tauri::command]
+async fn get_profile(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    request(
+        &state.slow_client,
+        reqwest::Method::GET,
+        "/v1/profile",
+        None,
+    )
+    .await
 }
 
-/// Slack IDs look like `U062UG485EE`; anything else never leaves the app.
-fn valid_slack_id(id: &str) -> bool {
-    (9..=12).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+/// Change what `change` names (`ProfileChange`); answers with the new profile.
+#[tauri::command]
+async fn set_profile(
+    state: State<'_, AppState>,
+    change: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    request(
+        &state.slow_client,
+        reqwest::Method::PATCH,
+        "/v1/profile",
+        Some(&change),
+    )
+    .await
+}
+
+/// Copy the Slack name and picture onto the profile again.
+#[tauri::command]
+async fn refresh_slack(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    request(
+        &state.slow_client,
+        reqwest::Method::POST,
+        "/v1/profile/slack",
+        None,
+    )
+    .await
+}
+
+/// Every computer signed in to the account (`Device[]`).
+#[tauri::command]
+async fn get_devices(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    request(
+        &state.slow_client,
+        reqwest::Method::GET,
+        "/v1/devices",
+        None,
+    )
+    .await
 }
 
 #[tauri::command]
-async fn get_slack_profile(
-    state: State<'_, AppState>,
-    slack_id: String,
-) -> Result<SlackProfile, String> {
-    if !valid_slack_id(&slack_id) {
-        return Err("not a Slack ID".into());
-    }
-    if let Some(p) = state.slack.lock().ok().and_then(|g| g.clone()) {
-        if p.slack_id == slack_id {
-            return Ok(p);
-        }
-    }
-    let user: CachetUser = state
-        .client
-        .get(format!("{CACHET_URL}/users/{slack_id}"))
-        .send()
+async fn rename_device(state: State<'_, AppState>, id: String, name: String) -> Result<(), String> {
+    let path = format!("/v1/devices/{}", uuid_part(&id)?);
+    let body = serde_json::json!({ "name": name });
+    request(
+        &state.slow_client,
+        reqwest::Method::PATCH,
+        &path,
+        Some(&body),
+    )
+    .await
+    .map(drop)
+}
+
+/// Sign another computer out.
+#[tauri::command]
+async fn revoke_device(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let path = format!("/v1/devices/{}", uuid_part(&id)?);
+    request(&state.slow_client, reqwest::Method::DELETE, &path, None)
         .await
-        .map_err(|_| "cannot reach the Slack profile service".to_string())?
-        .error_for_status()
-        .map_err(|e| format!("Slack profile lookup failed: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("bad Slack profile response: {e}"))?;
-    let profile = SlackProfile {
-        display_name: user
-            .display_name
-            .filter(|n| !n.trim().is_empty())
-            .or(user.real_name.filter(|n| !n.trim().is_empty())),
-        image_url: user.image_url.filter(|u| u.starts_with("https://")),
-        slack_id,
-    };
-    if let Ok(mut g) = state.slack.lock() {
-        *g = Some(profile.clone());
-    }
-    Ok(profile)
+        .map(drop)
+}
+
+/// Where the app is downloaded: the GitHub releases, for every platform.
+const DOWNLOAD_URL: &str = "https://github.com/MIXIDtheSilly/Hindsight/releases";
+
+/// Open the download page in the browser (Settings > Setup). Only this one address, so the
+/// page can't open anything else through it.
+#[tauri::command]
+fn open_download() -> Result<(), String> {
+    open::that_detached(DOWNLOAD_URL).map_err(|e| format!("couldn’t open the browser: {e}"))
+}
+
+/// A device id, checked before it goes into a path.
+fn uuid_part(id: &str) -> Result<&str, String> {
+    let ok = id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    ok.then_some(id)
+        .ok_or_else(|| "not a device id".to_string())
 }
 
 #[tauri::command]
@@ -617,11 +665,7 @@ async fn login_cancel(state: State<'_, AppState>) -> Result<(), String> {
 /// Upload what's waiting, end this computer's key and forget it. Returns `SignedOut`.
 #[tauri::command]
 async fn logout(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let out = post_for::<serde_json::Value, ()>(&state.slow_client, "/v1/logout", None).await?;
-    if let Ok(mut g) = state.slack.lock() {
-        *g = None;
-    }
-    Ok(out)
+    post_for::<serde_json::Value, ()>(&state.slow_client, "/v1/logout", None).await
 }
 
 /// Upload now. Returns `SyncResult`.
@@ -936,7 +980,13 @@ pub fn run() {
             get_connections,
             set_settings,
             get_status,
-            get_slack_profile,
+            get_profile,
+            set_profile,
+            refresh_slack,
+            get_devices,
+            rename_device,
+            revoke_device,
+            open_download,
             open_note,
             take_snapshot,
             snapshot_pictures,
@@ -1031,11 +1081,10 @@ mod tests {
     }
 
     #[test]
-    fn slack_ids_are_checked_before_lookup() {
-        assert!(valid_slack_id("U062UG485EE"));
-        assert!(!valid_slack_id("u062ug485ee"));
-        assert!(!valid_slack_id("../reset"));
-        assert!(!valid_slack_id(""));
+    fn device_ids_are_checked_before_they_go_in_a_path() {
+        assert!(uuid_part("0b8f6f1e-6c1e-4b8a-9d3a-2f1c0e7a9b10").is_ok());
+        assert!(uuid_part("../../v1/logout").is_err());
+        assert!(uuid_part("").is_err());
     }
 
     #[test]
