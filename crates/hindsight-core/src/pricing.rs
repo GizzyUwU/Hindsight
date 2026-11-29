@@ -210,6 +210,13 @@ impl Tokens {
                 + m(self.cache_write) * p.cache_write(),
         )
     }
+
+    /// What the cache reads saved: their cost at the input price minus their cost at the
+    /// cache-read price. `None` when the model isn't known.
+    pub fn cache_savings_usd(&self, model: &str) -> Option<f64> {
+        let p = price(model)?;
+        Some(self.cache_read as f64 / 1_000_000.0 * (p.input - p.cache_read))
+    }
 }
 
 #[cfg(test)]
@@ -264,5 +271,9 @@ mod tests {
         let c = t.cost_usd("claude-opus-5-5").unwrap();
         assert!((c - 29.2).abs() < 1e-9, "{c}");
         assert_eq!(t.cost_usd("mystery"), None);
+        // 1M cache reads at 4.00 input instead of 0.20.
+        let s = t.cache_savings_usd("claude-opus-5-5").unwrap();
+        assert!((s - 3.8).abs() < 1e-9, "{s}");
+        assert_eq!(t.cache_savings_usd("mystery"), None);
     }
 }

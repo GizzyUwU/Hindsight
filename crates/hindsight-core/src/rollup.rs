@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the rollup's shape or rules change, so cached days are recomputed.
-pub const VERSION: i64 = 9;
+pub const VERSION: i64 = 10;
 /// Events from this long before a day go into [`compute`] too, so runs that started before
 /// midnight are complete.
 pub const LOOKBEHIND: Duration = Duration::hours(6);
@@ -27,6 +27,9 @@ pub const LOOKAHEAD: Duration = Duration::hours(1);
 /// Days this recent can still change (editor heartbeats can arrive days late), so they are
 /// recomputed rather than read from a cache.
 pub const RECOMPUTE_DAYS: i64 = 8;
+
+/// The [`DayRollup::models`] key for runs that didn't say which model they used.
+pub const UNKNOWN_MODEL: &str = "unknown";
 
 /// Timeline spans closer than this merge into one block, so a day reads as a few sessions
 /// rather than a hundred slivers.
@@ -78,6 +81,34 @@ pub struct ProjectDay {
     pub tokens: Tokens,
     #[serde(default)]
     pub cost_usd: f64,
+}
+
+/// Finished agent runs of one model or one agent: how many, their tokens, and what those
+/// would cost at API prices.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageRow {
+    pub runs: u32,
+    pub tokens: Tokens,
+    /// `None` when no run here used a model with a known price, so an unknown price never
+    /// reads as $0. An agent that used known and unknown models carries the known part.
+    pub cost_usd: Option<f64>,
+    /// What the cache reads saved against paying the input price for them (`None` like
+    /// `cost_usd`).
+    #[serde(default)]
+    pub cache_saved_usd: Option<f64>,
+}
+
+impl UsageRow {
+    fn add(&mut self, o: &UsageRow) {
+        let sum = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+        self.runs += o.runs;
+        self.tokens.add(&o.tokens);
+        self.cost_usd = sum(self.cost_usd, o.cost_usd);
+        self.cache_saved_usd = sum(self.cache_saved_usd, o.cache_saved_usd);
+    }
 }
 
 /// A stretch of the timeline. Counted blocks are effort; the rest is an agent running
@@ -150,6 +181,13 @@ pub struct DayRollup {
     pub tokens: Tokens,
     /// What `tokens` would cost at API prices (models we don't know add nothing).
     pub cost_usd: f64,
+    /// Finished agent runs by model id ([`UNKNOWN_MODEL`] when the run didn't say). Empty
+    /// in rollups from before it was kept; only runs that reported tokens count.
+    #[serde(default)]
+    pub models: BTreeMap<String, UsageRow>,
+    /// The same by agent: the run's source (`claude_code`, `codex`, `cursor_agent`, ...).
+    #[serde(default)]
+    pub agents: BTreeMap<String, UsageRow>,
     pub blocks: Vec<Block>,
     pub markers: Vec<Marker>,
     /// First and last sign of you at the computer (unix ms).
@@ -230,6 +268,8 @@ impl DayRollup {
         self.ai_lines_added += o.ai_lines_added;
         self.tokens.add(&o.tokens);
         self.cost_usd += o.cost_usd;
+        add_usage(&mut self.models, &o.models);
+        add_usage(&mut self.agents, &o.agents);
         self.blocks.extend(o.blocks.iter().cloned());
         self.blocks.sort_by_key(|b| b.start);
         self.markers.extend(o.markers.iter().cloned());
@@ -276,6 +316,26 @@ impl ProjectDay {
 fn add_maps(into: &mut BTreeMap<String, u64>, from: &BTreeMap<String, u64>) {
     for (k, v) in from {
         *into.entry(k.clone()).or_default() += v;
+    }
+}
+
+fn add_usage(into: &mut BTreeMap<String, UsageRow>, from: &BTreeMap<String, UsageRow>) {
+    for (k, v) in from {
+        into.entry(k.clone()).or_default().add(v);
+    }
+}
+
+/// The [`DayRollup::agents`] key for a source: its serde name, in snake case for the agents
+/// that travel as [`Source::Other`] too.
+fn agent_key(source: &Source) -> String {
+    match source {
+        Source::ClaudeCode => "claude_code".into(),
+        Source::Editor => "editor".into(),
+        Source::Desktop => "desktop".into(),
+        Source::Daemon => "daemon".into(),
+        Source::Browser => "browser".into(),
+        Source::Git => "git".into(),
+        Source::Other(name) => name.replace('-', "_"),
     }
 }
 
@@ -639,8 +699,7 @@ pub fn compute(
     }
 
     // Counts, tokens, markers.
-    let mut models: BTreeMap<String, Tokens> = BTreeMap::new();
-    // The same per project, so each project is priced model by model too.
+    // Tokens per model, per project, so each project is priced model by model too., so each project is priced model by model too.
     let mut project_models: HashMap<Option<String>, BTreeMap<String, Tokens>> = HashMap::new();
     for e in &today {
         match e.kind {
@@ -669,10 +728,24 @@ pub fn compute(
                     cache_write: e.meta.cache_write_tokens.unwrap_or(0),
                 };
                 if t.total() > 0 {
-                    let model = e.meta.model.clone().unwrap_or_default();
+                    let model = e
+                        .meta
+                        .model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or(UNKNOWN_MODEL)
+                        .to_string();
+                    let run = UsageRow {
+                        runs: 1,
+                        tokens: t,
+                        cost_usd: t.cost_usd(&model),
+                        cache_saved_usd: t.cache_savings_usd(&model),
+                    };
                     day.tokens.add(&t);
                     day.project_mut(&e.project).tokens.add(&t);
-                    models.entry(model.clone()).or_default().add(&t);
+                    day.models.entry(model.clone()).or_default().add(&run);
+                    day.agents.entry(agent_key(&e.source)).or_default().add(&run);
                     project_models
                         .entry(e.project.clone())
                         .or_default()
@@ -704,7 +777,11 @@ pub fn compute(
             .filter_map(|(m, t)| t.cost_usd(m))
             .fold(0.0, |a, b| a + b)
     };
-    day.cost_usd = price(&models);
+    day.cost_usd = day
+        .models
+        .values()
+        .filter_map(|m| m.cost_usd)
+        .fold(0.0, |a, b| a + b);
     for (project, models) in &project_models {
         day.project_mut(project).cost_usd = price(models);
     }
@@ -1003,6 +1080,105 @@ mod tests {
         assert_eq!(d.markers[0].text.as_deref(), Some("switched to sqlx"));
         assert!(d.markers[1].by_agent);
         assert_eq!(d.commits, 1);
+    }
+
+    #[test]
+    fn usage_is_kept_by_model_and_agent_and_adds_up_to_the_day() {
+        let run = |secs, source: Source, model: Option<&str>, input, output, read, write| {
+            let mut e = Event::new(ts(secs), source, EventKind::AgentRunFinished)
+                .with_project(Some("a".into()));
+            e.meta.model = model.map(Into::into);
+            e.meta.input_tokens = Some(input);
+            e.meta.output_tokens = Some(output);
+            e.meta.cache_read_tokens = Some(read);
+            e.meta.cache_write_tokens = Some(write);
+            e
+        };
+        let opus = Some("claude-opus-5-5");
+        let d = day(&[
+            run(100, Source::ClaudeCode, opus, 1_000_000, 0, 0, 0),
+            run(200, Source::ClaudeCode, opus, 0, 1_000_000, 0, 0),
+            run(300, Source::ClaudeCode, Some("claude-sonnet-5-5"), 0, 0, 1_000_000, 1_000_000),
+            run(400, Source::codex(), Some("mystery-model"), 10, 20, 30, 40),
+            run(500, Source::codex(), None, 1, 2, 3, 4),
+            run(600, Source::cursor_agent(), Some("  "), 5, 0, 0, 0),
+            // A run that reported no tokens is left out.
+            run(700, Source::ClaudeCode, opus, 0, 0, 0, 0),
+        ]);
+
+        // Two priced models.
+        let o = d.models["claude-opus-5-5"];
+        assert_eq!((o.runs, o.tokens.input, o.tokens.output), (2, 1_000_000, 1_000_000));
+        assert!((o.cost_usd.unwrap() - 24.0).abs() < 1e-9);
+        let s = d.models["claude-sonnet-5-5"];
+        assert_eq!(s.runs, 1);
+        // 0.10 cache read + 2.50 cache write.
+        assert!((s.cost_usd.unwrap() - 2.6).abs() < 1e-9);
+        // 1M cache reads at 2.00 input instead of 0.10.
+        assert!((s.cache_saved_usd.unwrap() - 1.9).abs() < 1e-9);
+        assert_eq!(o.cache_saved_usd, Some(0.0));
+        // A model without a price, and runs without a model, have no cost rather than $0.
+        assert_eq!(d.models["mystery-model"].cost_usd, None);
+        assert_eq!(d.models["mystery-model"].cache_saved_usd, None);
+        let u = d.models[UNKNOWN_MODEL];
+        assert_eq!((u.runs, u.tokens.input, u.cost_usd), (2, 6, None));
+        assert_eq!(d.models.len(), 4);
+
+        // Agents, keyed by source.
+        let cc = d.agents["claude_code"];
+        assert_eq!(cc.runs, 3);
+        assert!((cc.cost_usd.unwrap() - 26.6).abs() < 1e-9);
+        assert_eq!(d.agents["codex"].runs, 2);
+        assert_eq!(d.agents["codex"].cost_usd, None);
+        assert_eq!(d.agents["cursor_agent"].tokens.input, 5);
+        assert_eq!(d.agents.len(), 3);
+
+        // Each breakdown adds up to the day.
+        for rows in [&d.models, &d.agents] {
+            let mut t = Tokens::default();
+            for r in rows.values() {
+                t.add(&r.tokens);
+            }
+            assert_eq!(t, d.tokens);
+            assert_eq!(rows.values().map(|r| r.runs).sum::<u32>(), 6);
+            let cost: f64 = rows.values().filter_map(|r| r.cost_usd).sum();
+            assert!((cost - d.cost_usd).abs() < 1e-9, "{cost} vs {}", d.cost_usd);
+        }
+        assert!((d.cost_usd - 26.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn merging_adds_usage_rows() {
+        let row = |runs, output, cost_usd| UsageRow {
+            runs,
+            tokens: Tokens {
+                output,
+                ..Tokens::default()
+            },
+            cost_usd,
+            cache_saved_usd: cost_usd.map(|c| c / 4.0),
+        };
+        let mut a = DayRollup::default();
+        a.models.insert("claude-opus-5-5".into(), row(1, 10, Some(1.0)));
+        a.models.insert("gpt-5".into(), row(1, 5, None));
+        a.agents.insert("claude_code".into(), row(1, 10, Some(1.0)));
+        let mut b = DayRollup::default();
+        b.models.insert("claude-opus-5-5".into(), row(2, 20, Some(2.0)));
+        b.models.insert("gpt-5".into(), row(1, 5, None));
+        b.agents.insert("codex".into(), row(1, 5, None));
+        a.merge(&b);
+        assert_eq!(a.models["claude-opus-5-5"], row(3, 30, Some(3.0)));
+        assert_eq!(a.models["gpt-5"], row(2, 10, None));
+        assert_eq!(a.agents["claude_code"], row(1, 10, Some(1.0)));
+        assert_eq!(a.agents["codex"], row(1, 5, None));
+        // Older rollups without the maps still parse.
+        let old: DayRollup = serde_json::from_str(
+            &serde_json::to_string(&DayRollup::default())
+                .unwrap()
+                .replace(r#","models":{},"agents":{}"#, ""),
+        )
+        .unwrap();
+        assert!(old.models.is_empty() && old.agents.is_empty());
     }
 
     #[test]
