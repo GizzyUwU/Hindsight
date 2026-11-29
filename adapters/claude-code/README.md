@@ -35,7 +35,7 @@ The Hindsight installer does this for you (see [INSTALL.md](../../INSTALL.md)), 
 | `UserPromptSubmit` | `PromptSubmitted` + `AgentRunStarted`   | prompt **length** and a keyed **hash**          |
 | `PostToolUse`      | `ToolUsed`                              | tool name, duration, language, lines +/-, path **hash** |
 | `PostToolUseFailure` | `ToolUsed` that failed                | the same, but no lines; never the error         |
-| `Stop`             | `AgentRunFinished`                      | tokens and model id from the transcript         |
+| `Stop`             | `AgentRunFinished`                      | tokens, model id and the replies' **length** from the transcript |
 | (Esc: no hook)     | `AgentRunFinished` that you stopped     | when, read from the transcript at your next prompt or `Stop` |
 | `SessionStart`     | none yet                                | reserved for session tracking                   |
 

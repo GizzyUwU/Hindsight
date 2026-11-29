@@ -1251,7 +1251,7 @@ mod tests {
                 "stop": [{ "command": "./hooks/audit.sh" }],
                 "afterShellExecution": [{ "command": "./hooks/log.sh" }],
                 // An old hook of ours on an event we don't use any more.
-                "afterAgentResponse": [{ "command": "hindsight-daemon emit --source cursor-agent" }]
+                "afterAgentThought": [{ "command": "hindsight-daemon emit --source cursor-agent" }]
             }
         });
         std::fs::write(&path, theirs.to_string()).unwrap();
@@ -1287,6 +1287,7 @@ mod tests {
             "postToolUse",
             "postToolUseFailure",
             "afterFileEdit",
+            "afterAgentResponse",
             "afterTabFileEdit",
         ] {
             assert_eq!(
@@ -1301,7 +1302,7 @@ mod tests {
             ["./hooks/audit.sh".to_string(), ours.clone()]
         );
         assert_eq!(cmds(&settings, "afterShellExecution"), ["./hooks/log.sh"]);
-        assert!(settings["hooks"].get("afterAgentResponse").is_none());
+        assert!(settings["hooks"].get("afterAgentThought").is_none());
         assert_eq!(settings["version"], 1);
         assert_eq!(
             connect_cursor_hooks(&dir, true, &exe()).unwrap(),

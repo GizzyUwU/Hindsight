@@ -19,7 +19,9 @@ opens or extends an **attention window** of 35 seconds. Switching to another app
 minimizing the agent closes the window immediately.
 
 - **Hands-on**: you were typing, clicking or prompting. It is the time between consecutive
-  human signals, as long as the gap is within the window and you didn't switch away.
+  human signals, as long as the gap is within the window and you didn't switch away. While
+  an agent is working, keyboard and mouse input alone is Watching, not Hands-on, except for
+  the time it takes to write the prompt you then send.
 - **Watching**: the agent was working and you were there, hands off. It is agent run time
   inside an open window that isn't already Hands-on, and it only counts if you **react
   within 20 seconds** afterwards (answer the agent, scroll its output, review the diff).
@@ -35,7 +37,9 @@ minimizing the agent closes the window immediately.
   agent is working, so if you are following along, answering keeps your time counting.
   - A **quick reply** (a prompt or answer under 20 characters, like "continue" or "ok")
     only reaches 1 minute either side, so typing "continue" every few minutes doesn't keep
-    the clock running.
+    the clock running. Neither does sending a prompt you already sent in the last hour.
+  - A **prompt** (or answer to Byte) reaches back only as long as writing it takes, at 3
+    characters a second: 1 minute for a short one, the full 5 for about 900 characters.
   - A prompt given to headless Claude Code (`claude -p`) isn't one: nobody typed it into a
     session, and a script can send one every few seconds. Typing a one-off `claude -p` by hand loses only that prompt's reach.
   - **Stopping the agent** (Esc in Claude Code) shows you were watching, and counts as a
@@ -49,7 +53,10 @@ minimizing the agent closes the window immediately.
     review of it) counts as reviewing its change, so reviews count where the agent shows
     them inline (Cursor, Antigravity) or not at all.
   - **Reading** a finished result counts for as long as it takes to read, even without a
-    contribution: about 4 output tokens per second, from 30 seconds up to 5 minutes.
+    contribution: the text the agent showed you at 15 characters a second, plus the lines it
+    changed at 2 a second, from 30 seconds up to 5 minutes. Its hidden thinking and the code
+    its tools wrote don't count as text to read. (OpenCode, and runs recorded before this
+    was counted, use output tokens at 4 a second instead.)
 - **Effort** is Hands-on plus Watching. **Total** is Effort plus Unattended.
 - A run you stop in Claude Code ends when you stopped it. Claude Code doesn't report that, so
   the daemon finds it in the session's transcript at your next prompt; one found more than 10

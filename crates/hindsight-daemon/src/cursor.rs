@@ -10,6 +10,7 @@
 //! | `postToolUse`        | `PostToolUse`        | not `Write`: `afterFileEdit` records edits   |
 //! | `postToolUseFailure` | `PostToolUseFailure` |                                              |
 //! | `afterFileEdit`      | `PostToolUse` `Write`| with the `edits`, so lines are counted once  |
+//! | `afterAgentResponse` | nothing              | the reply's length, for the turn's `stop`    |
 //! | `stop`               | `Stop`, or `Interrupt` when you stopped it, with the turn's tokens |
 //! | `afterTabFileEdit`   | nothing              | the lines go to the local AI-lines table     |
 //! | `sessionStart`       | nothing              | remembers background agents                  |
@@ -20,8 +21,9 @@
 //! (Cursor's `getTurnUsageAndReset`), though Cursor's docs don't list them.
 //!
 //! **Privacy:** `user_email`, on every payload, is never read; nor is a failure's
-//! `error_message`, a tool's output or the agent's reply. The prompt and the edited text are
-//! read only for a length, line counts and keyed hashes, as for Claude Code.
+//! `error_message` or a tool's output. The agent's reply is read only for its length; the
+//! prompt and the edited text only for a length, line counts and keyed hashes, as for
+//! Claude Code.
 
 use std::collections::HashSet;
 
@@ -87,6 +89,7 @@ fn usage(v: &Value) -> Option<ReportedUsage> {
     let cache_read = n("cache_read_tokens").unwrap_or(0);
     Some(ReportedUsage {
         model: model(v),
+        reply_chars: None,
         input: input.unwrap_or(0).saturating_sub(cache_read),
         output: output.unwrap_or(0),
         cache_read,
@@ -160,18 +163,39 @@ fn background_key(session_hash: &str) -> String {
     format!("cursor_background:{session_hash}")
 }
 
+fn reply_key(session_hash: &str) -> String {
+    format!("cursor_reply:{session_hash}")
+}
+
 /// What needs the database: `sessionStart` remembers a background agent's session, whose
 /// prompts are then the agent's, not yours (it runs on its own, and a script can start one).
+/// `afterAgentResponse` adds up how much text the agent showed, for the turn's `stop`.
 pub fn note_session(db: &Db, hasher: &Hasher, v: &Value, input: &mut HookInput) -> Result<()> {
     let Some(session) = text(v, "conversation_id").or_else(|| text(v, "session_id")) else {
         return Ok(());
     };
-    let key = background_key(&hasher.hash(session));
+    let session_hash = hasher.hash(session);
+    let key = background_key(&session_hash);
     match event(v) {
         Some("sessionStart") if v.get("is_background_agent") == Some(&Value::Bool(true)) => {
             db.kv_set(&key, "1")?;
         }
         Some("beforeSubmitPrompt") => input.headless = db.kv_get(&key)?.is_some(),
+        Some("afterAgentResponse") => {
+            let chars = text(v, "text").map_or(0, |t| t.chars().count() as u64);
+            let key = reply_key(&session_hash);
+            let before = db.kv_get(&key)?.and_then(|n| n.parse::<u64>().ok());
+            db.kv_set(&key, &(before.unwrap_or(0) + chars).to_string())?;
+        }
+        Some("stop") => {
+            let key = reply_key(&session_hash);
+            let chars = db.kv_get(&key)?.and_then(|n| n.parse::<u64>().ok());
+            db.kv_delete(&key)?;
+            input
+                .agent_usage
+                .get_or_insert_with(ReportedUsage::default)
+                .reply_chars = Some(chars.unwrap_or(0));
+        }
         _ => {}
     }
     Ok(())
@@ -356,6 +380,27 @@ mod tests {
         assert!(translate(&payload("stop", json!({"status": "completed"})))
             .agent_usage
             .is_none());
+    }
+
+    #[test]
+    fn the_replies_length_goes_to_the_turns_stop() {
+        let (db, h) = (Db::open_in_memory().unwrap(), Hasher::new([1; 32]));
+        for text in ["Here is the plan.", "Done."] {
+            let v = payload("afterAgentResponse", json!({ "text": text }));
+            let mut input = translate(&v);
+            note_session(&db, &h, &v, &mut input).unwrap();
+        }
+        let v = payload(
+            "stop",
+            json!({"status": "completed", "input_tokens": 10, "output_tokens": 5}),
+        );
+        let mut input = translate(&v);
+        note_session(&db, &h, &v, &mut input).unwrap();
+        assert_eq!(input.agent_usage.unwrap().reply_chars, Some(22));
+        // The next turn starts from nothing.
+        let mut input = translate(&v);
+        note_session(&db, &h, &v, &mut input).unwrap();
+        assert_eq!(input.agent_usage.unwrap().reply_chars, Some(0));
     }
 
     #[test]

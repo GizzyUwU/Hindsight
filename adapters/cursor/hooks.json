@@ -16,6 +16,9 @@
     "afterFileEdit": [
       { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
     ],
+    "afterAgentResponse": [
+      { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
+    ],
     "stop": [
       { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
     ],

@@ -225,6 +225,9 @@ struct State {
     /// Tokens read outside a run, for the next run to finish.
     #[serde(default)]
     carry: [u64; 3],
+    /// Likewise, characters of the agent's replies.
+    #[serde(default)]
+    carry_reply: u64,
 }
 
 /// What a read of the transcript found.
@@ -233,6 +236,9 @@ struct Scan {
     /// Each prompt you sent: when, and its text.
     prompts: Vec<(DateTime<Utc>, String)>,
     tokens: Tokens,
+    /// Characters of text the agent showed: its responses' `content`, not their `thinking`
+    /// or tool calls. Counted, never kept.
+    reply_chars: u64,
     model: Option<String>,
 }
 
@@ -300,6 +306,7 @@ fn scan(path: &Path, state: &mut State, now: DateTime<Utc>) -> Result<Scan> {
             if s.model.is_some() {
                 out.model.clone_from(&s.model);
             }
+            out.reply_chars += s.content.as_deref().map_or(0, |c| c.chars().count() as u64);
         }
     }
     if let Some(last) = steps.iter().filter_map(|s| s.step_index).max() {
@@ -391,15 +398,18 @@ pub fn read_turn(
     let mut tokens = found.tokens;
     let carried = std::mem::take(&mut state.carry);
     add(&mut tokens, carried[0], carried[1], carried[2]);
+    let reply = found.reply_chars + std::mem::take(&mut state.carry_reply);
 
     if at_start && state.open {
         // The last run never got its `Stop`: you stopped it. It ends here, with what it used.
         let mut fin = new_event(now, EventKind::AgentRunFinished, EventMeta::default());
         fin.meta.interrupts = Some(1);
         crate::attach_usage(&mut fin, &tokens, model.clone());
+        crate::attach_reply(&mut fin, reply);
         turn.events.push(fin);
     } else if at_start {
         state.carry = [tokens.input, tokens.output, tokens.cache_read];
+        state.carry_reply = reply;
     }
     if !headless {
         for (at, prompt) in &found.prompts {
@@ -418,6 +428,7 @@ pub fn read_turn(
         }
         turn.usage = Some(ReportedUsage {
             model,
+            reply_chars: Some(reply),
             input: tokens.input,
             output: tokens.output,
             cache_read: tokens.cache_read,
@@ -783,6 +794,36 @@ mod tests {
         assert_eq!((u.input, u.output), (1000, 100));
         let _ = std::fs::remove_file(&parent);
         let _ = std::fs::remove_file(&child);
+    }
+
+    #[test]
+    fn the_replies_length_is_counted_not_their_thinking_or_tool_output() {
+        let (db, h, now) = (Db::open_in_memory().unwrap(), hasher(), Utc::now());
+        let t = temp("replies");
+        append(&t, &user(0, "explain", "2026-11-29T11:22:20Z"));
+        read_turn(&db, &h, &start(&t, "explain"), now, false).unwrap();
+        append(
+            &t,
+            &line(
+                json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "thinking": "a long hidden thought", "tool_calls": [{"name": "read_file"}],
+                "output_tokens": 50}),
+            ),
+        );
+        append(&t, &generic(2));
+        append(&t, &response(3, 10, 0, 5));
+        let end = read_turn(&db, &h, &stop(&t, "explain"), now, false).unwrap();
+        let reply = "secret reply".len() as u64;
+        assert_eq!(end.usage.unwrap().reply_chars, Some(reply));
+        // A run you stopped keeps its reply's length too.
+        append(&t, &user(4, "again", "2026-11-29T11:25:00Z"));
+        read_turn(&db, &h, &start(&t, "again"), now, false).unwrap();
+        append(&t, &response(5, 10, 0, 5));
+        append(&t, &user(6, "and again", "2026-11-29T11:26:00Z"));
+        let next = read_turn(&db, &h, &start(&t, "and again"), now, false).unwrap();
+        assert_eq!(next.events[0].kind, EventKind::AgentRunFinished);
+        assert_eq!(next.events[0].meta.reply_len, Some(reply as u32));
+        let _ = std::fs::remove_file(&t);
     }
 
     #[test]

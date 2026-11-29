@@ -11,7 +11,9 @@
 //! * `H` – **Hands-on time**: the span between two consecutive human signals when the gap is
 //!   at most `N` (a gap of exactly `N` still counts) and focus was not lost in between.
 //!   There is no trailing credit after the last signal. Each span is attributed to the
-//!   project of the later signal.
+//!   project of the later signal. While an agent is working, a gap with only keyboard or
+//!   mouse input at both ends is not Hands-on: you were watching it (see Watching), unless
+//!   you were writing your next prompt (see Reach).
 //! * `A` – **agent runs**: from `AgentRunStarted` to `AgentRunFinished`, extended by
 //!   `ToolUsed`. A run that never finishes (Claude Code does not fire `Stop` on interrupt)
 //!   is closed at the earliest of: the next prompt in the same session, last agent
@@ -42,13 +44,17 @@
 //! * **Reach**: not every contribution is worth the same. A quick reply (a prompt or an
 //!   answer to Byte of fewer than [`SUBSTANTIAL_TEXT_CHARS`] typed characters: "ok",
 //!   "continue") only reaches [`QUICK_REPLY_SECS`] either side; otherwise you could keep
-//!   the clock running by typing "continue" every few minutes. An edit that says how much
+//!   the clock running by typing "continue" every few minutes. So does a prompt you had
+//!   already sent within [`REPEAT_PROMPT_SECS`] ([`Repeats`]). An edit that says how much
 //!   was typed (from the Hindsight editor extension) is judged the same way, so tapping a
-//!   key now and then doesn't either. See [`contribution_reach`].
+//!   key now and then doesn't either. A prompt or an answer to Byte reaches back only as
+//!   long as writing it takes ([`COMPOSE_CHARS_PER_SEC`]), and that time is Hands-on even
+//!   while an agent works. See [`contribution_span`].
 //! * **Reading**: when an agent run finishes, reading its result counts for a while even
-//!   without a contribution, for as long as the result takes to read: its output tokens at
-//!   [`READ_TOKENS_PER_SEC`], at least [`MIN_READ_SECS`], at most the contribution reach.
-//!   Scrolling a two-line answer for ten minutes doesn't. See [`reading_time`].
+//!   without a contribution, for as long as the result takes to read: the text it showed at
+//!   [`READ_CHARS_PER_SEC`] and the lines it changed at [`READ_LINES_PER_SEC`], at least
+//!   [`MIN_READ_SECS`], at most the contribution reach. Scrolling a two-line answer for ten
+//!   minutes doesn't. See [`reading_time`].
 //! * **Effort** = Hands-on (`H`) + Watching. **Total** = Effort + Unattended.
 //!
 //! Output intervals are sorted, never overlap, and are merged when they touch.
@@ -90,8 +96,27 @@ pub const SUBSTANTIAL_TEXT_CHARS: u64 = 20;
 /// How far a quick reply (shorter than [`SUBSTANTIAL_TEXT_CHARS`]) reaches, either side.
 pub const QUICK_REPLY_SECS: i64 = 60;
 
-/// How fast a finished run's output is assumed to be read, in tokens per second. Generous:
-/// prose reads faster, but diffs and code are read more slowly.
+/// How fast a prompt or an answer to Byte is assumed to be written, in characters per
+/// second: typing speed, with pauses. Its reach back is the time that takes, from
+/// [`QUICK_REPLY_SECS`] up to the full contribution window: a 40 character prompt took a
+/// minute at most, not five. That time counts as Hands-on even while an agent is working.
+pub const COMPOSE_CHARS_PER_SEC: u64 = 3;
+
+/// A prompt you already sent (the same text, by its keyed hash) within this long counts as
+/// a quick reply: pasting the same request again shows no new thought.
+pub const REPEAT_PROMPT_SECS: i64 = 60 * 60;
+
+/// How fast a finished run's reply is assumed to be read: the agent's visible text, in
+/// characters per second (about 180 words a minute).
+pub const READ_CHARS_PER_SEC: u64 = 15;
+
+/// How fast the lines a finished run changed are assumed to be read, per second.
+pub const READ_LINES_PER_SEC: u64 = 2;
+
+/// Reading speed for runs that don't say how long their reply was (recorded before
+/// `reply_len` was): output tokens per second. Output tokens also count the model's hidden
+/// thinking and the code its tools wrote, so this overstates; it's kept only so old events
+/// keep the reading time they had.
 pub const READ_TOKENS_PER_SEC: u64 = 4;
 
 /// Reading time after a finished run, however short its output (or if it isn't known).
@@ -101,19 +126,95 @@ pub const MIN_READ_SECS: i64 = 30;
 /// credit the same events differently.** The server stores the version (with its configured
 /// windows) and recomputes everyone's stored time when it changes, so no minute stays
 /// credited under rules that no longer apply.
-pub const RULES_VERSION: u32 = 6;
+pub const RULES_VERSION: u32 = 7;
 
-/// How far either side of `e` credit may count, if `e` is a contribution: `full` (the
-/// configured contribution window), or at most [`QUICK_REPLY_SECS`] for a quick reply.
+/// How far after `e` credit may count, if `e` is a contribution: `full` (the configured
+/// contribution window), or at most [`QUICK_REPLY_SECS`] for a quick reply. See
+/// [`contribution_span`] for how far before it.
 pub fn contribution_reach(e: &Event, full: Duration) -> Option<Duration> {
+    contribution_span(e, full, false).map(|(_, after)| after)
+}
+
+/// How far before and after `e` credit may count, if `e` is a contribution. A quick reply,
+/// or a prompt you already sent (`repeat`, see [`Repeats`]), reaches [`QUICK_REPLY_SECS`]
+/// either side. Otherwise it reaches `full` after; before, a prompt or an answer to Byte
+/// reaches only as far as writing it takes ([`COMPOSE_CHARS_PER_SEC`]), and anything else
+/// (an edit, a review, a commit) reaches `full`.
+pub fn contribution_span(e: &Event, full: Duration, repeat: bool) -> Option<(Duration, Duration)> {
     if !e.is_contribution() {
         return None;
     }
-    Some(if is_quick_reply(e) {
-        full.min(Duration::seconds(QUICK_REPLY_SECS))
-    } else {
-        full
+    let quick = full.min(Duration::seconds(QUICK_REPLY_SECS));
+    if repeat || is_quick_reply(e) {
+        return Some((quick, quick));
+    }
+    let before = match composed_len(e) {
+        Some(len) => {
+            let secs = i64::try_from(len / COMPOSE_CHARS_PER_SEC).unwrap_or(i64::MAX);
+            Duration::seconds(secs.min(full.num_seconds())).clamp(quick, full)
+        }
+        None => full,
+    };
+    Some((before, full))
+}
+
+/// The length of what you wrote, for a prompt or an answer to Byte (or a note), if known.
+fn composed_len(e: &Event) -> Option<u64> {
+    let writes = match e.kind {
+        EventKind::PromptSubmitted => true,
+        EventKind::CheckinAnswered => matches!(
+            e.meta.checkin_kind,
+            Some(CheckinKind::Question | CheckinKind::Note)
+        ),
+        _ => false,
+    };
+    if !writes {
+        return None;
+    }
+    e.meta.text_len.map(u64::from).or_else(|| {
+        let text = e.meta.checkin_text.as_ref()?;
+        Some(text.trim().chars().count() as u64)
     })
+}
+
+/// Prompts you had already sent: the same text (by its keyed hash) within
+/// [`REPEAT_PROMPT_SECS`] before.
+pub struct Repeats<'a> {
+    sent: HashMap<&'a str, Vec<i64>>,
+}
+
+impl<'a> Repeats<'a> {
+    pub fn new(events: impl IntoIterator<Item = &'a Event>) -> Self {
+        let mut sent: HashMap<&str, Vec<i64>> = HashMap::new();
+        for e in events {
+            if let (EventKind::PromptSubmitted, Some(h)) = (e.kind, e.meta.content_hash.as_deref())
+            {
+                sent.entry(h).or_default().push(e.ts.timestamp_millis());
+            }
+        }
+        for times in sent.values_mut() {
+            times.sort_unstable();
+        }
+        Self { sent }
+    }
+
+    /// Whether `e` is a prompt you had already sent shortly before.
+    pub fn is_repeat(&self, e: &Event) -> bool {
+        if e.kind != EventKind::PromptSubmitted {
+            return false;
+        }
+        let Some(times) = e
+            .meta
+            .content_hash
+            .as_deref()
+            .and_then(|h| self.sent.get(h))
+        else {
+            return false;
+        };
+        let t = e.ts.timestamp_millis();
+        let i = times.partition_point(|&u| u < t);
+        i > 0 && t - times[i - 1] <= REPEAT_PROMPT_SECS * 1000
+    }
 }
 
 /// A prompt, an answer to Byte or an edit with too little typed text to show much thought.
@@ -148,13 +249,18 @@ pub(crate) fn is_quick_reply(e: &Event) -> bool {
     typed < SUBSTANTIAL_TEXT_CHARS
 }
 
-/// How long after `e` reading its result may count, if `e` is the end of an agent run: its
-/// output tokens at [`READ_TOKENS_PER_SEC`], between [`MIN_READ_SECS`] and `full`.
-pub fn reading_time(e: &Event, full: Duration) -> Option<Duration> {
+/// How long after `e` reading its result may count, if `e` is the end of an agent run that
+/// changed `lines` lines: its reply at [`READ_CHARS_PER_SEC`] and its changes at
+/// [`READ_LINES_PER_SEC`] (or, for a run that doesn't say how long its reply was, its
+/// output tokens at [`READ_TOKENS_PER_SEC`]), between [`MIN_READ_SECS`] and `full`.
+pub fn reading_time(e: &Event, full: Duration, lines: u64) -> Option<Duration> {
     if e.kind != EventKind::AgentRunFinished {
         return None;
     }
-    let secs = e.meta.output_tokens.unwrap_or(0) / READ_TOKENS_PER_SEC;
+    let secs = match e.meta.reply_len {
+        Some(chars) => u64::from(chars) / READ_CHARS_PER_SEC + lines / READ_LINES_PER_SEC,
+        None => e.meta.output_tokens.unwrap_or(0) / READ_TOKENS_PER_SEC,
+    };
     // Clamped before converting: `Duration::seconds` panics far below `i64::MAX`.
     let cap = full.num_seconds().max(MIN_READ_SECS);
     let secs = i64::try_from(secs).unwrap_or(cap).clamp(MIN_READ_SECS, cap);
@@ -365,8 +471,9 @@ struct Analysis {
     unattended: Segs,
 }
 
-/// A human signal: when, on which device, for which project.
-type Signal<'a> = (i64, Device, &'a Option<String>);
+/// A human signal: when, on which device, for which project, and whether it was only
+/// keyboard or mouse input (presence).
+type Signal<'a> = (i64, Device, &'a Option<String>, bool);
 
 /// Make spans non-overlapping: where they overlap, the one that started first keeps the
 /// time (ties: the longer one). Nothing is counted twice.
@@ -430,35 +537,46 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     let signals: Vec<Signal> = tagged
         .iter()
         .filter(|(_, e)| e.is_human_signal())
-        .map(|&(d, e)| (e.ts.timestamp_millis(), d, &e.project))
+        .map(|&(d, e)| {
+            let presence = e.kind == EventKind::UserActive;
+            (e.ts.timestamp_millis(), d, &e.project, presence)
+        })
         .collect();
 
     // --- contributions: credit only counts near one (before or after) ------------------
     // Across devices: a prompt on your laptop shows you're working at your desktop too. A
-    // finished run's result also takes a while to read, which counts after it.
+    // finished run's result also takes a while to read, which counts after it: its reply,
+    // and the lines it changed in its session since that session's last run ended.
+    let repeats = Repeats::new(sorted.iter().copied());
+    let mut session_lines: HashMap<&Option<String>, u64> = HashMap::new();
     let near_contribution: Option<Vec<Span>> = cfg.contribution_within.map(|c| {
         let full = c.max(Duration::milliseconds(1));
-        merge(
-            tagged
-                .iter()
-                .filter_map(|(_, e)| {
-                    let t = e.ts.timestamp_millis();
-                    if let Some(r) = contribution_reach(e, full) {
-                        let r = r.num_milliseconds().max(1);
-                        Some((t.saturating_sub(r), t.saturating_add(r)))
-                    } else {
-                        let r = reading_time(e, full)?.num_milliseconds();
-                        Some((t, t.saturating_add(r)))
-                    }
-                })
-                .collect(),
-        )
+        let mut spans = Vec::new();
+        for (_, e) in &tagged {
+            let t = e.ts.timestamp_millis();
+            let lines = session_lines.entry(&e.meta.session_hash).or_default();
+            if e.kind == EventKind::ToolUsed {
+                *lines += u64::from(e.meta.lines_added.unwrap_or(0))
+                    + u64::from(e.meta.lines_removed.unwrap_or(0));
+            }
+            if let Some((before, after)) = contribution_span(e, full, repeats.is_repeat(e)) {
+                let before = before.num_milliseconds().max(1);
+                let after = after.num_milliseconds().max(1);
+                spans.push((t.saturating_sub(before), t.saturating_add(after)));
+            } else if let Some(r) = reading_time(e, full, *lines) {
+                spans.push((t, t.saturating_add(r.num_milliseconds())));
+            }
+            if e.kind == EventKind::AgentRunFinished {
+                *lines = 0;
+            }
+        }
+        merge(spans)
     });
 
     let window: Vec<Span> = merge(
         signals
             .iter()
-            .map(|&(t, d, _)| (t, t.saturating_add(n).min(next_focus_loss(d, t))))
+            .map(|&(t, d, _, _)| (t, t.saturating_add(n).min(next_focus_loss(d, t))))
             .collect(),
     );
     // Agent time outside it can't be Watching: it falls to Unattended below.
@@ -470,11 +588,40 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     // A gap of at most `n` counts as Hands-on unless you left the agent app in between, on
     // the device the gap started on. Gaps are taken between consecutive inputs on any
     // device, and between consecutive inputs on the same device, so activity on your laptop
-    // never interrupts a stretch at your desktop.
+    // never interrupts a stretch at your desktop. While an agent works, a gap with only
+    // keyboard or mouse input at both ends isn't Hands-on: you were there, watching it, and
+    // it can count as Watching below. Unless you were writing your next prompt (or an answer
+    // to Byte) then: the time it takes to write ([`COMPOSE_CHARS_PER_SEC`]) before you sent
+    // it is Hands-on.
+    let runs = collect_runs(&sorted, now_ms);
+    let n_full = cfg
+        .contribution_within
+        .unwrap_or(Duration::seconds(DEFAULT_CONTRIBUTION_SECS))
+        .num_milliseconds();
+    let composing: Vec<Span> = merge(
+        sorted
+            .iter()
+            .filter(|e| !is_quick_reply(e) && !repeats.is_repeat(e))
+            .filter_map(|e| {
+                let secs = composed_len(e)? / COMPOSE_CHARS_PER_SEC;
+                let ms = i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX);
+                let t = e.ts.timestamp_millis();
+                Some((t.saturating_sub(ms.min(n_full)), t))
+            })
+            .collect(),
+    );
+    let only_watching = subtract(&merge(runs.iter().map(|r| r.span).collect()), &composing);
     let mut spans: Segs = Vec::new();
-    let mut gap = |(a, da, pa): Signal, (b, _, pb): Signal| {
+    let mut gap = |(a, da, pa, qa): Signal, (b, _, pb, qb): Signal| {
         if b - a > 0 && b - a <= n && next_focus_loss(da, a) >= b {
-            spans.push(((a, b), pb.clone().or_else(|| pa.clone())));
+            let project = pb.clone().or_else(|| pa.clone());
+            if qa && qb {
+                for sp in subtract(&[(a, b)], &only_watching) {
+                    spans.push((sp, project.clone()));
+                }
+            } else {
+                spans.push(((a, b), project));
+            }
         }
     };
     for pair in signals.windows(2) {
@@ -494,7 +641,6 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     let human_set = merge(human.iter().map(|(s, _)| *s).collect());
 
     // --- agent runs, and which one you were watching -----------------------------------
-    let runs = collect_runs(&sorted, now_ms);
     let mut prompts: HashMap<&Option<String>, Vec<i64>> = HashMap::new();
     for e in sorted
         .iter()
@@ -508,16 +654,21 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     let owned = owned_pieces(&runs, &prompts);
 
     // --- Watching candidates = (owned A ∩ W) − H; attended = owned A ∩ W ----------------
+    // Split at every human signal, so each piece is confirmed by the signal that ends it:
+    // keyboard or mouse input while an agent works falls inside Watching (see the gaps
+    // above), and shows you were there up to that moment.
+    let signal_times: Vec<i64> = signals.iter().map(|&(t, _, _, _)| t).collect();
     let mut candidates: Vec<(Span, usize)> = Vec::new();
     let mut attended: Vec<Vec<Span>> = vec![Vec::new(); runs.len()];
     for (piece, i) in owned {
         let inside = intersect(&[piece], &window);
-        candidates.extend(subtract(&inside, &human_set).into_iter().map(|sp| (sp, i)));
+        for sp in subtract(&inside, &human_set) {
+            candidates.extend(split_at(sp, &signal_times).into_iter().map(|sp| (sp, i)));
+        }
         attended[i].extend(inside);
     }
 
     // --- keep only the Watching you confirmed ------------------------------------------
-    let signal_times: Vec<i64> = signals.iter().map(|&(t, _, _)| t).collect();
     let keep = confirmed(&candidates, &signal_times, cfg.confirm_within);
     let mut ai: Segs = Vec::new();
     let mut dropped: Vec<Vec<Span>> = vec![Vec::new(); runs.len()];
@@ -548,11 +699,26 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     }
 }
 
+/// `span` cut at each of the sorted `times` strictly inside it.
+fn split_at((start, end): Span, times: &[i64]) -> Vec<Span> {
+    let first = times.partition_point(|&t| t <= start);
+    let mut out = Vec::new();
+    let mut from = start;
+    for &t in times[first..].iter().take_while(|&&t| t < end) {
+        if t > from {
+            out.push((from, t));
+            from = t;
+        }
+    }
+    out.push((from, end));
+    out
+}
+
 /// Which Watching candidates were confirmed by a human signal soon enough afterwards.
 ///
-/// No human signal falls strictly inside a candidate (it would have made that stretch
-/// Hands-on), so candidates sharing the same *next* signal belong to one hands-off stretch,
-/// even when it is split across runs or projects. The stretch is judged as a whole: the
+/// No human signal falls strictly inside a candidate (candidates are split at every one),
+/// so candidates sharing the same *next* signal belong to one hands-off stretch, even when
+/// it is split across runs or projects. The stretch is judged as a whole: the
 /// next signal must come within `within` of where its last piece ends.
 fn confirmed(candidates: &[(Span, usize)], signals: &[i64], within: Option<Duration>) -> Vec<bool> {
     let Some(within) = within else {
@@ -1737,7 +1903,8 @@ mod tests {
 
     #[test]
     fn presence_alone_stops_earning_after_the_contribution_window() {
-        // One prompt, then the agent builds for 50 minutes while you scroll its output.
+        // One prompt, then the agent builds for 50 minutes while you scroll its output:
+        // you're watching it, not working, and only for as long as the prompt reaches.
         let mut events = vec![
             ev(PromptSubmitted, 0),
             ev(AgentRunStarted, 0),
@@ -1746,7 +1913,7 @@ mod tests {
         events.extend((600..3_000).step_by(600).map(|t| ev(ToolUsed, t)));
         events.extend(presence(30, 3_000));
         let out = run_with(&events, &contrib(), FAR);
-        assert_eq!(out, vec![(H, 0, 600)]);
+        assert_eq!(out, vec![(H, 0, 30), (Ai, 30, 600)]);
         let away: Vec<_> = unattended_runs(&events, &contrib(), ts(FAR))
             .into_iter()
             .map(|r| (r.start.timestamp(), r.end.timestamp()))
@@ -1772,7 +1939,9 @@ mod tests {
         ];
         events.extend(presence(30, 1_500));
         // 0..600 from the prompt, extended to 1100 by the answer at 500.
-        assert_eq!(run_with(&events, &contrib(), FAR), vec![(H, 0, 1_100)]);
+        let out = run_with(&events, &contrib(), FAR);
+        assert_eq!(total(&out, H) + total(&out, Ai), 1_100);
+        assert_eq!(out.last().map(|&(_, _, e)| e), Some(1_100));
     }
 
     #[test]
@@ -1821,10 +1990,14 @@ mod tests {
             ev(AgentRunFinished, 3_000),
         ];
         events.extend(presence(30, 3_000));
-        assert_eq!(run_with(&events, &contrib(), FAR), vec![(H, 0, 60)]);
-        // A prompt with something in it reaches the whole window, as before.
+        assert_eq!(
+            run_with(&events, &contrib(), FAR),
+            vec![(H, 0, 30), (Ai, 30, 60)]
+        );
+        // A prompt with something in it reaches the whole window after it.
         events[0] = text(ev(PromptSubmitted, 0), 40);
-        assert_eq!(run_with(&events, &contrib(), FAR), vec![(H, 0, 600)]);
+        let out = run_with(&events, &contrib(), FAR);
+        assert_eq!(total(&out, H) + total(&out, Ai), 600);
     }
 
     #[test]
@@ -1887,9 +2060,161 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_reaches_back_as_long_as_writing_it_takes() {
+        let full = Duration::seconds(300);
+        let span = |e: &Event, repeat| {
+            contribution_span(e, full, repeat).map(|(b, a)| (b.num_seconds(), a.num_seconds()))
+        };
+        // 40 characters take seconds to write: a minute back, the whole window ahead.
+        assert_eq!(
+            span(&text(ev(PromptSubmitted, 0), 40), false),
+            Some((60, 300))
+        );
+        assert_eq!(
+            span(&text(ev(PromptSubmitted, 0), 600), false),
+            Some((200, 300))
+        );
+        assert_eq!(
+            span(&text(ev(PromptSubmitted, 0), 5_000), false),
+            Some((300, 300))
+        );
+        // Unknown length: the benefit of the doubt.
+        assert_eq!(span(&ev(PromptSubmitted, 0), false), Some((300, 300)));
+        // Edits and reviews reach the whole window both ways, as before.
+        assert_eq!(span(&ev(EditorActivity, 0), false), Some((300, 300)));
+        assert_eq!(span(&ev(DiffReviewed, 0), false), Some((300, 300)));
+        // A quick reply or a repeated prompt: a minute either side.
+        assert_eq!(
+            span(&text(ev(PromptSubmitted, 0), 8), false),
+            Some((60, 60))
+        );
+        assert_eq!(
+            span(&text(ev(PromptSubmitted, 0), 600), true),
+            Some((60, 60))
+        );
+        assert_eq!(span(&ev(UserActive, 0), false), None);
+    }
+
+    #[test]
+    fn a_prompt_sent_again_within_the_hour_is_a_repeat() {
+        let hashed = |secs, hash: &str| {
+            let mut e = text(ev(PromptSubmitted, secs), 100);
+            e.meta.content_hash = Some(hash.to_string());
+            e
+        };
+        let events = [
+            hashed(0, "a"),
+            hashed(600, "a"),
+            hashed(700, "b"),
+            hashed(600 + REPEAT_PROMPT_SECS + 1, "a"),
+        ];
+        let repeats = Repeats::new(&events);
+        let flags: Vec<bool> = events.iter().map(|e| repeats.is_repeat(e)).collect();
+        assert_eq!(flags, [false, true, false, false]);
+        assert!(!repeats.is_repeat(&ev(EditorActivity, 600)));
+    }
+
+    #[test]
+    fn a_repeated_prompt_only_reaches_a_minute() {
+        let hashed = |secs| {
+            let mut e = text(ev(PromptSubmitted, secs), 100);
+            e.meta.content_hash = Some("same".to_string());
+            e
+        };
+        let mut events = vec![hashed(0), hashed(2_000)];
+        events.extend(presence(1_200, 2_400));
+        let out = run_with(&events, &contrib(), FAR);
+        assert_eq!(out, vec![(H, 1_940, 2_060)]);
+    }
+
+    #[test]
+    fn reading_time_follows_the_reply_and_the_changes() {
+        let full = Duration::seconds(300);
+        let mut e = finished(0, Some(100_000));
+        e.meta.reply_len = Some(1_500);
+        // 1500 characters at 15 a second, 60 changed lines at 2 a second; the tokens (which
+        // count hidden thinking and the code the tools wrote) no longer matter.
+        assert_eq!(
+            reading_time(&e, full, 60).map(|d| d.num_seconds()),
+            Some(130)
+        );
+        e.meta.reply_len = Some(0);
+        assert_eq!(
+            reading_time(&e, full, 0).map(|d| d.num_seconds()),
+            Some(MIN_READ_SECS)
+        );
+        assert_eq!(
+            reading_time(&e, full, 10_000).map(|d| d.num_seconds()),
+            Some(300)
+        );
+    }
+
+    #[test]
+    fn a_runs_changes_add_to_its_reading_time() {
+        // 400 lines changed in this session's run (and 1000 in another session's, which
+        // don't count): 200s of reading after it finishes.
+        let mut fin = finished(100, None);
+        fin.meta.reply_len = Some(0);
+        let mut mine = evs(ToolUsed, 50, "s");
+        mine.meta.lines_added = Some(300);
+        mine.meta.lines_removed = Some(100);
+        let mut theirs = evs(ToolUsed, 60, "other");
+        theirs.meta.lines_added = Some(1_000);
+        let mut events = vec![
+            evs(AgentRunStarted, 0, "s"),
+            evs(AgentRunStarted, 55, "other"),
+            mine,
+            theirs,
+            evs(AgentRunFinished, 61, "other"),
+            fin.with_session("s"),
+        ];
+        events.extend(presence(700, 1_000));
+        events.push(text(ev(PromptSubmitted, 0), 8));
+        let out = run_with(&events, &contrib(), FAR);
+        let reading: Vec<_> = out.into_iter().filter(|&(_, s, _)| s >= 100).collect();
+        assert!(reading.is_empty(), "{reading:?}");
+        // With you there right after it finishes, the 200s count.
+        events.extend(presence(100, 400));
+        let out = run_with(&events, &contrib(), FAR);
+        let reading: Vec<_> = out.into_iter().filter(|&(_, s, _)| s >= 100).collect();
+        assert_eq!(reading, vec![(H, 100, 300)]);
+    }
+
+    #[test]
+    fn input_while_the_agent_works_is_watching_but_writing_the_next_prompt_is_hands_on() {
+        // The agent works from 0 to 1200 (a tool call every minute) while you move the
+        // mouse; at 600 you send a 300 character prompt, which took 100s to write.
+        let mut events = vec![text(ev(PromptSubmitted, 0), 900), ev(AgentRunStarted, 0)];
+        events.extend((60..1_200).step_by(60).map(|t| ev(ToolUsed, t)));
+        events.push(ev(AgentRunFinished, 1_200));
+        events.push(text(ev(PromptSubmitted, 600), 300));
+        events.extend(presence(30, 1_170));
+        let out = run_with(&events, &contrib(), FAR);
+        let hands_on: Vec<_> = out.iter().filter(|&&(k, _, _)| k == H).collect();
+        assert_eq!(hands_on, vec![&(H, 0, 30), &(H, 500, 600)]);
+        // Watching runs on to the end of the run, within the window after your last input.
+        assert_eq!(total(&out, H) + total(&out, Ai), 1_200);
+    }
+
+    #[test]
+    fn watching_with_input_inside_it_is_confirmed_by_each_input() {
+        // The real rules: confirmation on. A prompt, then mouse input every 15s while the
+        // agent works, until you switch apps at 200. Every piece is confirmed by the input
+        // that ends it; only the last stretch (after 195) waits for one that never comes.
+        let cfg = AttentionConfig::with_seconds(35);
+        let mut events = vec![text(ev(PromptSubmitted, 0), 40), ev(AgentRunStarted, 0)];
+        events.extend((30..600).step_by(30).map(|t| ev(ToolUsed, t)));
+        events.push(ev(AgentRunFinished, 600));
+        events.extend((15..=195).step_by(15).map(|t| ev(UserActive, t)));
+        events.push(ev(FocusLost, 200));
+        let out = run_with(&events, &cfg, FAR);
+        assert_eq!(out, vec![(H, 0, 15), (Ai, 15, 195)]);
+    }
+
+    #[test]
     fn reading_time_follows_the_output() {
         let full = Duration::seconds(600);
-        let read = |e: &Event| reading_time(e, full).map(|d| d.num_seconds());
+        let read = |e: &Event| reading_time(e, full, 0).map(|d| d.num_seconds());
         assert_eq!(read(&finished(0, Some(800))), Some(200));
         assert_eq!(read(&finished(0, Some(10))), Some(MIN_READ_SECS));
         assert_eq!(read(&finished(0, None)), Some(MIN_READ_SECS));
@@ -1897,7 +2222,7 @@ mod tests {
         assert_eq!(read(&ev(PromptSubmitted, 0)), None);
         // The configured window caps even the minimum.
         let tiny = Duration::seconds(10);
-        assert_eq!(reading_time(&finished(0, None), tiny), Some(tiny));
+        assert_eq!(reading_time(&finished(0, None), tiny, 0), Some(tiny));
     }
 
     #[test]
@@ -1909,16 +2234,14 @@ mod tests {
             finished(1_000, Some(800)),
         ];
         events.extend(presence(30, 2_000));
-        assert_eq!(
-            run_with(&events, &contrib(), FAR),
-            vec![(H, 0, 600), (H, 1_000, 1_200)]
-        );
+        let after_run = |events: &[Event]| -> Vec<_> {
+            let out = run_with(events, &contrib(), FAR);
+            out.into_iter().filter(|&(_, s, _)| s >= 1_000).collect()
+        };
+        assert_eq!(after_run(&events), vec![(H, 1_000, 1_200)]);
         // A two-line answer leaves only the minimum to read.
         events[2] = finished(1_000, Some(20));
-        assert_eq!(
-            run_with(&events, &contrib(), FAR),
-            vec![(H, 0, 600), (H, 1_000, 1_000 + MIN_READ_SECS)]
-        );
+        assert_eq!(after_run(&events), vec![(H, 1_000, 1_000 + MIN_READ_SECS)]);
     }
 
     #[test]

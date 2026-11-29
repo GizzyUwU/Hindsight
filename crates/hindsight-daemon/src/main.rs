@@ -340,12 +340,19 @@ fn emit(source: &str) -> Result<()> {
                 let tokens = codex::take_run(&db, session.as_deref(), &input)?;
                 if let Some(fin) = finished_run(&mut events) {
                     attach_usage(fin, &tokens, input.model.clone());
+                    // Codex says only what its last message was, not the ones before it.
+                    if let Some(chars) = input.last_message_chars {
+                        attach_reply(fin, chars);
+                    }
                 }
             }
         }
         (Some(u), _) => {
             if let Some(fin) = finished_run(&mut events) {
                 attach_usage(fin, &u.tokens(), u.model.clone());
+                if let Some(chars) = u.reply_chars {
+                    attach_reply(fin, chars);
+                }
             }
         }
         // Claude Code fires no hook when you stop it, so the transcript is also read at
@@ -381,15 +388,17 @@ fn emit(source: &str) -> Result<()> {
                 }
                 if let Some(fin) = finished_run(&mut events) {
                     attach_usage(fin, &ends.tokens, ends.model);
+                    attach_reply(fin, ends.reply_chars);
                 }
                 // Each stopped run ends when you stopped it, before this hook's events.
-                let stopped = ends.stopped.into_iter().map(|(at, tokens, model)| {
+                let stopped = ends.stopped.into_iter().map(|(at, tokens, model, chars)| {
                     let mut fin =
                         hindsight_core::Event::new(at, source.clone(), EventKind::AgentRunFinished)
                             .with_project(project.clone());
                     fin.meta.session_hash.clone_from(&session_hash);
                     fin.meta.interrupts = Some(1);
                     attach_usage(&mut fin, &tokens, model);
+                    attach_reply(&mut fin, chars);
                     fin
                 });
                 events.splice(0..0, stopped);
@@ -467,6 +476,12 @@ pub(crate) fn attach_usage(
     if fin.check_text().is_err() {
         fin.meta.model = None; // an odd model id is not worth losing the run over
     }
+}
+
+/// How much text the agent showed during the run that `fin` ends, so reading it is credited
+/// for as long as that takes (see `hindsight_core::attention::reading_time`).
+pub(crate) fn attach_reply(fin: &mut hindsight_core::Event, chars: u64) {
+    fin.meta.reply_len = Some(u32::try_from(chars).unwrap_or(u32::MAX));
 }
 
 /// Run by the `post-commit` hook from the repo's top directory.

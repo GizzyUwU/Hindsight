@@ -69,6 +69,13 @@ pub struct HookInput {
     pub token_usage: Option<Value>,
     // Codex sends the model on every event, Claude Code on SessionStart.
     pub model: Option<String>,
+    // Codex's Stop: the agent's last message, of which only the length is kept.
+    #[serde(
+        default,
+        rename = "last_assistant_message",
+        deserialize_with = "char_count"
+    )]
+    pub last_message_chars: Option<u64>,
     /// Claude Code was started headless (`claude -p`), so nobody typed its prompts into a
     /// session. Set by `emit` from the environment (see [`is_headless`]), never from the
     /// payload: whoever writes the payload must not be able to claim a prompt was typed.
@@ -94,10 +101,19 @@ pub fn is_headless(attended: Option<&str>, entrypoint: Option<&str>) -> bool {
     }
 }
 
+/// A text field read only for its length: the text itself is dropped as soon as it's read.
+fn char_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let text: Option<String> = Option::deserialize(d)?;
+    Ok(text.map(|t| t.chars().count() as u64))
+}
+
 /// Token use an agent counted itself over a run. Numbers and the model id only.
 #[derive(Debug, Default, Deserialize)]
 pub struct ReportedUsage {
     pub model: Option<String>,
+    /// Characters of text the agent showed during the run, if it counted them.
+    #[serde(default)]
+    pub reply_chars: Option<u64>,
     #[serde(default)]
     pub input: u64,
     #[serde(default)]
@@ -465,6 +481,8 @@ const MAX_TRANSCRIPT_READ: u64 = 64 * 1024 * 1024;
 pub struct TranscriptUsage {
     /// Tokens after the last interrupt (all of them, if there was none).
     pub tokens: Tokens,
+    /// Characters of text the agent showed after the last interrupt (see [`reply_chars`]).
+    pub reply_chars: u64,
     /// The model of the last assistant message read.
     pub model: Option<String>,
     /// Where the next read should start: just after the last complete line.
@@ -479,6 +497,7 @@ pub struct Interrupt {
     /// When you stopped it, from the transcript entry.
     pub at: Option<DateTime<Utc>>,
     pub tokens: Tokens,
+    pub reply_chars: u64,
     pub model: Option<String>,
     /// Just after the interrupt's line.
     pub next_offset: u64,
@@ -528,7 +547,8 @@ fn transcript_tail(path: &Path, offset: u64) -> std::io::Result<Result<(Vec<u8>,
 
 /// Sum `message.usage` of assistant entries in the complete lines after `offset`. Claude
 /// Code writes one entry per content block, each repeating the message's usage, so entries
-/// are counted once per message id. Only numbers and the model id are kept.
+/// are counted once per message id. Only numbers and the model id are kept, and how much
+/// text the agent showed ([`reply_chars`]), counted, never kept.
 ///
 /// Interrupts split the sum: the tokens before each go with it (see
 /// [`TranscriptUsage::interrupts`]). Of an interrupt entry only its timestamp is read.
@@ -586,6 +606,7 @@ fn parse_transcript(buf: &[u8], start: u64, since: Option<DateTime<Utc>>) -> Tra
     let mut per_message: PerMessage = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut interrupts = Vec::new();
+    let mut chars = 0u64;
     let mut pos = start;
     for (n, line) in buf.split(|&b| b == b'\n').enumerate() {
         pos += line.len() as u64 + 1;
@@ -605,6 +626,7 @@ fn parse_transcript(buf: &[u8], start: u64, since: Option<DateTime<Utc>>) -> Tra
             interrupts.push(Interrupt {
                 at,
                 tokens,
+                reply_chars: std::mem::take(&mut chars),
                 model,
                 next_offset: pos,
             });
@@ -616,6 +638,9 @@ fn parse_transcript(buf: &[u8], start: u64, since: Option<DateTime<Utc>>) -> Tra
         let Some(msg) = v.get("message") else {
             continue;
         };
+        if v.get("isSidechain").and_then(Value::as_bool) != Some(true) {
+            chars += reply_chars(msg);
+        }
         let Some(usage) = msg.get("usage") else {
             continue;
         };
@@ -644,9 +669,26 @@ fn parse_transcript(buf: &[u8], start: u64, since: Option<DateTime<Utc>>) -> Tra
     let (tokens, model) = drain(&mut per_message, &mut order);
     TranscriptUsage {
         tokens,
+        reply_chars: chars,
         model,
         next_offset: start + buf.len() as u64,
         interrupts,
+    }
+}
+
+/// Characters of text in an assistant message's content: what the agent showed you, not its
+/// thinking or its tool calls. A subagent's messages (`isSidechain`) aren't shown, so the
+/// caller leaves them out.
+fn reply_chars(msg: &Value) -> u64 {
+    match msg.get("content") {
+        Some(Value::String(s)) => s.chars().count() as u64,
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .map(|t| t.chars().count() as u64)
+            .sum(),
+        _ => 0,
     }
 }
 
@@ -660,11 +702,13 @@ pub const MAX_INTERRUPT_AGE_SECS: i64 = 10 * 60;
 /// The runs to end, from what a transcript read found.
 #[derive(Debug, Default, PartialEq)]
 pub struct RunEnds {
-    /// Runs you stopped: when, and their tokens and model.
-    pub stopped: Vec<(DateTime<Utc>, Tokens, Option<String>)>,
+    /// Runs you stopped: when, and their tokens, model and reply length.
+    pub stopped: Vec<(DateTime<Utc>, Tokens, Option<String>, u64)>,
     /// At a `Stop`: the tokens of the run finishing now. They include those of runs
     /// stopped too long ago to date, so no token goes uncounted.
     pub tokens: Tokens,
+    /// At a `Stop`: characters of text the run finishing now showed (see `reply_chars`).
+    pub reply_chars: u64,
     pub model: Option<String>,
     /// Where the next read starts; `None` leaves the stored offset as it is.
     pub next_offset: Option<u64>,
@@ -676,21 +720,25 @@ pub struct RunEnds {
 pub fn run_ends(u: TranscriptUsage, now: DateTime<Utc>, at_stop: bool) -> RunEnds {
     let oldest = now - chrono::Duration::seconds(MAX_INTERRUPT_AGE_SECS);
     let mut out = RunEnds::default();
-    let (mut carry, mut carry_model) = (Tokens::default(), None);
+    let (mut carry, mut carry_model, mut carry_chars) = (Tokens::default(), None, 0);
     for i in u.interrupts {
         carry.add(&i.tokens);
+        carry_chars += i.reply_chars;
         if i.model.is_some() {
             carry_model = i.model;
         }
         if let Some(at) = i.at.filter(|at| *at >= oldest) {
             let tokens = std::mem::take(&mut carry);
-            out.stopped.push((at.min(now), tokens, carry_model.take()));
+            let chars = std::mem::take(&mut carry_chars);
+            out.stopped
+                .push((at.min(now), tokens, carry_model.take(), chars));
             out.next_offset = Some(i.next_offset);
         }
     }
     if at_stop {
         carry.add(&u.tokens);
         out.tokens = carry;
+        out.reply_chars = carry_chars + u.reply_chars;
         out.model = u.model.or(carry_model);
         out.next_offset = Some(u.next_offset);
     }
@@ -790,6 +838,36 @@ pub fn map_hook(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_runs_reply_is_its_visible_text() {
+        let lines = [
+            json!({"type": "assistant", "message": {"id": "m1", "usage": {"output_tokens": 9},
+                "content": [{"type": "thinking", "thinking": "hidden"},
+                            {"type": "text", "text": "Hello"}]}}),
+            json!({"type": "assistant", "message": {"id": "m1", "usage": {"output_tokens": 9},
+                "content": [{"type": "tool_use", "name": "Edit",
+                             "input": {"new_string": "lots of code"}}]}}),
+            json!({"type": "assistant", "isSidechain": true,
+                "message": {"id": "m2", "usage": {"output_tokens": 1},
+                "content": [{"type": "text", "text": "a subagent's report"}]}}),
+            json!({"type": "assistant", "message": {"id": "m3", "usage": {"output_tokens": 2},
+                "content": [{"type": "text", "text": "All done."}]}}),
+        ];
+        let buf: String = lines.iter().map(|l| l.to_string() + "\n").collect();
+        let u = parse_transcript(buf.as_bytes(), 0, None);
+        assert_eq!(u.reply_chars, ("Hello".len() + "All done.".len()) as u64);
+        assert_eq!(u.tokens.output, 9 + 1 + 2);
+    }
+
+    #[test]
+    fn codex_says_only_how_long_its_last_message_was() {
+        let input: HookInput = serde_json::from_value(json!({
+            "hook_event_name": "Stop", "last_assistant_message": "Fixed the test."
+        }))
+        .unwrap();
+        assert_eq!(input.last_message_chars, Some(15));
+    }
 
     #[test]
     fn an_edit_names_every_file_it_changed() {
@@ -1031,6 +1109,8 @@ mod tests {
                 output: out,
                 ..Tokens::default()
             },
+            // As many characters shown as tokens used, to follow both.
+            reply_chars: out,
             model: Some("claude-opus-5-5".into()),
             next_offset,
         };
@@ -1039,6 +1119,7 @@ mod tests {
                 output: 5,
                 ..Tokens::default()
             },
+            reply_chars: 5,
             model: Some("claude-opus-5-5".into()),
             next_offset: 400,
             interrupts: vec![
@@ -1054,13 +1135,13 @@ mod tests {
         let stopped: Vec<_> = ends
             .stopped
             .iter()
-            .map(|(at, tk, _)| (*at, tk.output))
+            .map(|(at, tk, _, chars)| (*at, tk.output, *chars))
             .collect();
         assert_eq!(
             stopped,
             vec![
-                (t("2026-11-27T11:59:00Z"), 120),
-                (t("2026-11-27T11:59:50Z"), 3)
+                (t("2026-11-27T11:59:00Z"), 120, 120),
+                (t("2026-11-27T11:59:50Z"), 3, 3)
             ]
         );
         // At a prompt the run still going isn't read: it is read again at its Stop.
@@ -1070,6 +1151,7 @@ mod tests {
         let at_stop = run_ends(read(), now, true);
         assert_eq!(at_stop.stopped.len(), 2);
         assert_eq!(at_stop.tokens.output, 5);
+        assert_eq!(at_stop.reply_chars, 5);
         assert_eq!(at_stop.next_offset, Some(400));
 
         // Only stale interrupts: no run is dated, and their tokens go to the Stop's run.
@@ -1078,6 +1160,7 @@ mod tests {
         let ends = run_ends(old, now, true);
         assert!(ends.stopped.is_empty());
         assert_eq!(ends.tokens.output, 105);
+        assert_eq!(ends.reply_chars, 105);
         let mut old = read();
         old.interrupts.truncate(1);
         let ends = run_ends(old, now, false);

@@ -37,7 +37,8 @@ hindsight-daemon status
 | `postToolUse`        | `ToolUsed`                            | tool name and duration; for a file, its language and path **hash** |
 | `postToolUseFailure` | `ToolUsed` that failed                | the same, and whether it was aborted; never the error  |
 | `afterFileEdit`      | `ToolUsed` (`Write`)                  | lines +/-, language, path **hash**                     |
-| `stop`               | `AgentRunFinished`                    | the turn's tokens and model id; whether you stopped it |
+| `afterAgentResponse` | none                                  | the reply's **length**, for the turn's `stop`              |
+| `stop`               | `AgentRunFinished`                    | the turn's tokens, model id and replies' length; whether you stopped it |
 | `afterTabFileEdit`   | none                                  | keyed hashes of the lines, in the local AI-lines table |
 | `sessionStart`       | none                                  | whether it's a background agent                        |
 
@@ -52,8 +53,9 @@ hindsight-daemon status
 - Cursor counts cached input inside its input tokens. Hindsight stores them apart, as cache
   reads, the way it stores Claude's.
 
-Never read: the account email Cursor puts on every hook, a failure's error message, tool
-output, or the agent's replies.
+Never read: the account email Cursor puts on every hook, a failure's error message, or tool
+output. The agent's replies are read only for their length (how long reading them takes
+counts after a run).
 
 The `cursor-agent` CLI (`agent`) runs the same hooks in its interactive mode, so it's
 recorded the same way. In headless mode (`-p`) it runs no hooks at all (seen in

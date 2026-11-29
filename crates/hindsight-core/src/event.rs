@@ -229,6 +229,11 @@ pub struct EventMeta {
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u64>,
+    /// Finished agent runs only: how many characters of text the agent showed you during the
+    /// run (its replies, not its hidden thinking or what its tools wrote), so reading them
+    /// can be credited for as long as that takes. A count, never the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_len: Option<u32>,
     /// Branch checked out, on commits and snapshots only. See [`Event::check_text`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
@@ -355,6 +360,9 @@ impl Event {
         }
         if m.interrupts.is_some() && self.kind != EventKind::AgentRunFinished {
             return Err("only a finished agent run may count interrupts");
+        }
+        if m.reply_len.is_some() && self.kind != EventKind::AgentRunFinished {
+            return Err("only a finished agent run may say how long its reply was");
         }
         if let Some(hash) = &m.evidence_hash {
             if !self.is_snapshot() || !crate::evidence::is_hash(hash) {

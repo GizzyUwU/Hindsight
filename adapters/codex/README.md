@@ -44,7 +44,7 @@ hindsight-daemon status
 | `UserPromptSubmit` | `PromptSubmitted` + `AgentRunStarted` | prompt **length** and a keyed **hash**                    |
 | `PostToolUse`      | `ToolUsed`                            | tool name; for `apply_patch`, lines +/-, language, path **hash** |
 | `PostModelRequest` | none                                  | the request's token counts, added to the run's total      |
-| `Stop`             | `AgentRunFinished`                    | the run's tokens and model id                             |
+| `Stop`             | `AgentRunFinished`                    | the run's tokens and model id; the last message's **length** |
 | `Interrupt`        | `AgentRunFinished` that you stopped   | the tokens used until you stopped it                      |
 
 A subagent (its events carry an `agent_id`) is part of the run that spawned it: Codex runs

@@ -12,7 +12,7 @@
 //! doesn't pop up every time you glance away from the agent.
 
 use chrono::{DateTime, Duration, Utc};
-use hindsight_core::attention::contribution_reach;
+use hindsight_core::attention::{contribution_span, Repeats};
 use hindsight_core::{Event, EventKind};
 
 /// How long Byte waits after your last contribution when the server's rules don't limit
@@ -56,11 +56,13 @@ pub struct Credit {
 }
 
 /// Your credit from `events`, contributions reaching at most `window` (see
-/// [`contribution_reach`]). Scrolling or moving the mouse doesn't count.
+/// [`contribution_span`]). Scrolling or moving the mouse doesn't count, and neither does a
+/// prompt you had just sent already.
 pub fn credit(events: &[Event], window: Duration) -> Option<Credit> {
+    let repeats = Repeats::new(events);
     let mut out: Option<Credit> = None;
     for e in events {
-        let Some(reach) = contribution_reach(e, window) else {
+        let Some((_, reach)) = contribution_span(e, window, repeats.is_repeat(e)) else {
             continue;
         };
         let until = e.ts + reach;

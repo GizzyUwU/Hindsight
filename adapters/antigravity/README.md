@@ -58,7 +58,8 @@ Antigravity has no prompt hook, and stopping the agent runs no hook at all. So:
   open in the IDE don't) are marked as the agent's.
 
 From the transcript Hindsight reads only each step's type, time, token counts and model id,
-and your prompts' text only to measure and hash. It never reads the agent's replies, tool
+your prompts' text only to measure and hash, and the agent's replies only to measure (how
+long reading them takes counts after a run). It never reads the agent's thinking, tool
 output, or a failed tool's error (only whether there was one).
 
 `agy -p` (headless) runs the hooks too. Nothing in the payload or in the environment
