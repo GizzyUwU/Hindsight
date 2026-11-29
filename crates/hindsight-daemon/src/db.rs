@@ -155,6 +155,24 @@ impl Db {
         Ok(())
     }
 
+    pub fn kv_delete(&self, key: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM kv WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// Removes every key that starts with `prefix` and returns them with their values, in
+    /// one statement, so two processes can't both take the same one.
+    pub fn kv_take_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare("DELETE FROM kv WHERE substr(key, 1, length(?1)) = ?1 RETURNING key, value")?;
+        let rows = stmt
+            .query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn kv_get_ms(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
         Ok(self
             .kv_get(key)?

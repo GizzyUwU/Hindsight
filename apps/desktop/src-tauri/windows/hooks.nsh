@@ -17,7 +17,7 @@
 ; the VS Code / Cursor extension. The app runs this again at every start, for tools
 ; installed later.
 !macro NSIS_HOOK_POSTINSTALL
-  DetailPrint "Connecting Hindsight to Claude Code, OpenCode, VS Code and Cursor..."
+  DetailPrint "Connecting Hindsight to Claude Code, Codex, OpenCode, VS Code and Cursor..."
   nsExec::ExecToLog '"$INSTDIR\hindsight-daemon.exe" connect --vscode-extension "$INSTDIR\hindsight-vscode.vsix"'
   Pop $0
 !macroend

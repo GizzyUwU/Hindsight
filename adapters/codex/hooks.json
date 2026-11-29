@@ -1,0 +1,65 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hindsight-daemon emit --source codex",
+            "commandWindows": "hindsight-daemon emit --source codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hindsight-daemon emit --source codex",
+            "commandWindows": "hindsight-daemon emit --source codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostModelRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hindsight-daemon emit --source codex",
+            "commandWindows": "hindsight-daemon emit --source codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hindsight-daemon emit --source codex",
+            "commandWindows": "hindsight-daemon emit --source codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hindsight-daemon emit --source codex",
+            "commandWindows": "hindsight-daemon emit --source codex",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

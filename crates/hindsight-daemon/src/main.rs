@@ -20,6 +20,7 @@
 mod account;
 mod api;
 mod byte;
+mod codex;
 mod config;
 mod connect;
 mod db;
@@ -251,6 +252,13 @@ fn emit(source: &str) -> Result<()> {
             var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
         );
     }
+    // Codex's transcript says whether this is a headless `codex exec`; only a prompt needs it.
+    if source == Source::codex() && input.hook_event_name.as_deref() == Some("UserPromptSubmit") {
+        input.headless = input
+            .transcript_path
+            .as_deref()
+            .is_some_and(|p| codex::is_headless(std::path::Path::new(p)));
+    }
 
     let db = Db::open(&cfg.db_path())?;
     let hasher = db.hasher()?;
@@ -259,11 +267,23 @@ fn emit(source: &str) -> Result<()> {
     let project = input.cwd.as_deref().and_then(hook::project_from_cwd);
 
     // A finished run: add the tokens it used. An agent with no transcript (OpenCode) counts
-    // them itself; Claude Code's are read from the session transcript.
+    // them itself, Codex reports each model request's (added up in `codex`), and Claude
+    // Code's are read from the session transcript.
     let at_stop = events.iter().any(|e| e.kind == EventKind::AgentRunFinished);
     let at_prompt = input.hook_event_name.as_deref() == Some("UserPromptSubmit");
     let session_hash = events.first().and_then(|e| e.meta.session_hash.clone());
     match (&input.agent_usage, input.transcript_path.as_deref()) {
+        _ if source == Source::codex() => {
+            let session = input.session_id.as_deref().map(|s| hasher.hash(s));
+            if input.hook_event_name.as_deref() == Some("PostModelRequest") {
+                codex::add_request(&db, session.as_deref(), &input)?;
+            } else if at_stop {
+                let tokens = codex::take_run(&db, session.as_deref(), &input)?;
+                if let Some(fin) = finished_run(&mut events) {
+                    attach_usage(fin, &tokens, input.model.clone());
+                }
+            }
+        }
         (Some(u), _) => {
             if let Some(fin) = finished_run(&mut events) {
                 attach_usage(fin, &u.tokens(), u.model.clone());
@@ -389,8 +409,8 @@ fn git_hook() -> Result<()> {
     if git::rebasing(&root) {
         return Ok(()); // a replay of commits already recorded
     }
-    // Claude Code's shell sets CLAUDECODE and OpenCode's sets OPENCODE_SESSION_ID: then the
-    // agent made this commit, not you.
+    // An agent's shell says so (CLAUDECODE, OPENCODE_SESSION_ID, CODEX_TOOL_CALL_ID): then
+    // the agent made this commit, not you.
     let agent = git::agent_from_env(|name| std::env::var_os(name).is_some());
     let mut event = git::commit_event(&root, Utc::now(), agent);
     let db = Db::open(&cfg.db_path())?;

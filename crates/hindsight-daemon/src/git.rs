@@ -87,9 +87,10 @@ pub fn parse_shortstat(s: &str) -> (u32, u32, u32) {
     (files, added, removed)
 }
 
-/// The agent whose shell this process runs in, if any: Claude Code sets `CLAUDECODE`, and
-/// OpenCode sets `OPENCODE_SESSION_ID` for its shell tool. A commit made there is the
-/// agent's, not yours.
+/// The agent whose shell this process runs in, if any: Claude Code sets `CLAUDECODE`,
+/// OpenCode sets `OPENCODE_SESSION_ID` for its shell tool, and Codex sets
+/// `CODEX_TOOL_CALL_ID` for each command it runs. A commit made there is the agent's, not
+/// yours.
 ///
 /// OpenCode's plain `OPENCODE` is no sign: a terminal you open in OpenCode, or anything
 /// started from it, can inherit that from OpenCode's own environment, and a commit you type
@@ -99,6 +100,10 @@ pub fn agent_from_env(is_set: impl Fn(&str) -> bool) -> Option<Source> {
         Some(Source::ClaudeCode)
     } else if is_set("OPENCODE_SESSION_ID") {
         Some(Source::opencode())
+    } else if is_set("CODEX_TOOL_CALL_ID") {
+        // Not `CODEX_THREAD_ID` or `CODEX_SESSION_ID`, which name the session and could
+        // reach a terminal you open from Codex: only the agent's own commands get a call id.
+        Some(Source::codex())
     } else {
         None
     }
@@ -314,6 +319,20 @@ mod tests {
         assert_eq!(
             agent_from_env(with(&["OPENCODE", "OPENCODE_TERMINAL", "CLAUDECODE"])),
             Some(Source::ClaudeCode)
+        );
+        // Codex's command, as seen in `codex exec` 0.172; a terminal that only carries the
+        // session's ids is yours.
+        assert_eq!(
+            agent_from_env(with(&[
+                "CODEX_THREAD_ID",
+                "CODEX_SESSION_ID",
+                "CODEX_TOOL_CALL_ID"
+            ])),
+            Some(Source::codex())
+        );
+        assert_eq!(
+            agent_from_env(with(&["CODEX_THREAD_ID", "CODEX_SESSION_ID"])),
+            None
         );
     }
 

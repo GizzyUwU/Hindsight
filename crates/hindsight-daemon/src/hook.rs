@@ -17,6 +17,11 @@
 //! payloads from them, with Zed's tool names (`edit_file` with `edits` of `old_text` and
 //! `new_text`, `write_file` with `content`).
 //!
+//! Codex's hooks use Claude Code's event and field names, with its own tools (`apply_patch`,
+//! whose `tool_input.command` is a `*** Begin Patch` patch) and two events Claude Code
+//! lacks: `Interrupt` when you stop a run, and `PostModelRequest` with each model request's
+//! `token_usage` (see `codex`). A subagent's events carry its `agent_id`.
+//!
 //! **Privacy:** the prompt, file paths, file contents and tool output are read only to
 //! compute a length, a line count or a keyed hash. None of them is stored. A failed call's
 //! `error` is never read. On `Stop` the session transcript (or the usage the agent reports)
@@ -56,6 +61,14 @@ pub struct HookInput {
     pub transcript_path: Option<String>,
     // Stop, from agents with no transcript to read (the OpenCode plugin): the run's usage.
     pub agent_usage: Option<ReportedUsage>,
+    // Codex: set on the events of a subagent, which the agent started, not you.
+    pub agent_id: Option<String>,
+    // Codex: the turn (one prompt's run) an event belongs to.
+    pub turn_id: Option<String>,
+    // Codex's PostModelRequest: what that one request used (see `codex::usage`).
+    pub token_usage: Option<Value>,
+    // Codex sends the model on every event, Claude Code on SessionStart.
+    pub model: Option<String>,
     /// Claude Code was started headless (`claude -p`), so nobody typed its prompts into a
     /// session. Set by `emit` from the environment (see [`is_headless`]), never from the
     /// payload: whoever writes the payload must not be able to claim a prompt was typed.
@@ -287,9 +300,19 @@ struct EditedLines<'a> {
     removed: Option<Vec<&'a str>>,
 }
 
+/// The patch text of a patching tool call: OpenCode's `patch` (`patchText`) or Codex's
+/// `apply_patch` (`command`, or the input itself when it's a plain string).
+fn patch_text<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
+    match tool.to_ascii_lowercase().as_str() {
+        "patch" => str_field(input, "patchText"),
+        "apply_patch" => str_field(input, "command").or_else(|| input.as_str()),
+        _ => None,
+    }
+}
+
 /// The added and removed lines of an editing tool call: Claude Code's `Write`, `Edit` and
-/// `MultiEdit`, OpenCode's `write`, `edit` and `patch`, and Zed's `write_file` and
-/// `edit_file`. `None` for any other tool.
+/// `MultiEdit`, OpenCode's `write`, `edit` and `patch`, Zed's `write_file` and `edit_file`,
+/// and Codex's `apply_patch`. `None` for any other tool.
 fn edited_lines<'a>(tool: &str, input: &'a Value) -> Option<EditedLines<'a>> {
     let lines = |s: &'a str| s.lines().collect::<Vec<_>>();
     match tool.to_ascii_lowercase().as_str() {
@@ -313,7 +336,7 @@ fn edited_lines<'a>(tool: &str, input: &'a Value) -> Option<EditedLines<'a>> {
                 removed: Some(removed),
             })
         }
-        "patch" => str_field(input, "patchText").map(patch_lines),
+        "patch" | "apply_patch" => patch_text(tool, input).map(patch_lines),
         _ => None,
     }
 }
@@ -676,7 +699,8 @@ pub fn map_hook(
             // nobody prompted it, so it's no human signal. Neither is a prompt handed to a
             // headless `claude -p`: nobody typed it into a session, and a script can send
             // one every few seconds.
-            if input.headless || is_automated_prompt(prompt) {
+            // A Codex subagent's task is the agent prompting itself.
+            if input.headless || input.agent_id.is_some() || is_automated_prompt(prompt) {
                 return vec![new_event(EventKind::AgentRunStarted, EventMeta::default())];
             }
             // Claude Code cannot tell us typed-vs-pasted, so that ratio stays unset.
@@ -699,7 +723,7 @@ pub fn map_hook(
             };
             if let Some(ti) = &input.tool_input {
                 let path = str_any(ti, &["file_path", "notebook_path", "path"])
-                    .or_else(|| str_field(ti, "patchText").and_then(patch_first_path));
+                    .or_else(|| patch_text(&tool, ti).and_then(patch_first_path));
                 if let Some(p) = path {
                     meta.entity_hash = Some(hasher.hash(p));
                     meta.language = language_from_path(p).map(str::to_string);
@@ -712,6 +736,14 @@ pub fn map_hook(
             vec![new_event(EventKind::ToolUsed, meta)]
         }
         Some("Stop") => vec![new_event(EventKind::AgentRunFinished, EventMeta::default())],
+        // From Codex: you stopped the run. It ends here, and no `Stop` follows.
+        Some("Interrupt") => vec![new_event(
+            EventKind::AgentRunFinished,
+            EventMeta {
+                interrupts: Some(1),
+                ..EventMeta::default()
+            },
+        )],
         // From the OpenCode plugin: a run began that nobody prompted (a background task
         // finished, a queued message). The agent works, but it is no human signal.
         Some("AgentRunStart") => vec![new_event(EventKind::AgentRunStarted, EventMeta::default())],
@@ -1396,6 +1428,67 @@ mod tests {
         assert_eq!(
             project_from_cwd("/definitely/not/a/repo/myproj").as_deref(),
             Some("myproj")
+        );
+    }
+
+    fn codex(v: Value) -> Vec<Event> {
+        map_hook(&parse(v), Source::codex(), Utc::now(), &hasher())
+    }
+
+    #[test]
+    fn codex_patches_are_counted_like_opencodes() {
+        let patch = "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-fn old_name() {}\n+fn new_name() {}\n+fn another_one() {}\n*** End Patch";
+        let payload = json!({
+            "hook_event_name": "PostToolUse", "session_id": "thr_1", "turn_id": "t1",
+            "tool_name": "apply_patch", "tool_input": {"command": patch},
+            "tool_response": "Success", "model": "gpt-6.2-sol"
+        });
+        let events = codex(payload.clone());
+        assert_eq!(events.len(), 1);
+        let m = &events[0].meta;
+        assert_eq!(events[0].source, Source::codex());
+        assert_eq!(m.tool_name.as_deref(), Some("apply_patch"));
+        assert_eq!((m.lines_added, m.lines_removed), (Some(2), Some(1)));
+        assert_eq!(m.language.as_deref(), Some("Rust"));
+        assert_eq!(m.entity_hash, Some(hasher().hash("src/lib.rs")));
+        assert_eq!(ai_line_hashes(&parse(payload), &hasher()).len(), 2);
+
+        // A shell command's `command` is no patch.
+        let shell = codex(json!({
+            "hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_input": {"command": "*** Add File: x.rs\n+not really"}
+        }));
+        assert_eq!(shell[0].meta.lines_added, None);
+        assert_eq!(shell[0].meta.entity_hash, None);
+    }
+
+    #[test]
+    fn stopping_codex_ends_the_run_as_interrupted() {
+        let events = codex(json!({
+            "hook_event_name": "Interrupt", "session_id": "thr_1", "turn_id": "t1"
+        }));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::AgentRunFinished);
+        assert_eq!(events[0].meta.interrupts, Some(1));
+        // Model requests carry only tokens, added up elsewhere.
+        assert!(codex(json!({"hook_event_name": "PostModelRequest",
+            "token_usage": {"input_tokens": 5}}))
+        .is_empty());
+    }
+
+    #[test]
+    fn a_codex_subagents_task_is_not_your_prompt() {
+        let kinds = |v| codex(v).iter().map(|e| e.kind).collect::<Vec<_>>();
+        assert_eq!(
+            kinds(json!({"hook_event_name": "UserPromptSubmit", "prompt": "fix the bug"})),
+            [EventKind::PromptSubmitted, EventKind::AgentRunStarted]
+        );
+        assert_eq!(
+            kinds(
+                json!({"hook_event_name": "UserPromptSubmit", "prompt": "check the tests",
+                "agent_id": "agent_7"})
+            ),
+            [EventKind::AgentRunStarted]
         );
     }
 }

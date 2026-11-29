@@ -496,6 +496,17 @@ fn claude_hooks_installed() -> bool {
     })
 }
 
+/// Whether Codex's user `hooks.json` (`$CODEX_HOME` or `~/.codex`) has our hooks. Codex
+/// still runs them only once you've trusted them, which can't be seen from here.
+fn codex_hooks_installed() -> bool {
+    std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().join(".codex")))
+        .and_then(|dir| std::fs::read_to_string(dir.join("hooks.json")).ok())
+        .is_some_and(|s| s.contains("hindsight-daemon") && s.contains("emit --source codex"))
+}
+
 /// The plugin's package name (`adapters/opencode/package.json`).
 const OPENCODE_PLUGIN: &str = "opencode-hindsight";
 
@@ -613,6 +624,9 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
         &["prompt_submitted", "tool_used"],
         Some(&Source::zed_agent()),
     )?;
+    let codex_seen =
+        s.db.last_event_ts(&["prompt_submitted", "tool_used"], Some(&Source::codex()))?;
+    let codex_hooks = codex_hooks_installed();
     // From the Hindsight extension, or a WakaTime plugin (whose heartbeats that aren't
     // edits are stored as presence, see `wakatime`).
     let editor_seen = s.db.last_event_ts(
@@ -670,6 +684,20 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
             },
             connected: oc_plugin || recent(oc_seen),
             last_seen: oc_seen,
+        },
+        Connection {
+            id: "codex",
+            name: "Codex",
+            detail: match (codex_hooks, recent(codex_seen)) {
+                (_, true) => "Prompts and tool use arriving".into(),
+                (true, false) => {
+                    "Hooks installed, nothing this week. Trust them in Codex: Settings > Hooks, or /hooks"
+                        .into()
+                }
+                (false, _) => "Hooks not found in ~/.codex/hooks.json".into(),
+            },
+            connected: codex_hooks || recent(codex_seen),
+            last_seen: codex_seen,
         },
         Connection {
             id: "zed_agent",

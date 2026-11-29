@@ -6,6 +6,8 @@
 //!
 //! * **Claude Code**: the hooks from `adapters/claude-code/hooks.json`, merged into
 //!   `~/.claude/settings.json` with this binary's full path (so nothing has to be on `PATH`).
+//! * **Codex**: the hooks from `adapters/codex/hooks.json`, merged into Codex's
+//!   `hooks.json` (`$CODEX_HOME` or `~/.codex`). Codex runs them only once you trust them.
 //! * **OpenCode**: the plugin from `adapters/opencode`, written to its global plugins
 //!   directory, with a `daemon-path` file naming this binary.
 //! * **VS Code and Cursor**: the extension package given with `--vscode-extension`, through
@@ -52,6 +54,7 @@ impl std::fmt::Display for Outcome {
 struct Places {
     home: PathBuf,
     claude: PathBuf,
+    codex: PathBuf,
     opencode: PathBuf,
 }
 
@@ -72,6 +75,7 @@ impl Places {
             .unwrap_or_else(|| home.join(".config"))
             .join("opencode");
         Ok(Places {
+            codex: codex_home(&home),
             home,
             claude,
             opencode,
@@ -84,6 +88,7 @@ pub fn connect(exe: &Path, vsix: Option<&Path>) -> Result<bool> {
     let places = Places::detect()?;
     let mut steps = vec![
         ("Claude Code", connect_claude(&places.claude, exe)),
+        ("Codex", connect_codex(&places.codex, exe)),
         ("OpenCode", connect_opencode(&places.opencode, exe)),
     ];
     for editor in &EDITORS {
@@ -98,6 +103,7 @@ pub fn disconnect() -> Result<bool> {
     let places = Places::detect()?;
     let mut steps = vec![
         ("Claude Code", disconnect_claude(&places.claude)),
+        ("Codex", disconnect_codex(&places.codex)),
         ("OpenCode", disconnect_opencode(&places.opencode)),
     ];
     for editor in &EDITORS {
@@ -185,28 +191,46 @@ fn strip_claude_hooks(settings: &mut Map<String, Value>) -> bool {
 }
 
 fn add_claude_hooks(settings: &mut Map<String, Value>, command: &str) -> Result<()> {
-    let template: Value = serde_json::from_str(CLAUDE_HOOKS).context("hooks.json")?;
+    add_hooks(
+        settings,
+        CLAUDE_HOOKS,
+        "settings.json",
+        &[("command", command)],
+    )
+}
+
+/// Add the hooks of `template` (a `{"hooks": {event: [group]}}` file, the shape Claude Code
+/// and Codex share) to `settings`, setting each hook's `fields` (its command) to ours.
+fn add_hooks(
+    settings: &mut Map<String, Value>,
+    template: &str,
+    file: &str,
+    fields: &[(&str, &str)],
+) -> Result<()> {
+    let template: Value = serde_json::from_str(template).context("hooks template")?;
     let Some(events) = template.get("hooks").and_then(Value::as_object) else {
-        bail!("hooks.json has no hooks");
+        bail!("the hooks template has no hooks");
     };
     let hooks = settings
         .entry("hooks")
         .or_insert_with(|| Value::Object(Map::new()));
     let Value::Object(hooks) = hooks else {
-        bail!("\"hooks\" in settings.json is not an object; left it alone");
+        bail!("\"hooks\" in {file} is not an object; left it alone");
     };
     for (event, groups) in events {
         let list = hooks
             .entry(event.clone())
             .or_insert_with(|| Value::Array(Vec::new()));
         let Value::Array(list) = list else {
-            bail!("hooks.{event} in settings.json is not a list; left it alone");
+            bail!("hooks.{event} in {file} is not a list; left it alone");
         };
         for group in groups.as_array().into_iter().flatten() {
             let mut group = group.clone();
             if let Some(Value::Array(inner)) = group.get_mut("hooks") {
                 for hook in inner {
-                    hook["command"] = Value::String(command.to_string());
+                    for (key, value) in fields {
+                        hook[*key] = Value::String((*value).to_string());
+                    }
                 }
             }
             list.push(group);
@@ -279,6 +303,177 @@ fn disconnect_claude(dir: &Path) -> Result<Outcome> {
         return Ok(Outcome::NotConnected);
     }
     write_settings(&path, &settings)?;
+    Ok(Outcome::Disconnected(format!(
+        "hooks removed from {}",
+        path.display()
+    )))
+}
+
+// ---- Codex --------------------------------------------------------------------------------
+
+const CODEX_HOOKS: &str = include_str!("../../../adapters/codex/hooks.json");
+
+/// Codex's hook commands for this binary: `command` for a POSIX shell, and
+/// `commandWindows`, which Codex runs instead on Windows as `powershell.exe -NoProfile
+/// -Command "<it>"` (seen in Codex 0.172). In PowerShell a quoted path followed by arguments
+/// is a parse error, so the path is called with `&`, in single quotes (a `'` in it doubled).
+fn codex_hook_commands(exe: &Path) -> (String, String) {
+    let unix = exe.to_string_lossy().replace('\\', "/");
+    let windows = exe.to_string_lossy().replace('\'', "''");
+    (
+        format!("\"{unix}\" emit --source codex"),
+        format!("& '{windows}' emit --source codex"),
+    )
+}
+
+/// Codex's home: `$CODEX_HOME`, or `~/.codex`.
+fn codex_home(home: &Path) -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+}
+
+/// Put the hooks of `template` into `settings` without moving any that are already there.
+///
+/// Codex records your trust per position: `hooks.json:<event>:<group>:<hook>` in its
+/// `config.toml`, with the hook's hash (seen in Codex 0.172). A hook that moves lands on a
+/// position trusted for something else and is silently skipped. So an existing hook of ours
+/// is updated where it is, a missing one is appended after everything else, and duplicates
+/// further down are dropped (which moves nothing before them).
+fn place_hooks_in_place(
+    settings: &mut Map<String, Value>,
+    template: &str,
+    fields: &[(&str, &str)],
+) -> Result<()> {
+    let template: Value = serde_json::from_str(template).context("hooks template")?;
+    let Some(events) = template.get("hooks").and_then(Value::as_object) else {
+        bail!("the hooks template has no hooks");
+    };
+    let hooks = settings
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(hooks) = hooks else {
+        bail!("\"hooks\" in hooks.json is not an object; left it alone");
+    };
+    // Events we no longer use lose our hooks.
+    for (event, groups) in hooks.iter_mut() {
+        if events.contains_key(event) {
+            continue;
+        }
+        if let Value::Array(groups) = groups {
+            for group in groups.iter_mut() {
+                if let Some(Value::Array(list)) = group.get_mut("hooks") {
+                    list.retain(|h| !is_our_hook(h));
+                }
+            }
+            groups.retain(|g| !g["hooks"].as_array().is_some_and(Vec::is_empty));
+        }
+    }
+    hooks.retain(|_, groups| !groups.as_array().is_some_and(Vec::is_empty));
+
+    for (event, wanted) in events {
+        let Some(wanted) = wanted.as_array().and_then(|g| g.first()) else {
+            continue;
+        };
+        let mut wanted = wanted.clone();
+        let mut handler = wanted["hooks"][0].clone();
+        for (key, value) in fields {
+            handler[*key] = Value::String((*value).to_string());
+        }
+        wanted["hooks"] = Value::Array(vec![handler.clone()]);
+
+        let list = hooks
+            .entry(event.clone())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Value::Array(list) = list else {
+            bail!("hooks.{event} in hooks.json is not a list; left it alone");
+        };
+        let mut placed = false;
+        for group in list.iter_mut() {
+            let Some(Value::Array(inner)) = group.get_mut("hooks") else {
+                continue;
+            };
+            if !inner.iter().any(is_our_hook) {
+                continue;
+            }
+            if placed {
+                inner.retain(|h| !is_our_hook(h));
+                continue;
+            }
+            // The first of ours: keep its place, and its index within the group.
+            let mut first = true;
+            inner.retain_mut(|h| {
+                if !is_our_hook(h) {
+                    return true;
+                }
+                if std::mem::take(&mut first) {
+                    *h = handler.clone();
+                    return true;
+                }
+                false
+            });
+            if let Some(m) = wanted.get("matcher") {
+                group["matcher"] = m.clone();
+            }
+            placed = true;
+        }
+        list.retain(|g| !g["hooks"].as_array().is_some_and(Vec::is_empty));
+        if !placed {
+            list.push(wanted);
+        }
+    }
+    Ok(())
+}
+
+/// Codex skips a hook until you trust it (`/hooks` in the CLI, Settings > Hooks in the app),
+/// and trust is tied to the hook and its place in the file, so this writes nothing when ours
+/// are already there, and never moves them (see [`place_hooks_in_place`]).
+fn connect_codex(dir: &Path, exe: &Path) -> Result<Outcome> {
+    if !dir.is_dir() {
+        return Ok(Outcome::NotInstalled);
+    }
+    let path = dir.join("hooks.json");
+    let mut settings = match read_optional(&path)? {
+        Some(raw) => parse_settings(&raw, &path)?,
+        None => Map::new(),
+    };
+    let before = settings.clone();
+    let (command, windows) = codex_hook_commands(exe);
+    place_hooks_in_place(
+        &mut settings,
+        CODEX_HOOKS,
+        &[("command", &command), ("commandWindows", &windows)],
+    )?;
+    if settings == before {
+        return Ok(Outcome::AlreadyConnected);
+    }
+    write_settings(&path, &settings)?;
+    Ok(Outcome::Connected(format!(
+        "hooks added to {}; trust them in Codex (Settings > Hooks, or /hooks)",
+        path.display()
+    )))
+}
+
+fn disconnect_codex(dir: &Path) -> Result<Outcome> {
+    let path = dir.join("hooks.json");
+    let Some(raw) = read_optional(&path)? else {
+        return Ok(if dir.is_dir() {
+            Outcome::NotConnected
+        } else {
+            Outcome::NotInstalled
+        });
+    };
+    let mut settings = parse_settings(&raw, &path)?;
+    if !strip_claude_hooks(&mut settings) {
+        return Ok(Outcome::NotConnected);
+    }
+    // A file holding nothing but our hooks goes with them.
+    if settings.is_empty() {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    } else {
+        write_settings(&path, &settings)?;
+    }
     Ok(Outcome::Disconnected(format!(
         "hooks removed from {}",
         path.display()
@@ -805,6 +1000,123 @@ mod tests {
             })
         );
         assert_eq!(disconnect_claude(&dir).unwrap(), Outcome::NotConnected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_hooks_sit_beside_yours_and_leave_without_a_trace() {
+        let dir = temp_dir("codex");
+        assert_eq!(
+            connect_codex(&dir.join("nope"), &exe()).unwrap(),
+            Outcome::NotInstalled
+        );
+        let path = dir.join("hooks.json");
+        let theirs = serde_json::json!({
+            "hooks": {
+                "Stop": [{ "hooks": [{ "type": "command", "command": "notify-send done" }] }]
+            }
+        });
+        std::fs::write(&path, theirs.to_string()).unwrap();
+
+        let outcome = connect_codex(&dir, &exe()).unwrap();
+        assert!(matches!(outcome, Outcome::Connected(_)), "{outcome:?}");
+        let settings = read_json(&path);
+        let (ours, ours_windows) = codex_hook_commands(&exe());
+        // Codex hands `commandWindows` to `powershell.exe -Command`.
+        assert_eq!(
+            ours_windows,
+            r"& 'C:\Users\Some One\AppData\Local\Hindsight\hindsight-daemon.exe' emit --source codex"
+        );
+        assert_eq!(
+            codex_hook_commands(Path::new(r"C:\Users\O'Neil\hindsight-daemon.exe")).1,
+            r"& 'C:\Users\O''Neil\hindsight-daemon.exe' emit --source codex"
+        );
+        let cmds = commands(&settings);
+        for event in [
+            "UserPromptSubmit",
+            "PostToolUse",
+            "PostModelRequest",
+            "Stop",
+            "Interrupt",
+        ] {
+            assert_eq!(
+                cmds.iter()
+                    .filter(|(e, c)| e == event && *c == ours)
+                    .count(),
+                1,
+                "{event}: {cmds:?}"
+            );
+        }
+        assert!(cmds
+            .iter()
+            .any(|(e, c)| e == "Stop" && c == "notify-send done"));
+        for group in settings["hooks"]["PostToolUse"].as_array().unwrap() {
+            assert_eq!(group["hooks"][0]["commandWindows"], ours_windows.as_str());
+        }
+
+        // Unchanged hooks keep the trust Codex gave them, so nothing is rewritten.
+        assert_eq!(
+            connect_codex(&dir, &exe()).unwrap(),
+            Outcome::AlreadyConnected
+        );
+        assert!(matches!(
+            disconnect_codex(&dir).unwrap(),
+            Outcome::Disconnected(_)
+        ));
+        assert_eq!(read_json(&path), theirs);
+        assert_eq!(disconnect_codex(&dir).unwrap(), Outcome::NotConnected);
+
+        // A file that held only ours is removed.
+        std::fs::remove_file(&path).unwrap();
+        connect_codex(&dir, &exe()).unwrap();
+        disconnect_codex(&dir).unwrap();
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_hooks_never_move_so_codex_keeps_trusting_them() {
+        let dir = temp_dir("codex-place");
+        let path = dir.join("hooks.json");
+        // Ours from an older install at group 1 of `Stop`, behind one of yours, with one of
+        // yours added after it since, and a stray duplicate of ours further down.
+        let old = r"C:\Old\hindsight-daemon.exe";
+        let file = serde_json::json!({
+            "hooks": {
+                "Stop": [
+                    { "hooks": [{ "type": "command", "command": "notify-send done" }] },
+                    { "hooks": [{ "type": "command", "command": format!("\"{old}\" emit --source codex") }] },
+                    { "hooks": [{ "type": "command", "command": "say finished" }] },
+                    { "hooks": [{ "type": "command", "command": "hindsight-daemon emit --source codex" }] }
+                ],
+                "SessionStart": [
+                    { "hooks": [{ "type": "command", "command": "hindsight-daemon emit --source codex" }] }
+                ]
+            }
+        });
+        std::fs::write(&path, file.to_string()).unwrap();
+
+        connect_codex(&dir, &exe()).unwrap();
+        let settings = read_json(&path);
+        let stop = settings["hooks"]["Stop"].as_array().unwrap();
+        let (ours, ours_windows) = codex_hook_commands(&exe());
+        assert_eq!(stop.len(), 3, "{stop:?}");
+        assert_eq!(stop[0]["hooks"][0]["command"], "notify-send done");
+        // Still group 1, now with this install's commands.
+        assert_eq!(stop[1]["hooks"][0]["command"], ours.as_str());
+        assert_eq!(stop[1]["hooks"][0]["commandWindows"], ours_windows.as_str());
+        assert_eq!(stop[2]["hooks"][0]["command"], "say finished");
+        // An event we don't use any more loses ours.
+        assert!(settings["hooks"].get("SessionStart").is_none());
+        // Events we hadn't hooked yet get ours at the end.
+        assert_eq!(
+            settings["hooks"]["Interrupt"][0]["hooks"][0]["command"],
+            ours.as_str()
+        );
+        assert_eq!(
+            connect_codex(&dir, &exe()).unwrap(),
+            Outcome::AlreadyConnected
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

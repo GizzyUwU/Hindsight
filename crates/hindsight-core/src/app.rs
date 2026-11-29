@@ -13,6 +13,9 @@ pub const TERMINAL: &str = "Terminal";
 const TABLE: &[(&str, &[&str])] = &[
     ("Claude", &["claude"]),
     ("OpenCode", &["opencode"]),
+    // The desktop app's window is `Codex.exe`. The CLI's and the editor extension's
+    // `codex.exe` have no window, so they're never the focused app.
+    ("Codex", &["codex"]),
     (
         "VS Code",
         &[

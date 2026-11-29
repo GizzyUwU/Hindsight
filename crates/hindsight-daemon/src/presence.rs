@@ -5,7 +5,7 @@
 //! things:
 //!
 //! 1. Which app owns the focused window, and is it an *agent app* (a terminal, an editor or
-//!    Claude or the OpenCode app itself; see [`DEFAULT_AGENT_APPS`])? A minimized app is
+//!    the Claude, OpenCode or Codex app; see [`DEFAULT_AGENT_APPS`])? A minimized app is
 //!    never the focused one.
 //! 2. How long ago the last keyboard or mouse input was.
 //!
@@ -54,9 +54,11 @@ const FRESH_SECS: u64 = SAMPLE_SECS + 15;
 /// Apps that host an agent, matched case-insensitively against the executable name
 /// (without `.exe`) or the app's display name.
 pub const DEFAULT_AGENT_APPS: &[&str] = &[
-    // Claude, and the OpenCode desktop app (its terminal UI runs in a terminal, below)
+    // Claude, and the OpenCode and Codex desktop apps (their terminal UIs run in a
+    // terminal, below)
     "claude",
     "opencode",
+    "codex",
     // Editors
     "code",
     "code - insiders",
@@ -601,6 +603,10 @@ mod tests {
         for name in DEFAULT_AGENT_APPS {
             assert!(app::from_name(name).is_some(), "{name}");
         }
+        assert_eq!(
+            classify(&["Codex", "Codex"], &parse_agent_apps(None)),
+            Focus::Agent(Some("Codex"))
+        );
     }
 
     #[test]

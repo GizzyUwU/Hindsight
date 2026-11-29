@@ -21,6 +21,17 @@ pub const SCHEMA_VERSION: u16 = 1;
 pub const OPENCODE: &str = "opencode";
 /// The name the events of Zed's own agent (its agent panel) carry in [`Source::Other`].
 pub const ZED_AGENT: &str = "zed-agent";
+/// The name Codex's events carry in [`Source::Other`]: its CLI, desktop app and editor
+/// extension, which all share one hooks file.
+pub const CODEX: &str = "codex";
+/// The name the events of Cursor's agent carry in [`Source::Other`]. Typing in Cursor is
+/// [`Source::Editor`], like any editor with the extension.
+pub const CURSOR_AGENT: &str = "cursor-agent";
+/// The name the events of Antigravity's agent carry in [`Source::Other`].
+pub const ANTIGRAVITY_AGENT: &str = "antigravity-agent";
+
+/// The agents that travel as [`Source::Other`].
+const OTHER_AGENTS: [&str; 5] = [OPENCODE, ZED_AGENT, CODEX, CURSOR_AGENT, ANTIGRAVITY_AGENT];
 
 /// What produced the event.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -43,6 +54,9 @@ impl Source {
             "claude-code" => Source::ClaudeCode,
             "opencode" | "open-code" => Source::opencode(),
             "zed-agent" => Source::zed_agent(),
+            "codex" => Source::codex(),
+            "cursor-agent" => Source::cursor_agent(),
+            "antigravity-agent" => Source::antigravity_agent(),
             "editor" => Source::Editor,
             "desktop" => Source::Desktop,
             "daemon" => Source::Daemon,
@@ -63,11 +77,26 @@ impl Source {
         Source::Other(ZED_AGENT.into())
     }
 
+    /// Codex. Like OpenCode, it travels as `Other`.
+    pub fn codex() -> Source {
+        Source::Other(CODEX.into())
+    }
+
+    /// Cursor's agent. Like OpenCode, it travels as `Other`.
+    pub fn cursor_agent() -> Source {
+        Source::Other(CURSOR_AGENT.into())
+    }
+
+    /// Antigravity's agent. Like OpenCode, it travels as `Other`.
+    pub fn antigravity_agent() -> Source {
+        Source::Other(ANTIGRAVITY_AGENT.into())
+    }
+
     /// A coding agent: a source whose runs, tool calls and commits are the agent's own work.
     pub fn is_agent(&self) -> bool {
         match self {
             Source::ClaudeCode => true,
-            Source::Other(name) => name == OPENCODE || name == ZED_AGENT,
+            Source::Other(name) => OTHER_AGENTS.contains(&name.as_str()),
             _ => false,
         }
     }
@@ -470,6 +499,21 @@ mod tests {
         assert_eq!(Source::parse("open_code"), Source::opencode());
         assert_eq!(Source::parse("zed_agent"), Source::zed_agent());
         assert!(Source::zed_agent().is_agent());
+        assert_eq!(Source::parse("codex"), Source::codex());
+        assert_eq!(Source::parse("cursor_agent"), Source::cursor_agent());
+        assert_eq!(
+            Source::parse("antigravity-agent"),
+            Source::antigravity_agent()
+        );
+        for agent in [
+            Source::codex(),
+            Source::cursor_agent(),
+            Source::antigravity_agent(),
+        ] {
+            assert!(agent.is_agent());
+        }
+        // Typing in Cursor comes from the editor extension: it's you, not the agent.
+        assert!(!Source::parse("cursor").is_agent());
     }
 
     #[test]

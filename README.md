@@ -127,8 +127,8 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   hashes with those of the lines you typed (file names only to skip lockfiles); the lines,
   hashes and names are never stored or uploaded, only the two counts. Commit messages are
   never read.
-  Commits made from inside Claude Code or OpenCode are marked as the agent's and don't count as
-  you being there.
+  Commits made from inside Claude Code, OpenCode or Codex are marked as the agent's and don't
+  count as you being there.
 - **Failed tool calls and interrupts.** A tool call that failed is recorded as a tool call
   with a yes/no for "failed" (and for "aborted", when Claude Code says so), never the error
   or its output. When you stop the agent, the run's end records that it was stopped, from
@@ -137,7 +137,9 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 - **Tokens.** When a Claude Code run finishes, the daemon reads the session transcript for
   its token counts and model id only, to show what the agent would cost at API prices.
   OpenCode keeps no transcript file: its plugin counts the run's tokens itself and sends the
-  same numbers and model id, nothing else.
+  same numbers and model id, nothing else. Codex reports each model request's token counts
+  to its hooks, and the daemon adds them up for the run; it doesn't read Codex's transcript.
+  When you stop Codex, its `Interrupt` hook records that the run was stopped.
 - **Zed's agent is read from its saved threads.** The agent built into Zed's agent panel has
   no hooks, so while the daemon runs it reads the threads Zed saves (read-only, and only when
   the file changes) and records the same things as the hooks: each prompt's length and keyed
@@ -191,6 +193,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 
 ```
   Claude Code hooks ─┐
+  Codex hooks        ┤
   OpenCode plugin    ┤
   Zed agent threads  ┤
   VS Code extension  ┼─▶  hindsight-daemon  (one small Rust binary)
@@ -217,6 +220,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 | `crates/hindsight-server`  | Central API, migrations, Hack Club Auth                                    |
 | `apps/desktop`             | Tauri v2 + SvelteKit: tray, Byte popup, recap                              |
 | `adapters/claude-code`     | Hook config and install guide for Claude Code                              |
+| `adapters/codex`           | Hook config and install guide for Codex (CLI, desktop app, VS Code)        |
 | `adapters/opencode`        | Plugin and install guide for OpenCode                                      |
 | `adapters/vscode`          | VS Code extension: edits and diff reviews                                  |
 | `adapters/zed`             | Zed extension: edits, through the daemon's `lsp` language server           |
@@ -224,8 +228,8 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 ## Install
 
 Beta testers: get the installer and follow [INSTALL.md](INSTALL.md). It runs the daemon in
-the background, starts Hindsight at login, and connects Claude Code, OpenCode, VS Code and
-Cursor. To build the installer yourself: `node scripts/build-installer.mjs`.
+the background, starts Hindsight at login, and connects Claude Code, Codex, OpenCode, VS Code
+and Cursor. To build the installer yourself: `node scripts/build-installer.mjs`.
 
 ## Run it locally
 
@@ -251,7 +255,7 @@ npm run tauri dev
 ```
 
 Then install the [Claude Code adapter](adapters/claude-code/README.md) (or the
-[OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon
+[Codex hooks](adapters/codex/README.md), or the [OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon
 (Zed's own agent needs nothing: the daemon reads its threads), and the [VS Code extension](adapters/vscode/README.md) or the
 [Zed extension](adapters/zed/README.md) so your own edits (and, in VS Code, diff reviews) count.
 
