@@ -18,6 +18,7 @@
 //! capture, and no work at all between events.
 
 mod account;
+mod antigravity;
 mod api;
 mod byte;
 mod codex;
@@ -68,7 +69,8 @@ struct Cli {
 enum Command {
     /// Start the local API and background sync.
     Run,
-    /// Record an agent hook event read from stdin (prints nothing, always exits 0).
+    /// Record an agent hook event read from stdin (prints nothing but the answer Cursor or
+    /// Antigravity waits for, always exits 0).
     Emit {
         /// Which tool produced the payload.
         #[arg(long, default_value = "claude-code")]
@@ -125,8 +127,8 @@ fn main() {
     let cli = Cli::parse();
     // `emit` runs inside agent hooks: anything on stdout would be injected into the
     // agent's context, and a non-zero exit would surface as a hook error. So it must
-    // never print (except the empty answer Cursor's hooks expect), never panic loudly and
-    // always exit 0.
+    // never print (except the empty answers Cursor and Antigravity wait for), never panic
+    // loudly and always exit 0.
     if let Command::Emit { source } = &cli.command {
         std::panic::set_hook(Box::new(|_| std::process::exit(0)));
         if let Err(e) = emit(source) {
@@ -258,9 +260,23 @@ fn emit(source: &str) -> Result<()> {
     } else {
         None
     };
-    let mut input: hook::HookInput = match &cursor_payload {
-        Some(v) => cursor::translate(v),
-        None => serde_json::from_str(&raw).context("parsing hook JSON")?,
+    // Antigravity's too (see `antigravity`), and it waits for each hook's answer, so hooks
+    // that record nothing end before the database is opened.
+    let antigravity_payload = if source == Source::antigravity_agent() {
+        let v: serde_json::Value = serde_json::from_str(&raw).context("parsing hook JSON")?;
+        print!("{}", antigravity::RESPONSE);
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if !antigravity::wanted(&v) {
+            return Ok(());
+        }
+        Some(v)
+    } else {
+        None
+    };
+    let mut input: hook::HookInput = match (&cursor_payload, &antigravity_payload) {
+        (Some(v), _) => cursor::translate(v),
+        (_, Some(v)) => antigravity::translate(v),
+        _ => serde_json::from_str(&raw).context("parsing hook JSON")?,
     };
     // Hooks inherit Claude Code's environment, which says whether the session is headless.
     if source == Source::ClaudeCode {
@@ -289,7 +305,15 @@ fn emit(source: &str) -> Result<()> {
             db.insert_ai_lines(&p, &lines, now)?;
         }
     }
+    // Antigravity's prompts and tokens are in its transcript.
+    let mut from_transcript = Vec::new();
+    if let Some(v) = &antigravity_payload {
+        let turn = antigravity::read_turn(&db, &hasher, v, now, false)?;
+        from_transcript = turn.events;
+        input.agent_usage = turn.usage;
+    }
     let mut events = hook::map_hook(&input, source.clone(), now, &hasher);
+    events.splice(0..0, from_transcript);
     let project = input.cwd.as_deref().and_then(hook::project_from_cwd);
 
     // A finished run: add the tokens it used. An agent with no transcript counts them itself

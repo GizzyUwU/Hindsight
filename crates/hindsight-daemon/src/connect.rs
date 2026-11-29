@@ -14,6 +14,8 @@
 //!   the editor's own `--install-extension`.
 //! * **Cursor's agent and Tab**: the hooks from `adapters/cursor/hooks.json`, merged into
 //!   `~/.cursor/hooks.json`.
+//! * **Antigravity's agent**: the `hindsight` entry of `adapters/antigravity/hooks.json`,
+//!   put into `~/.gemini/config/hooks.json`.
 //! * **Zed**: a `daemon-path` file naming this binary, in the work directory of Zed's
 //!   Hindsight extension (`adapters/zed`), the one place the extension can read from. It
 //!   runs that binary as its language server (`hindsight-daemon lsp`).
@@ -102,6 +104,13 @@ pub fn connect(exe: &Path, vsix: Option<&Path>) -> Result<bool> {
         "Cursor agent",
         connect_cursor_hooks(&cursor, cursor_installed, exe),
     ));
+    let gemini = places.home.join(".gemini");
+    let antigravity_installed =
+        antigravity_installed(&gemini, find_cli("antigravity-ide", &places.home).is_some());
+    steps.push((
+        "Antigravity agent",
+        connect_antigravity_hooks(&gemini, antigravity_installed, exe),
+    ));
     steps.push(("Zed", connect_zed(&zed_data_dirs(&places.home), exe)));
     Ok(report(&steps))
 }
@@ -123,6 +132,13 @@ pub fn disconnect() -> Result<bool> {
         "Cursor agent",
         disconnect_cursor_hooks(&cursor, cursor_installed),
     ));
+    let gemini = places.home.join(".gemini");
+    let antigravity_installed =
+        antigravity_installed(&gemini, find_cli("antigravity-ide", &places.home).is_some());
+    steps.push((
+        "Antigravity agent",
+        disconnect_antigravity_hooks(&gemini, antigravity_installed),
+    ));
     steps.push(("Zed", disconnect_zed(&zed_data_dirs(&places.home))));
     Ok(report(&steps))
 }
@@ -131,10 +147,10 @@ fn report(steps: &[(&str, Result<Outcome>)]) -> bool {
     let mut ok = true;
     for (tool, result) in steps {
         match result {
-            Ok(outcome) => println!("{tool:<12} {outcome}"),
+            Ok(outcome) => println!("{tool:<17} {outcome}"),
             Err(e) => {
                 ok = false;
-                println!("{tool:<12} failed: {e:#}");
+                println!("{tool:<17} failed: {e:#}");
             }
         }
     }
@@ -647,6 +663,112 @@ fn disconnect_cursor_hooks(dir: &Path, installed: bool) -> Result<Outcome> {
     )))
 }
 
+// ---- Antigravity's agent ------------------------------------------------------------------
+
+const ANTIGRAVITY_HOOKS: &str = include_str!("../../../adapters/antigravity/hooks.json");
+
+/// The name our hooks go by in Antigravity's `hooks.json`, whose top-level keys are hook
+/// names. The whole entry is ours.
+const ANTIGRAVITY_HOOK_NAME: &str = "hindsight";
+
+/// Antigravity's hook command for this binary. It runs hooks through `cmd /s /c "..."` on
+/// Windows (seen in `agy` 1.5.20), which keeps a quoted path as it is, and `sh -c`
+/// elsewhere.
+fn antigravity_hook_command(exe: &Path, windows: bool) -> String {
+    let exe = exe.to_string_lossy();
+    let exe = if windows {
+        exe.into_owned()
+    } else {
+        exe.replace('\\', "/")
+    };
+    format!("\"{exe}\" emit --source antigravity-agent")
+}
+
+/// Every `command` in `v` set to `command`.
+fn set_commands(v: &mut Value, command: &str) {
+    match v {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                if key == "command" && value.is_string() {
+                    *value = Value::String(command.to_string());
+                } else {
+                    set_commands(value, command);
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|v| set_commands(v, command)),
+        _ => {}
+    }
+}
+
+/// Antigravity (the IDE, the app or the `agy` CLI) counts as installed once one of them has
+/// run: each keeps its data in `~/.gemini/antigravity*`, and the CLI lives in
+/// `~/.gemini/bin`. `~/.gemini` alone may be Gemini CLI's. `ide_cli`: the IDE's
+/// command-line tool was found, so it's installed, though it may not have run yet.
+fn antigravity_installed(gemini: &Path, ide_cli: bool) -> bool {
+    let ran = std::fs::read_dir(gemini).is_ok_and(|dir| {
+        dir.flatten().any(|e| {
+            e.file_name().to_string_lossy().starts_with("antigravity") && e.path().is_dir()
+        })
+    });
+    let agy = if cfg!(windows) { "agy.exe" } else { "agy" };
+    ran || gemini.join("bin").join(agy).is_file() || ide_cli
+}
+
+/// Antigravity's agent, through `~/.gemini/config/hooks.json`, which the IDE, the app and
+/// the CLI all read. Nothing has to be trusted.
+fn connect_antigravity_hooks(gemini: &Path, installed: bool, exe: &Path) -> Result<Outcome> {
+    if !installed {
+        return Ok(Outcome::NotInstalled);
+    }
+    let dir = gemini.join("config");
+    let path = dir.join("hooks.json");
+    let mut settings = match read_optional(&path)? {
+        Some(raw) => parse_settings(&raw, &path)?,
+        None => Map::new(),
+    };
+    let template: Value = serde_json::from_str(ANTIGRAVITY_HOOKS).context("hooks template")?;
+    let Some(ours) = template.get(ANTIGRAVITY_HOOK_NAME) else {
+        bail!("the hooks template has no {ANTIGRAVITY_HOOK_NAME} entry");
+    };
+    let mut ours = ours.clone();
+    set_commands(&mut ours, &antigravity_hook_command(exe, cfg!(windows)));
+    if settings.get(ANTIGRAVITY_HOOK_NAME) == Some(&ours) {
+        return Ok(Outcome::AlreadyConnected);
+    }
+    settings.insert(ANTIGRAVITY_HOOK_NAME.to_string(), ours);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    write_settings(&path, &settings)?;
+    Ok(Outcome::Connected(format!(
+        "hooks added to {}",
+        path.display()
+    )))
+}
+
+fn disconnect_antigravity_hooks(gemini: &Path, installed: bool) -> Result<Outcome> {
+    let path = gemini.join("config").join("hooks.json");
+    let Some(raw) = read_optional(&path)? else {
+        return Ok(if installed {
+            Outcome::NotConnected
+        } else {
+            Outcome::NotInstalled
+        });
+    };
+    let mut settings = parse_settings(&raw, &path)?;
+    if settings.remove(ANTIGRAVITY_HOOK_NAME).is_none() {
+        return Ok(Outcome::NotConnected);
+    }
+    if settings.is_empty() {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    } else {
+        write_settings(&path, &settings)?;
+    }
+    Ok(Outcome::Disconnected(format!(
+        "hooks removed from {}",
+        path.display()
+    )))
+}
+
 // ---- OpenCode -----------------------------------------------------------------------------
 
 const OPENCODE_PLUGIN_NAME: &str = "opencode-hindsight";
@@ -757,7 +879,7 @@ struct Editor {
     cli: &'static str,
 }
 
-const EDITORS: [Editor; 2] = [
+const EDITORS: [Editor; 3] = [
     Editor {
         name: "VS Code",
         data_dir: ".vscode",
@@ -767,6 +889,11 @@ const EDITORS: [Editor; 2] = [
         name: "Cursor",
         data_dir: ".cursor",
         cli: "cursor",
+    },
+    Editor {
+        name: "Antigravity",
+        data_dir: ".antigravity-ide",
+        cli: "antigravity-ide",
     },
 ];
 
@@ -815,6 +942,10 @@ fn cli_fallbacks(cli: &str, home: &Path) -> Vec<PathBuf> {
                 program_files.join(r"Microsoft VS Code\bin\code.cmd"),
             ],
             "cursor" => vec![local.join(r"Programs\cursor\resources\app\bin\cursor.cmd")],
+            // Directly under the install folder, unlike Cursor's.
+            "antigravity-ide" => {
+                vec![local.join(r"Programs\Antigravity IDE\bin\antigravity-ide.cmd")]
+            }
             _ => Vec::new(),
         }
     }
@@ -823,6 +954,7 @@ fn cli_fallbacks(cli: &str, home: &Path) -> Vec<PathBuf> {
         let app = match cli {
             "code" => "Visual Studio Code.app",
             "cursor" => "Cursor.app",
+            "antigravity-ide" => "Antigravity IDE.app",
             _ => return Vec::new(),
         };
         let bin = format!("{app}/Contents/Resources/app/bin/{cli}");
@@ -1208,6 +1340,78 @@ mod tests {
         disconnect_cursor_hooks(&fresh, true).unwrap();
         assert!(!fresh.join("hooks.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_hooks_are_one_entry_of_their_own() {
+        let gemini = temp_dir("antigravity");
+        assert!(!antigravity_installed(&gemini, false));
+        assert!(antigravity_installed(&gemini, true));
+        assert_eq!(
+            connect_antigravity_hooks(&gemini, false, &exe()).unwrap(),
+            Outcome::NotInstalled
+        );
+        // Gemini CLI's folder alone isn't Antigravity; one that has run is.
+        std::fs::create_dir_all(gemini.join("antigravity-ide")).unwrap();
+        assert!(antigravity_installed(&gemini, false));
+
+        let path = gemini.join("config").join("hooks.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let theirs = serde_json::json!({
+            "lint-checker": {
+                "PostToolUse": [{ "matcher": "run_command", "hooks": [{ "command": "./lint.sh" }] }]
+            }
+        });
+        std::fs::write(&path, theirs.to_string()).unwrap();
+        let outcome = connect_antigravity_hooks(&gemini, true, &exe()).unwrap();
+        assert!(matches!(outcome, Outcome::Connected(_)), "{outcome:?}");
+
+        // `cmd /s /c "..."` keeps the quotes, and so does `sh -c`.
+        assert_eq!(
+            antigravity_hook_command(&exe(), true),
+            r#""C:\Users\Some One\AppData\Local\Hindsight\hindsight-daemon.exe" emit --source antigravity-agent"#
+        );
+        assert_eq!(
+            antigravity_hook_command(Path::new("/home/me/.local/bin/hindsight-daemon"), false),
+            "\"/home/me/.local/bin/hindsight-daemon\" emit --source antigravity-agent"
+        );
+        let ours = antigravity_hook_command(&exe(), cfg!(windows));
+        let settings = read_json(&path);
+        assert_eq!(settings["lint-checker"], theirs["lint-checker"]);
+        let hooks = &settings["hindsight"];
+        assert_eq!(hooks["PreInvocation"][0]["command"], ours.as_str());
+        assert_eq!(hooks["PostToolUse"][0]["matcher"], "*");
+        assert_eq!(
+            hooks["PostToolUse"][0]["hooks"][0]["command"],
+            ours.as_str()
+        );
+        assert_eq!(hooks["Stop"][0]["command"], ours.as_str());
+        assert_eq!(
+            connect_antigravity_hooks(&gemini, true, &exe()).unwrap(),
+            Outcome::AlreadyConnected
+        );
+
+        // A moved daemon is updated.
+        let moved = PathBuf::from(r"D:\Hindsight\hindsight-daemon.exe");
+        connect_antigravity_hooks(&gemini, true, &moved).unwrap();
+        assert_eq!(
+            read_json(&path)["hindsight"]["Stop"][0]["command"],
+            antigravity_hook_command(&moved, cfg!(windows)).as_str()
+        );
+
+        let outcome = disconnect_antigravity_hooks(&gemini, true).unwrap();
+        assert!(matches!(outcome, Outcome::Disconnected(_)), "{outcome:?}");
+        assert_eq!(read_json(&path), theirs);
+        assert_eq!(
+            disconnect_antigravity_hooks(&gemini, true).unwrap(),
+            Outcome::NotConnected
+        );
+        // A file that held only ours goes.
+        std::fs::remove_file(&path).unwrap();
+        connect_antigravity_hooks(&gemini, true, &exe()).unwrap();
+        disconnect_antigravity_hooks(&gemini, true).unwrap();
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&gemini);
     }
 
     #[test]

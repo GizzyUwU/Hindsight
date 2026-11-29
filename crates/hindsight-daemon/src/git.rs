@@ -91,7 +91,9 @@ pub fn parse_shortstat(s: &str) -> (u32, u32, u32) {
 /// OpenCode sets `OPENCODE_SESSION_ID` for its shell tool, Codex sets `CODEX_TOOL_CALL_ID`
 /// for each command it runs, and Cursor's agent sets `CURSOR_AGENT=1` for its commands (in
 /// the editor and in the CLI; terminals you open in Cursor don't get it, seen in Cursor
-/// 3.32's code). A commit made there is the agent's, not yours.
+/// 3.32's code), and Antigravity's agent sets `ANTIGRAVITY_CONVERSATION_ID` for its commands
+/// (`agy` 1.5.20; per conversation, like OpenCode's session id). A commit made there is the
+/// agent's, not yours.
 ///
 /// OpenCode's plain `OPENCODE` is no sign: a terminal you open in OpenCode, or anything
 /// started from it, can inherit that from OpenCode's own environment, and a commit you type
@@ -107,6 +109,8 @@ pub fn agent_from_env(is_set: impl Fn(&str) -> bool) -> Option<Source> {
         Some(Source::codex())
     } else if is_set("CURSOR_AGENT") {
         Some(Source::cursor_agent())
+    } else if is_set("ANTIGRAVITY_CONVERSATION_ID") {
+        Some(Source::antigravity_agent())
     } else {
         None
     }
@@ -351,6 +355,17 @@ mod tests {
             agent_from_env(with(&["CURSOR_VERSION", "CURSOR_PROJECT_DIR"])),
             None
         );
+        // Antigravity's agent's command, as seen in `agy` 1.5.20; the IDE's own terminals
+        // carry only the IDE's variables.
+        assert_eq!(
+            agent_from_env(with(&[
+                "ANTIGRAVITY_AGENT",
+                "ANTIGRAVITY_CONVERSATION_ID",
+                "ANTIGRAVITY_TRAJECTORY_ID"
+            ])),
+            Some(Source::antigravity_agent())
+        );
+        assert_eq!(agent_from_env(with(&["ANTIGRAVITY_VSCODE_HOST"])), None);
     }
 
     #[test]

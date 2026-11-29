@@ -514,6 +514,22 @@ fn cursor_hooks_installed() -> bool {
         .is_some_and(|s| s.contains("hindsight-daemon") && s.contains("emit --source cursor-agent"))
 }
 
+/// Whether Antigravity's global `hooks.json` (`~/.gemini/config`) has our hooks.
+fn antigravity_hooks_installed() -> bool {
+    directories::BaseDirs::new()
+        .and_then(|d| {
+            let path = d
+                .home_dir()
+                .join(".gemini")
+                .join("config")
+                .join("hooks.json");
+            std::fs::read_to_string(path).ok()
+        })
+        .is_some_and(|s| {
+            s.contains("hindsight-daemon") && s.contains("emit --source antigravity-agent")
+        })
+}
+
 /// The plugin's package name (`adapters/opencode/package.json`).
 const OPENCODE_PLUGIN: &str = "opencode-hindsight";
 
@@ -639,6 +655,11 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
         Some(&Source::cursor_agent()),
     )?;
     let cursor_hooks = cursor_hooks_installed();
+    let antigravity_seen = s.db.last_event_ts(
+        &["prompt_submitted", "tool_used"],
+        Some(&Source::antigravity_agent()),
+    )?;
+    let antigravity_hooks = antigravity_hooks_installed();
     // From the Hindsight extension, or a WakaTime plugin (whose heartbeats that aren't
     // edits are stored as presence, see `wakatime`).
     let editor_seen = s.db.last_event_ts(
@@ -721,6 +742,17 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
             },
             connected: cursor_hooks || recent(cursor_seen),
             last_seen: cursor_seen,
+        },
+        Connection {
+            id: "antigravity_agent",
+            name: "Antigravity agent",
+            detail: match (antigravity_hooks, recent(antigravity_seen)) {
+                (_, true) => "Prompts and tool use arriving".into(),
+                (true, false) => "Hooks installed, nothing this week".into(),
+                (false, _) => "Hooks not found in ~/.gemini/config/hooks.json".into(),
+            },
+            connected: antigravity_hooks || recent(antigravity_seen),
+            last_seen: antigravity_seen,
         },
         Connection {
             id: "zed_agent",

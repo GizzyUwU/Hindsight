@@ -34,8 +34,10 @@ bar on macOS). Closing the window keeps it running in the tray.
   - **Codex**: hooks are added to `~/.codex/hooks.json`. Codex runs them only after you
     trust them once: **Settings > Hooks** in the Codex app, or `/hooks` in the CLI.
   - **OpenCode**: the plugin is put in `~/.config/opencode/plugins/hindsight`.
-  - **VS Code and Cursor**: the Hindsight extension is installed.
+  - **VS Code, Cursor and Antigravity IDE**: the Hindsight extension is installed.
   - **Cursor's agent and Tab**: hooks are added to `~/.cursor/hooks.json`.
+  - **Antigravity's agent** (the IDE and the `agy` CLI): hooks are added to
+    `~/.gemini/config/hooks.json`.
   - **Zed**: the daemon's path is saved where the Hindsight Zed extension looks for it. The
     extension isn't in Zed's store yet; see [adapters/zed](adapters/zed/README.md) to add it.
 
@@ -77,13 +79,13 @@ Logs are in the data directory (`%LOCALAPPDATA%\hackclub\hindsight\data` on Wind
 
 - `daemon.log`: what the background daemon did
 - `connect.log`: what was connected at the last start
-- `emit.log`: problems recording a Claude Code, Codex, Cursor or OpenCode event
+- `emit.log`: problems recording a Claude Code, Codex, Cursor, Antigravity or OpenCode event
 
 ## Uninstall
 
 **Windows**: *Settings → Apps → Installed apps → Hindsight → Uninstall*. It stops Hindsight,
-removes it from login, and takes the Claude Code, Codex and Cursor hooks, the OpenCode plugin and the
-editor extension out again. Your recorded history and device login stay in the data directory,
+removes it from login, and takes the Claude Code, Codex, Cursor and Antigravity hooks, the OpenCode
+plugin and the editor extension out again. Your recorded history and device login stay in the data directory,
 unless you tick **Delete the application data**.
 
 **macOS and Linux**: first run the daemon's `disconnect` (same path as `login` above), so

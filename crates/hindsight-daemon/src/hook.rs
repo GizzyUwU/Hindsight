@@ -333,7 +333,7 @@ fn edited_lines<'a>(tool: &str, input: &'a Value) -> Option<EditedLines<'a>> {
             .get("edits")
             .and_then(Value::as_array)
             .map(|e| edits(e)),
-        "write" | "write_file" => Some(EditedLines {
+        "write" | "write_file" | "write_to_file" => Some(EditedLines {
             added: str_field(input, "content").map(lines),
             removed: None,
         }),
@@ -341,7 +341,8 @@ fn edited_lines<'a>(tool: &str, input: &'a Value) -> Option<EditedLines<'a>> {
             added: str_any(input, &NEW_TEXT_KEYS).map(lines),
             removed: str_any(input, &OLD_TEXT_KEYS).map(lines),
         }),
-        "multiedit" | "edit_file" => input
+        // Antigravity's, as `antigravity::translate` shapes them.
+        "multiedit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" => input
             .get("edits")
             .and_then(Value::as_array)
             .map(|e| edits(e)),

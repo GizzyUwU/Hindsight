@@ -13,11 +13,11 @@
   !insertmacro HINDSIGHT_STOP
 !macroend
 
-; Hook the daemon into the tools this user has: Claude Code's, Codex's and Cursor's hooks,
-; the OpenCode plugin and the VS Code / Cursor extension. The app runs this again at every start, for tools
+; Hook the daemon into the tools this user has: Claude Code's, Codex's, Cursor's and
+; Antigravity's hooks, the OpenCode plugin and the VS Code / Cursor / Antigravity extension. The app runs this again at every start, for tools
 ; installed later.
 !macro NSIS_HOOK_POSTINSTALL
-  DetailPrint "Connecting Hindsight to Claude Code, Codex, OpenCode, VS Code and Cursor..."
+  DetailPrint "Connecting Hindsight to Claude Code, Codex, OpenCode, VS Code, Cursor and Antigravity..."
   nsExec::ExecToLog '"$INSTDIR\hindsight-daemon.exe" connect --vscode-extension "$INSTDIR\hindsight-vscode.vsix"'
   Pop $0
 !macroend

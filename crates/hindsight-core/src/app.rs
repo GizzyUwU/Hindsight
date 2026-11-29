@@ -28,6 +28,12 @@ const TABLE: &[(&str, &[&str])] = &[
     ),
     ("VSCodium", &["vscodium", "codium"]),
     ("Cursor", &["cursor"]),
+    // The IDE's window is `Antigravity IDE.exe` and its `env.appName` "Antigravity IDE";
+    // the separate Antigravity app (the agent manager) is `Antigravity`.
+    (
+        "Antigravity",
+        &["antigravity ide", "antigravity-ide", "antigravity"],
+    ),
     ("Windsurf", &["windsurf"]),
     ("Zed", &["zed", "zed-editor", "zed editor"]),
     ("Sublime Text", &["sublime_text", "sublime text"]),
@@ -144,6 +150,7 @@ mod tests {
         assert_eq!(from_name("Code.exe"), Some("VS Code"));
         assert_eq!(from_name("Visual Studio Code - Insiders"), Some("VS Code"));
         assert_eq!(from_name("Cursor"), Some("Cursor"));
+        assert_eq!(from_name("Antigravity IDE.exe"), Some("Antigravity"));
         assert_eq!(from_name("zed-editor"), Some("Zed"));
         assert_eq!(from_name("WindowsTerminal"), Some(TERMINAL));
         assert_eq!(from_name("org.gnome.Ptyxis"), Some(TERMINAL));

@@ -25,7 +25,7 @@ Three kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
   only if it changes.
 
 Every report also names the editor (`vscode.env.appName`: Visual Studio Code, Cursor,
-Windsurf...), so the dashboard shows your time under its name instead of "Editor". The
+Antigravity IDE, Windsurf...), so the dashboard shows your time under its name instead of "Editor". The
 daemon keeps it only if it's one of the editors it knows.
 
 Nothing else: no cursor moves, no opening files, no scrolling elsewhere (the daemon's
@@ -46,7 +46,7 @@ mistaken for you. A held-down key counts 3 times, not 30 times a second.
 
 ## Install
 
-The Hindsight installer installs the extension into VS Code and Cursor for you (see
+The Hindsight installer installs the extension into VS Code, Cursor and Antigravity IDE for you (see
 [INSTALL.md](../../INSTALL.md)). By hand:
 
 ```sh
