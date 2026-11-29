@@ -533,7 +533,7 @@ fn effort_columns(rows: &[(NaiveDate, u64, u64, u64)]) -> String {
         None => r#"<span class="muted">Nothing counted in this range</span>"#.into(),
     };
     let mut cols = String::new();
-    for b in &buckets {
+    for (i, b) in buckets.iter().enumerate() {
         let t = b.hand + b.ai + b.away;
         let read = format!(
             "<b>{}</b>, {}{}",
@@ -549,7 +549,8 @@ fn effort_columns(rows: &[(NaiveDate, u64, u64, u64)]) -> String {
             r#"<span class="zero"></span>"#.to_string()
         } else {
             format!(
-                r#"<span class="stack" style="height:{}%">{}{}{}</span>"#,
+                // --i staggers the columns' grow (dashboard.css), as in the app.
+                r#"<span class="stack" style="height:{}%;--i:{i}">{}{}{}</span>"#,
                 f(t) / f(peak) * 100.0,
                 if b.away > 0 {
                     format!(

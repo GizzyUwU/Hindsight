@@ -7,7 +7,7 @@
  *   - the snapshot viewer, and keyboard shortcuts: "/" searches projects, left and right step
  *     through recaps,
  *   - Settings: saving the profile, renaming and signing out computers, the theme.
- * Nothing here animates.
+ * Nothing here animates: the app's motion is all in dashboard.css, keyed off the classes set here.
  */
 
 const pad = (n) => String(n).padStart(2, '0');

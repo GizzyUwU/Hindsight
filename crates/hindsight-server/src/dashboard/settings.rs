@@ -52,12 +52,17 @@ pub fn page(v: &Viewer, devices: &[DeviceRow], tab: SettingsTab) -> String {
         } else {
             format!("/settings?tab={id}")
         };
-        let cur = if t == tab {
-            r#" aria-current="page""#
+        // The current tab's underline is an element of its own, so it can slide to the next
+        // tab across the page change, as the app's does (dashboard.css, view transitions).
+        let (cur, bar) = if t == tab {
+            (
+                r#" aria-current="page""#,
+                r#"<i class="ds-st-tabbar" aria-hidden="true"></i>"#,
+            )
         } else {
-            ""
+            ("", "")
         };
-        let _ = write!(tabs, r#"<a href="{href}"{cur}>{label}</a>"#);
+        let _ = write!(tabs, r#"<a href="{href}"{cur}>{label}{bar}</a>"#);
     }
     let body = match tab {
         SettingsTab::Profile => profile(v),
@@ -292,7 +297,17 @@ mod tests {
         }];
         for (t, _, label) in SettingsTab::ALL {
             let html = page(&v, &devices, t);
-            assert!(html.contains(&format!(">{label}</a>")), "{label}");
+            // The current tab carries its underline; the others are the label alone.
+            assert!(
+                html.contains(&format!(
+                    r#"aria-current="page">{label}<i class="ds-st-tabbar""#
+                )),
+                "{label}"
+            );
+            assert_eq!(html.matches("ds-st-tabbar").count(), 1, "{label}");
+            for (_, _, other) in SettingsTab::ALL {
+                assert!(html.contains(&format!(">{other}")), "{label}: {other}");
+            }
             assert!(
                 !html.contains("<b>Orpheus</b>"),
                 "{label}: name not escaped"

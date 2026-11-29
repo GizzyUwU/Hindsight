@@ -8,9 +8,19 @@
  * there is hatched (never counted).
  */
 
-/* Nothing moves: no animations, transitions or hover motion. */
+/* It moves as the app does, with the app's timings: see "motion" at the end of this file. */
 
 html, body { background: var(--d-bg, #ffffff); }
+
+/* The app's motion tokens (apps/desktop/src/app.css: --ease, --ease-enter, --m-*), on the root
+   so the picture viewer, which opens outside .dash, has them too. */
+:root {
+  --d-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --d-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --d-in: 150ms;
+  --d-out: 120ms;
+  --d-press: 90ms;
+}
 
 .dash {
   --d-bg: #ffffff;
@@ -599,7 +609,6 @@ html, body { background: var(--d-bg, #ffffff); }
 
 .ds-rdays li.entry { display: grid; grid-template-columns: 52px minmax(0, 1fr) 96px; gap: 16px; align-items: start; padding: 16px 12px; margin: 0 -12px; border-top: 1px solid var(--d-line); }
 .ds-rdays li { scroll-margin-block: 120px; }
-.ds-rdays li:target { background: color-mix(in srgb, var(--d-accent) 10%, transparent); }
 .ds-rdays .when { display: flex; flex-direction: column; align-items: center; line-height: 1.1; }
 .ds-rdays .dnum { font-family: var(--font-display); font-size: 26px; font-weight: 500; letter-spacing: -0.03em; }
 .ds-rdays .wd { font-size: 12px; color: var(--d-muted); }
@@ -813,7 +822,10 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-st-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--d-line); overflow-x: auto; scrollbar-width: none; }
 .ds-st-tabs::-webkit-scrollbar { display: none; }
 .ds-st-tabs a { flex: none; display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; margin-bottom: -1px; border-bottom: 2px solid transparent; font-size: 15px; color: var(--d-muted); text-decoration: none; }
-.ds-st-tabs a[aria-current] { border-bottom-color: var(--d-ink); color: var(--d-ink); font-weight: 600; }
+.ds-st-tabs a { position: relative; }
+.ds-st-tabs a[aria-current] { color: var(--d-ink); font-weight: 600; }
+/* The current tab's underline, an element of its own so it can slide between tabs (motion). */
+.ds-st-tabbar { position: absolute; left: 0; right: 0; bottom: -2px; height: 2px; background: var(--d-ink); pointer-events: none; }
 @media (hover: hover) and (pointer: fine) { .ds-st-tabs a:not([aria-current]):hover { color: var(--d-ink); } }
 .ds-st-stack { display: flex; flex-direction: column; gap: 32px; container-type: inline-size; }
 :where(.ds-st-stack) .ds-card { gap: 0; }
@@ -923,12 +935,148 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-st-row > .ds-st-row__text { flex: 1 1 200px; }
 .ds-st-row > :last-child:not(.ds-st-row__text) { margin-left: auto; }
 .ds-st-label { font-size: 15px; font-weight: 500; }
-.ds-st-switch { position: relative; flex: none; width: 44px; height: 26px; padding: 0; border: 0; border-radius: 999px; background: var(--d-faint); cursor: pointer; transition: background-color 180ms ease; }
+.ds-st-switch { position: relative; flex: none; width: 44px; height: 26px; padding: 0; border: 0; border-radius: 999px; background: var(--d-faint); cursor: pointer; }
 .ds-st-switch[aria-checked="true"] { background: var(--d-accent); }
-.ds-st-switch .knob { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); transition: transform 180ms ease; }
-@media (prefers-reduced-motion: reduce) { .ds-st-switch, .ds-st-switch .knob { transition: none; } }
+.ds-st-switch .knob { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); }
 .ds-st-switch[aria-checked="true"] .knob { transform: translateX(18px); }
 .ds-st-switch:disabled { opacity: 0.55; cursor: default; }
 .ds-st-switch::after { content: ""; position: absolute; inset: -9px -4px; }
 :root[data-theme="dark"] .ds-st-note.is-error, :root[data-theme="dark"] .ds-st-error, :root[data-theme="dark"] .ds-st-status.is-error { color: #ef5b4f; }
 :root[data-theme="dark"] .ds-st-status.is-ok { color: #3dbb72; }
+
+/* ---- motion -------------------------------------------------------------------------------
+ * The app's animations, with its timings (--d-in / --d-out / --d-press, --d-ease): a control
+ * eases in on hover and out when the pointer leaves, lifts 1px and presses down on click; the
+ * effort columns grow on load; a hover readout fades the rest; pictures lift and zoom inside
+ * their frame. Each rule names the app's component it follows. Reduced motion: at the end. */
+
+/* buttons and controls (app.css .btn, .segmented, .icon-btn; the layout's nav) */
+.dash .btn { transition: transform var(--d-out) var(--d-ease), background-color var(--d-out) var(--d-ease), border-color var(--d-out) var(--d-ease), color var(--d-out) var(--d-ease); }
+.dash .btn:active:not(:disabled) { transform: translateY(1px) scale(0.985); transition-duration: var(--d-press); }
+.ds-nav a, .ds-seg a, .ds-gear, .ds-st-tabs a { transition: background-color var(--d-out) var(--d-ease), color var(--d-out) var(--d-ease); }
+.ds-stepper > a { transition: background-color var(--d-out) var(--d-ease), transform var(--d-out) var(--d-ease); }
+.ds-stepper > a:active { transform: scale(0.94); transition-duration: var(--d-press); }
+@media (hover: hover) and (pointer: fine) {
+  .dash .btn:hover:not(:disabled) { transform: translateY(-1px); transition-duration: var(--d-in); }
+  .ds-nav a:hover, .ds-seg a:hover, .ds-gear:hover, .ds-st-tabs a:hover, .ds-stepper > a:hover { transition-duration: var(--d-in); }
+}
+
+/* back to the projects (projects/view: the arrow steps back) */
+.ds-back { transition: color var(--d-out) var(--d-ease); }
+.ds-back svg { transition: transform var(--d-out) var(--d-ease); }
+@media (hover: hover) and (pointer: fine) {
+  .ds-back:hover { transition-duration: var(--d-in); }
+  .ds-back:hover svg { transform: translateX(-3px); transition-duration: var(--d-in); }
+}
+
+/* pills: "Show all" and the work log's jumps (ProjectBars .pill, ProjectLog .jump) */
+.ds-pill, .ds-jump { transition: transform var(--d-out) var(--d-ease), border-color var(--d-out) var(--d-ease); }
+.ds-pill svg, .ds-jump .chev { transition: transform var(--d-out) var(--d-ease); }
+.ds-pill:active, .ds-jump:active { transform: translateY(1px) scale(0.985); transition-duration: var(--d-press); }
+@media (hover: hover) and (pointer: fine) {
+  .ds-pill:hover, .ds-jump:hover { transform: translateY(-1px); transition-duration: var(--d-in); }
+  .ds-pill:hover svg { transform: translateX(2px); transition-duration: var(--d-in); }
+  .ds-jump:hover .chev-up { transform: translateY(-2px); transition-duration: var(--d-in); }
+  .ds-jump:hover .chev-down { transform: translateY(2px); transition-duration: var(--d-in); }
+}
+
+/* a project's name underlines itself (ProjectBars, ProjectsTable, recaps) */
+.ds-plink, .ds-prow__link { transition: text-decoration-color var(--d-out) var(--d-ease); }
+@media (hover: hover) and (pointer: fine) {
+  .ds-plink:hover, li.linked:hover .ds-plink, .ds-prow.linked:hover .ds-prow__link { transition-duration: var(--d-in); }
+}
+
+/* effort columns: each grows from the axis, one after another; hovering one fades the rest */
+.ds-ecol { transition: opacity var(--d-out) var(--d-ease); }
+.ds-ecols__cols.has-focus .ds-ecol:not(.on) { transition-duration: var(--d-in); }
+.ds-ecol .stack { animation: ds-grow-y 700ms var(--d-ease-enter) both; animation-delay: min(calc(var(--i, 0) * 12ms), 260ms); }
+@keyframes ds-grow-y { from { transform: scaleY(0); } }
+
+/* hover readouts: the rest fades, the one under the pointer is marked */
+.ds-bars li { transition: opacity var(--d-in) var(--d-ease); }
+.ds-day { transition: opacity var(--d-in) var(--d-ease), box-shadow var(--d-out) var(--d-ease); }
+.ds-donut .seg { transition: opacity var(--d-in) var(--d-ease), stroke-width var(--d-in) var(--d-ease); }
+.ds-legend li { transition: background-color var(--d-out) var(--d-ease); }
+.ds-tl__block { transition: box-shadow var(--d-out) var(--d-ease); }
+.ds-tl__list li { transition: background-color var(--d-out) var(--d-ease); }
+
+/* projects: the row lights up and its arrow steps on (ProjectsTable); the search's border */
+.ds-prow.linked { transition: background-color var(--d-out) var(--d-ease); }
+.ds-chev { transition: transform var(--d-out) var(--d-ease), opacity var(--d-out) var(--d-ease); }
+.ds-search input { transition: border-color var(--d-out) var(--d-ease); }
+@media (hover: hover) and (pointer: fine) {
+  .ds-prow.linked:hover { transition-duration: var(--d-in); }
+  .ds-prow.linked:hover .ds-chev { transform: translateX(3px); transition-duration: var(--d-in); }
+  .ds-search input:hover:not(:focus) { border-color: var(--d-line-strong); transition-duration: var(--d-in); }
+}
+
+/* recaps: the chart's columns, the day chips; a column jumps to its day, which flashes */
+.ds-rchart .stack { transition: filter var(--d-out) var(--d-ease); }
+.ds-rchart .day { transition: color var(--d-out) var(--d-ease); }
+.ds-rdays .chip { transition: border-color var(--d-out) var(--d-ease), transform var(--d-out) var(--d-ease); }
+.ds-rdays a.chip:active { transform: translateY(0) scale(0.98); transition-duration: var(--d-press); }
+@media (hover: hover) and (pointer: fine) {
+  .ds-rdays a.chip:hover { transform: translateY(-1px); transition-duration: var(--d-in); }
+}
+html:has(.ds-rdays) { scroll-behavior: smooth; }
+/* Marked at once, held, then gone over 600ms: the app's flash (recaps: 1.6s, then 600ms). */
+.ds-rdays li:target { animation: ds-flash 2200ms var(--d-ease) both; }
+@keyframes ds-flash {
+  0% { background-color: transparent; }
+  7%, 73% { background-color: var(--d-raised); }
+  100% { background-color: transparent; }
+}
+
+/* snapshots: a picture lifts and zooms inside its frame, the folder's layers fan up, the
+   chips press (snapshots/+page.svelte) */
+.ds-shot .ds-frame, .ds-latest__open .ds-frame { transition: transform var(--d-out) var(--d-ease); }
+.ds-frame.has-pic img { transition: transform 320ms var(--d-ease); }
+.ds-stackframe::before { transition: transform var(--d-out) var(--d-ease); }
+.ds-chips .chip { transition: background-color var(--d-out) var(--d-ease), border-color var(--d-out) var(--d-ease), color var(--d-out) var(--d-ease), transform var(--d-out) var(--d-ease); }
+.ds-chips .chip:active { transform: scale(0.97); transition-duration: var(--d-press); }
+.ds-shot:active .ds-frame, .ds-latest__open:active .ds-frame { transform: translateY(0) scale(0.99); transition-duration: var(--d-press); }
+@media (hover: hover) and (pointer: fine) {
+  .ds-shot:hover .ds-frame, .ds-latest__open:hover .ds-frame { transform: translateY(-2px); transition-duration: var(--d-in); }
+  .ds-shot:hover .ds-frame.has-pic img, .ds-latest__open:hover .ds-frame.has-pic img { transform: scale(1.025); }
+  .ds-shot:hover .ds-stackframe::before { transform: translateY(-3px); transition-duration: var(--d-in); }
+  .ds-chips .chip:hover { transition-duration: var(--d-in); }
+}
+
+/* the picture viewer fades in, and so does each picture you step to */
+.ds-viewer[open] { animation: ds-fade 160ms var(--d-ease) both; }
+.ds-v-picture img { animation: ds-fade 180ms var(--d-ease) both; }
+.ds-v-icon { transition: background-color var(--d-out) var(--d-ease), transform var(--d-out) var(--d-ease); }
+.ds-v-icon:active { transform: scale(0.96); transition-duration: var(--d-press); }
+@media (hover: hover) and (pointer: fine) { .ds-v-icon:hover { transition-duration: var(--d-in); } }
+@keyframes ds-fade { from { opacity: 0; } }
+
+/* settings (settings/+page.svelte, lib/settings): the tab's panel rises in, its underline
+   slides to the tab you pick, fields ring when focused, the switch's knob stretches while it
+   is pressed, a panel that opens drops in, the picked theme's radio fills */
+.ds-st-stack { animation: ds-panel-in 200ms var(--d-ease-enter); }
+@keyframes ds-panel-in { from { opacity: 0; transform: translateY(4px); } }
+.ds-st-input { transition: border-color 140ms var(--d-ease), box-shadow 140ms var(--d-ease); }
+.ds-st-switch { transition: background-color 180ms var(--d-ease); }
+.ds-st-switch .knob { transition: transform 180ms var(--d-ease), width 90ms var(--d-ease); }
+.ds-st-switch:active:not(:disabled) .knob { width: 24px; }
+.ds-st-switch[aria-checked="true"]:active:not(:disabled) .knob { transform: translateX(14px); }
+.ds-st-panel:not([hidden]) { animation: ds-st-panel-in var(--d-in) var(--d-ease-enter); }
+@keyframes ds-st-panel-in { from { opacity: 0; transform: translateY(-4px); } }
+.ds-st-theme .shot { transition: transform 180ms var(--d-ease), box-shadow 180ms var(--d-ease); }
+.ds-st-theme:active .shot { transform: translateY(0) scale(0.985); transition-duration: var(--d-press); }
+.ds-st-theme .radio { transition: box-shadow var(--d-in) var(--d-ease); }
+
+/* Each tab is a page of its own here, so the underline slides across the page change: the
+   only part of the page that animates between pages (the root is left out). */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+  :root { view-transition-name: none; }
+  .ds-st-tabbar { view-transition-name: ds-st-tabbar; }
+  ::view-transition-group(ds-st-tabbar) { animation-duration: 240ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); }
+}
+
+/* Reduced motion: everything finishes at once, as in the app (app.css). */
+@media (prefers-reduced-motion: reduce) {
+  .dash *, .dash *::before, .dash *::after, .ds-viewer, .ds-viewer * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+  html:has(.ds-rdays) { scroll-behavior: auto; }
+}
