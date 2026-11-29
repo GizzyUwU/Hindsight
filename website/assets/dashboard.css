@@ -812,6 +812,9 @@ html, body { background: var(--d-bg, #ffffff); }
   --p-muted: #9b9ba1;
   --p-accent: #5b84ff;
   --p-action: #5b84ff;
+  /* Text on the lifted blue is dark: white on it is barely 3:1. */
+  --p-accent-ink: #0e0e0f;
+  --p-action-ink: #0e0e0f;
 }
 :root[data-theme='dark'] .ds-frame { background: linear-gradient(135deg, #1d2130, #19191b 60%); }
 :root[data-theme='dark'] .ds-frame .mono { background: rgb(0 0 0 / 0.5); }
