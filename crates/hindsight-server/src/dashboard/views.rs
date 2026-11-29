@@ -181,12 +181,12 @@ fn picture_url(p: i64, file: &str) -> String {
 const ICON_BACK: &str = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4 3 8l4 4"/></svg>"#;
 const ICON_ARROW: &str = r#"<svg class="ds-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>"#;
 const ICON_LEFT: &str = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>"#;
-const ICON_RIGHT: &str = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>"#;
+pub(super) const ICON_RIGHT: &str = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>"#;
 const ICON_GLASS: &str = r#"<svg class="ds-glass" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.3 3.3"/></svg>"#;
 pub(super) const DOWNLOAD: &str = "https://github.com/MIXIDtheSilly/Hindsight/releases";
 
 /// A row of choices, each a link; the current one is marked.
-fn segmented(label: &str, items: &[(String, &str, bool)]) -> String {
+pub(super) fn segmented(label: &str, items: &[(String, &str, bool)]) -> String {
     let mut out = format!(
         r#"<div class="ds-seg" role="group" aria-label="{}">"#,
         esc(label)
@@ -687,7 +687,7 @@ pub fn home(m: &Model, v: &Viewer, range: Range) -> String {
         <div title="Check-ins answered for Byte"><dt>Check-ins</dt><dd class="mono">{}</dd></div>
       </dl>
     </section>
-    <section class="ds-card" aria-labelledby="h-tokens"><div class="ds-card__head"><h2 id="h-tokens" class="ds-card__title ds-card__title--sm">Tokens and cost</h2></div>
+    <section class="ds-card" aria-labelledby="h-tokens"><div class="ds-card__head"><h2 id="h-tokens" class="ds-card__title ds-card__title--sm">Tokens and cost</h2><a class="ds-more" href="/usage">By model and day{ICON_RIGHT}</a></div>
       {}
       <dl class="ds-kv"><div><dt>Tokens</dt><dd class="mono">{}</dd></div><div><dt>Per active day</dt><dd class="mono">{}</dd></div></dl>
     </section>

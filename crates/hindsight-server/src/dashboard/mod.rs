@@ -2,7 +2,7 @@
 //! in with Hack Club, each at its own address.
 //!
 //! - `/` Home (signed out, the landing page instead)
-//! - `/today`, `/projects`, `/projects/{name}`, `/recaps`, `/snapshots`, `/settings`
+//! - `/today`, `/projects`, `/projects/{name}`, `/usage`, `/recaps`, `/snapshots`, `/settings`
 //!
 //! Signed out, every page but `/` sends you to sign in and back. Days are the viewer's own:
 //! the page keeps their browser's time zone in the `hs_tz` cookie (a line of script in the page
@@ -11,6 +11,7 @@
 mod model;
 mod settings;
 mod text;
+mod usage;
 mod views;
 
 use axum::extract::{Path, Query, State};
@@ -37,6 +38,7 @@ enum Tab {
     Home,
     Today,
     Projects,
+    Usage,
     Recaps,
     Snapshots,
     Settings,
@@ -44,10 +46,11 @@ enum Tab {
 
 impl Tab {
     /// Each tab's path, name and icon, as the desktop app's sidebar draws them.
-    const NAV: [(Tab, &'static str, &'static str, &'static str); 5] = [
+    const NAV: [(Tab, &'static str, &'static str, &'static str); 6] = [
         (Tab::Home, "/", "Home", ICON_HOME),
         (Tab::Today, "/today", "Today", ICON_TODAY),
         (Tab::Projects, "/projects", "Projects", ICON_PROJECTS),
+        (Tab::Usage, "/usage", "Usage", ICON_USAGE),
         (Tab::Recaps, "/recaps", "Recaps", ICON_RECAPS),
         (Tab::Snapshots, "/snapshots", "Snapshots", ICON_SNAPSHOTS),
     ];
@@ -57,6 +60,7 @@ impl Tab {
             Tab::Home => "Home",
             Tab::Today => "Today",
             Tab::Projects => "Projects",
+            Tab::Usage => "Usage",
             Tab::Recaps => "Recaps",
             Tab::Snapshots => "Snapshots",
             Tab::Settings => "Settings",
@@ -75,6 +79,8 @@ pub struct PageQuery {
     project: Option<String>,
     /// `rows`: only the project table, for the live search.
     part: Option<String>,
+    /// Usage: `off` leaves cache reads and writes out of the token counts.
+    cache: Option<String>,
     /// The Settings tab: `appearance`, `setup`, `connections` or `privacy`; else Profile.
     tab: Option<String>,
 }
@@ -360,11 +366,12 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
 }
 
 /// The admin link's mark: a person with a star (Lucide's `user-star`), for the review panel.
-// The tabs' icons, left of their names: Lucide's house, calendar-days, folder-git-2, scroll-text
-// and camera (lucide.dev, v1.82.0, ISC licence), the same as the desktop app's sidebar.
+// The tabs' icons, left of their names: Lucide's house, calendar-days, folder-git-2, chart-column-big,
+// scroll-text and camera (lucide.dev, v1.82.0, ISC licence), the same as the desktop app's sidebar.
 const ICON_HOME: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>"#;
 const ICON_TODAY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></svg>"#;
 const ICON_PROJECTS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></svg>"#;
+const ICON_USAGE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 13H7"/><path d="M19 9h-4"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/><rect x="15" y="5" width="4" height="12" rx="1"/><rect x="7" y="8" width="4" height="9" rx="1"/></svg>"#;
 const ICON_RECAPS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></svg>"#;
 const ICON_SNAPSHOTS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></svg>"#;
 /// The gear beside your name, to Settings; the admin panel draws the same one.
@@ -485,6 +492,32 @@ pub async fn project(
         Some(&name),
         settings::SettingsTab::Profile,
         |m, _| views::project(m, &name, range),
+    )
+    .await?;
+    Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+/// `GET /usage`: agent tokens and what they'd cost, by model, agent, project and day.
+pub async fn usage(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<PageQuery>,
+) -> AppResult<Response> {
+    let choice = usage::Choice {
+        range: usage::UsageRange::parse(q.range.as_deref()),
+        cache: q.cache.as_deref() != Some("off"),
+        sort: usage::Sort::parse(q.sort.as_deref()),
+    };
+    let page = page(
+        &s,
+        session,
+        &headers,
+        Tab::Usage,
+        None,
+        settings::SettingsTab::Profile,
+        |m, _| usage::page(m, choice),
     )
     .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))

@@ -1,7 +1,8 @@
 /*
  * The dashboard's small extras. The server draws every page (crates/hindsight-server/src/dashboard)
  * and each tab has its own address; this only adds what plain HTML can't do:
- *   - readouts while you point at a chart (the donut, the calendar, effort columns, the timeline),
+ *   - readouts while you point at a chart (the donut, the calendar, effort columns, the timeline,
+ *     Usage's token columns, which the arrow keys walk too),
  *   - the project search filtering as you type (the server still draws the rows),
  *   - the pills that jump between days in a project's work log,
  *   - the snapshot viewer, and keyboard shortcuts: "/" searches projects, left and right step
@@ -57,6 +58,39 @@ document.querySelectorAll('[data-ecols]').forEach((box) => {
   box.querySelectorAll('.ds-ecol').forEach((c) => {
     c.addEventListener('pointerenter', () => { cols.classList.add('has-focus'); c.classList.add('on'); read.innerHTML = c.dataset.read; });
     c.addEventListener('pointerleave', () => { cols.classList.remove('has-focus'); c.classList.remove('on'); read.innerHTML = box.dataset.idle; });
+  });
+});
+
+// Usage's tokens per day: the readout and the legend under the columns show the column under the
+// pointer (its exact count of each kind), or the range when nothing is. Focused, the arrow keys
+// walk the columns, so it reads without a pointer too.
+document.querySelectorAll('[data-ucols]').forEach((box) => {
+  const read = box.querySelector('.ds-ucols__read'), cols = box.querySelector('.ds-ucols__cols');
+  const all = [...box.querySelectorAll('.ds-ucol')];
+  const legend = [...box.querySelectorAll('.ds-ucols__legend li')];
+  let at = null;
+  const show = (i) => {
+    at = i;
+    const c = i === null ? null : all[i];
+    cols.classList.toggle('has-focus', !!c);
+    all.forEach((x) => x.classList.toggle('on', x === c));
+    read.innerHTML = c ? c.dataset.read : box.dataset.idle;
+    const k = c ? c.dataset.k.split(',').map(Number) : null;
+    legend.forEach((li) => {
+      const val = li.querySelector('.val');
+      val.textContent = k ? k[Number(li.dataset.i)].toLocaleString('en-US') : val.dataset.idle;
+    });
+  };
+  all.forEach((c, i) => {
+    c.addEventListener('pointerenter', () => show(i));
+    c.addEventListener('pointerleave', () => show(null));
+  });
+  cols.addEventListener('blur', () => show(null));
+  cols.addEventListener('keydown', (e) => {
+    const n = all.length, step = { ArrowLeft: -1, ArrowRight: 1, Home: -n, End: n }[e.key];
+    if (!n || step === undefined) return;
+    e.preventDefault();
+    show(Math.max(0, Math.min(n - 1, (at ?? n) + step)));
   });
 });
 

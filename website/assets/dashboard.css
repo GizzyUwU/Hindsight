@@ -40,6 +40,13 @@ html, body { background: var(--d-bg, #ffffff); }
   --d-field-ink: #ffffff;
   --d-field-muted: #a3a3a3;
   --d-field-line: #2e2e2e;
+  /* The four kinds of agent token (Usage), as the app draws them: cache reads, the bulk of most
+     bars, in the accent; input ink; cache writes grey; output a pale step of the accent. Mixed
+     from the theme's own colours, so they turn with it. Charts with them print their numbers. */
+  --d-tok-cache-read: var(--d-accent);
+  --d-tok-input: var(--d-ink);
+  --d-tok-cache-write: color-mix(in oklab, var(--d-ink) 38%, var(--d-surface));
+  --d-tok-output: color-mix(in oklab, var(--d-accent) 38%, var(--d-surface));
   --d-r-bar: 6px;
   --d-r-control: 10px;
   --d-r-card: 16px;
@@ -714,6 +721,98 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-start .btn-row { margin-top: 24px; }
 .ds-start img { width: 180px; height: auto; }
 
+/* ---- usage: agent tokens by kind, day, model, agent and project (the app's usage page) ---- */
+
+.tk-cache_read { background: var(--d-tok-cache-read); }
+.tk-input { background: var(--d-tok-input); }
+.tk-cache_write { background: var(--d-tok-cache-write); }
+.tk-output { background: var(--d-tok-output); }
+.dash i.tk { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+/* On the dark panel: the accent, white, the panel's grey, and a pale step of the accent. */
+.ds-hero { --d-tok-cache-read: var(--d-accent); --d-tok-input: var(--d-field-ink); --d-tok-cache-write: var(--d-field-muted); --d-tok-output: color-mix(in oklab, var(--d-accent) 50%, var(--d-field-ink)); }
+.ds-usplit > span { min-width: 3px; }
+
+/* the way in, from Home's tokens card */
+.ds-more { display: inline-flex; align-items: center; gap: 2px; min-height: 32px; font-size: 13px; font-weight: 500; }
+.dash a.ds-more { color: var(--d-accent); }
+.ds-more svg { width: 16px; height: 16px; }
+
+/* the Cache switch: a link that flips it, drawn as the Settings switch */
+.ds-ucache { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 4px; font-size: 14px; }
+.dash a.ds-ucache { color: var(--d-muted); }
+.ds-ucache__track { position: relative; flex: none; width: 44px; height: 26px; border-radius: 999px; background: var(--d-faint); }
+.ds-ucache[aria-checked='true'] .ds-ucache__track { background: var(--d-accent); }
+.ds-ucache .knob { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); }
+.ds-ucache[aria-checked='true'] .knob { transform: translateX(18px); }
+@media (hover: hover) and (pointer: fine) { .dash a.ds-ucache:hover { color: var(--d-ink); } }
+
+/* the models' sort, small, on the card */
+.ds-useg .ds-seg { background: var(--d-bg); }
+.ds-useg .ds-seg a { min-height: 32px; padding: 0 12px; font-size: 13px; }
+
+.ds-uempty { align-items: flex-start; padding: 32px; }
+.ds-uempty p { max-width: 60ch; }
+.ds-uempty__more { align-self: flex-start; }
+
+/* tokens per day: columns share the width, each bar centred in its slot and never wider
+   than 72px; the legend under them reads the range, or the column under the pointer */
+.ds-ucols { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ds-ucols__read { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: 22px; font-size: 14px; }
+.ds-ucols__read b { font-weight: 600; }
+.ds-ucols__read .muted { font-size: 13px; color: var(--d-muted); }
+.ds-ucols__read .cost { color: var(--d-muted); }
+.ds-ucols__plot { position: relative; }
+.ds-ucols__peak { position: absolute; top: -2px; left: 0; font-size: 11px; color: var(--d-muted); pointer-events: none; }
+.ds-ucols__cols {
+  display: flex; align-items: flex-end; gap: 6px; height: 200px; padding-top: 18px;
+  border-bottom: 1px solid var(--d-line-strong); border-radius: 2px;
+  background: linear-gradient(var(--d-grid), var(--d-grid)) 0 18px / 100% 1px no-repeat;
+}
+.ds-ucols__cols:focus-visible { outline-offset: 6px; }
+.ds-ucols__cols.dense { gap: 3px; }
+.ds-ucols__cols.packed { gap: 2px; }
+.ds-ucol { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.ds-ucol > span { width: min(100%, 72px); }
+.ds-ucols__cols.has-focus .ds-ucol:not(.on) { opacity: 0.35; }
+.ds-ucol .stack { display: flex; flex-direction: column; gap: 2px; min-height: 3px; transform-origin: 50% 100%; }
+.ds-ucol .seg { min-height: 2px; border-radius: 2px; }
+.ds-ucol .seg:first-child { border-radius: 4px 4px 2px 2px; }
+.packed .ds-ucol .stack { gap: 1px; }
+.packed .ds-ucol .seg { min-height: 1px; border-radius: 1px; }
+.ds-ucol .zero { height: 2px; border-radius: 1px; background: var(--d-faint); }
+.ds-ucol.on .zero { background: var(--d-muted); }
+.ds-ucols__axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--d-muted); }
+.dash .ds-ucols__legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--d-line); }
+.ds-ucols__legend li { display: grid; grid-template-columns: 10px minmax(0, 1fr); align-items: center; column-gap: 8px; min-width: 0; }
+.ds-ucols__legend .lbl { font-size: 13px; color: var(--d-muted); }
+.ds-ucols__legend .val { grid-column: 2; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* models, agents, projects: the name, a bar of tokens by kind, then the numbers */
+.ds-utable-wrap { container-type: inline-size; min-width: 0; }
+/* More rows than fit: the last one shown fades out, and the rest stay hidden under it. */
+.ds-utable-wrap.cut { overflow: hidden; max-height: calc(33px + var(--rows) * 49px); mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent); }
+.ds-utable { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
+.ds-utable th, .ds-utable td { padding: 0 0 0 16px; text-align: right; white-space: nowrap; }
+.ds-utable .name { padding-left: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.ds-utable thead th { height: 32px; font-size: 12px; font-weight: 400; color: var(--d-muted); }
+.ds-utable thead th:nth-child(1) { width: 30%; }
+.ds-utable.compact thead th:nth-child(1) { width: 36%; }
+.ds-utable thead th:not(.name):not(.bar-cell) { width: 84px; }
+.ds-utable thead .runs, .ds-utable thead .share { width: 64px; }
+.ds-utable tbody tr { border-top: 1px solid var(--d-line); }
+.ds-utable tbody tr:last-child { border-bottom: 1px solid var(--d-line); }
+.ds-utable tbody th, .ds-utable tbody td { height: 48px; }
+.ds-utable tbody .name { font-weight: 500; }
+.ds-utable .ds-plink { display: block; font-weight: 500; }
+.ds-utable td { color: var(--d-muted); }
+.ds-utable td.strong { color: var(--d-ink); }
+.ds-utable .bar-cell { text-align: left; }
+.ds-utable .bar { display: flex; gap: 2px; height: 10px; min-width: 4px; }
+.ds-utable .bar > span { min-width: 2px; border-radius: 3px; }
+/* Narrow: runs and share go first, then the bar. */
+@container (max-width: 600px) { .ds-utable .runs, .ds-utable .share { display: none; } }
+@container (max-width: 380px) { .ds-utable .bar-cell { display: none; } .ds-utable thead th:nth-child(1) { width: auto; } }
+
 /* ---- narrower screens ---- */
 
 @media (max-width: 1180px) {
@@ -785,6 +884,10 @@ html, body { background: var(--d-bg, #ffffff); }
   .ds-start { grid-template-columns: minmax(0, 1fr); padding: 28px 22px; }
   .ds-start img { width: 120px; order: -1; }
   .ds-shots { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .dash .ds-ucols__legend { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ds-ucols__cols { height: 160px; }
+  .ds-uempty { padding: 20px; }
+  .ds-actions .ds-ucache { align-self: flex-start; }
   /* A phone is too narrow for a year of squares: they keep a usable size and the row swipes. */
   .ds-cal__scroll { overflow-x: auto; scrollbar-width: none; }
   .ds-cal__scroll::-webkit-scrollbar { display: none; }
@@ -816,6 +919,8 @@ html, body { background: var(--d-bg, #ffffff); }
   --d-field-ink: #ffffff;
   --d-field-muted: #a6a6ac;
   --d-field-line: #3a3a3f;
+  /* Pale here means towards the ink: mixed into the dark surface it would go navy. */
+  --d-tok-output: color-mix(in oklab, var(--d-accent) 55%, var(--d-ink));
   --p-bg: #0e0e0f;
   --p-surface: #19191b;
   --p-ink: #f1f1f2;
@@ -1004,6 +1109,22 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-ecols__cols.has-focus .ds-ecol:not(.on) { transition-duration: var(--d-in); }
 .ds-ecol .stack { animation: ds-grow-y 700ms var(--d-ease-enter) both; animation-delay: min(calc(var(--i, 0) * 12ms), 260ms); }
 @keyframes ds-grow-y { from { transform: scaleY(0); } }
+
+/* usage (UsageColumns, the usage page's switch, Home's "By model and day"): the same grow and
+   fade for its columns, the switch's knob slides and stretches, the arrow steps on */
+.ds-ucol { transition: opacity var(--d-out) var(--d-ease); }
+.ds-ucols__cols.has-focus .ds-ucol:not(.on) { transition-duration: var(--d-in); }
+.ds-ucol .stack { animation: ds-grow-y 700ms var(--d-ease-enter) both; animation-delay: min(calc(var(--i, 0) * 10ms), 260ms); }
+.ds-ucache { transition: color var(--d-out) var(--d-ease); }
+.ds-ucache__track { transition: background-color 180ms var(--d-ease); }
+.ds-ucache .knob { transition: transform 180ms var(--d-ease), width 90ms var(--d-ease); }
+.ds-ucache:active .knob { width: 24px; }
+.ds-ucache[aria-checked='true']:active .knob { transform: translateX(14px); }
+.ds-more svg { transition: transform var(--d-out) var(--d-ease); }
+@media (hover: hover) and (pointer: fine) {
+  .ds-ucache:hover { transition-duration: var(--d-in); }
+  .ds-more:hover svg { transform: translateX(2px); transition-duration: var(--d-in); }
+}
 
 /* hover readouts: the rest fades, the one under the pointer is marked */
 .ds-bars li { transition: opacity var(--d-in) var(--d-ease); }

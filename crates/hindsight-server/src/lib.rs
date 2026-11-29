@@ -92,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         .route("/today", get(dashboard::today))
         .route("/projects", get(dashboard::projects))
         .route("/projects/{name}", get(dashboard::project))
+        .route("/usage", get(dashboard::usage))
         .route("/recaps", get(dashboard::recaps))
         .route("/snapshots", get(dashboard::snapshots))
         .route("/settings", get(dashboard::settings))
