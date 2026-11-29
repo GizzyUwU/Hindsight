@@ -5,6 +5,7 @@
 import { formatDuration, isoDay, localDate, type DayRollup, type History, type ProjectDay } from './api';
 import * as mock from './mock';
 import type { DayActivity, DayRecap, Marker, Project, Range, Session, Share, Snapshot } from './mock';
+import { tokenTotal, type UsageDay } from './usage';
 
 export interface Overview {
   days: DayActivity[];
@@ -98,6 +99,8 @@ export interface Dashboard {
   recaps(from: string, to: string): DayRecap[];
   /** Newest first. */
   snapshots: Snapshot[];
+  /** Agent tokens and their price, every day since tracking started, oldest first. */
+  usage: UsageDay[];
   planMonthlyUsd: number | null;
 }
 
@@ -532,6 +535,16 @@ export function fromHistory(h: History): Dashboard {
     project,
     recaps,
     snapshots,
+    usage: days.map((d) => ({
+      date: d.date,
+      tokens: d.tokens,
+      cost: d.cost_usd,
+      models: d.models ?? {},
+      agents: d.agents ?? {},
+      projects: d.projects
+        .filter((p) => p.tokens && tokenTotal(p.tokens) > 0)
+        .map((p) => ({ name: projectName(p.project), tokens: p.tokens!, cost: p.cost_usd ?? 0 }))
+    })),
     planMonthlyUsd: plan
   };
 }
@@ -561,6 +574,13 @@ export function fromMock(): Dashboard {
       perDay.set(r.date, day);
     }
   const byDate = new Map(activity.map((d, i) => [d.date, { d, i }]));
+
+  // Agent tokens per day, from the sample projects' tokens.
+  const tokensOn = new Map<string, { name: string; tokens: DayRollup['tokens'] }[]>();
+  for (const p of details)
+    for (const r of p.days)
+      if (r.tokens && tokenTotal(r.tokens) > 0) tokensOn.set(r.date, [...(tokensOn.get(r.date) ?? []), { name: p.name, tokens: r.tokens }]);
+  const usage = activity.map((a, i) => mock.usageDay(a.date, activity.length - 1 - i, tokensOn.get(a.date) ?? []));
 
   function recaps(from: string, to: string): DayRecap[] {
     const out: DayRecap[] = [];
@@ -594,6 +614,7 @@ export function fromMock(): Dashboard {
     project: (name) => mock.projectDetail(name, end),
     recaps,
     snapshots: mock.snapshots,
+    usage,
     planMonthlyUsd: 20
   };
 }

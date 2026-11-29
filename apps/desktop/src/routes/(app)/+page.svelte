@@ -221,6 +221,10 @@
   <section class="card" aria-labelledby="tokens-title">
     <div class="card-head">
       <h2 id="tokens-title" class="card-title card-title--sm">Tokens and cost</h2>
+      <a class="more" href="/usage">
+        By model and day
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+      </a>
     </div>
     <dl class="kv money">
       <div><dt>Tokens</dt><dd class="mono">{o.tokens.total}</dd></div>
@@ -477,6 +481,30 @@
 
   .money dd {
     font-size: 15px;
+  }
+
+  /* The way into the Usage tab, at the card's top right. */
+  .more {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 32px;
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+  }
+
+  .more svg {
+    width: 16px;
+    height: 16px;
+    transition: transform var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .more:hover svg {
+      transform: translateX(2px);
+      transition-duration: var(--m-in);
+    }
   }
 
   .money .paid dt {

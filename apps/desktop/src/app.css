@@ -38,6 +38,16 @@
   --ok: #1f8a4c;
   --off: #c4352b;
 
+  /* The four kinds of agent token (Usage), two blues and two neutrals: cache reads, the bulk
+     of most bars, in the accent itself; input ink; cache writes grey; output a pale step of
+     the accent (most of the bar once cache is hidden, so never the loudest colour). Stacked
+     in that order, each sits against a colour clearly unlike it. Mixed from the theme's own
+     accent, surface and ink. Charts with them always print their numbers too. */
+  --tok-cache-read: var(--accent);
+  --tok-input: var(--ink);
+  --tok-cache-write: color-mix(in oklab, var(--ink) 38%, var(--surface));
+  --tok-output: color-mix(in oklab, var(--accent) 38%, var(--surface));
+
   --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.06), 0 12px 32px rgb(0 0 0 / 0.14);
 
   --s-1: 4px;
@@ -98,6 +108,9 @@
 
   --ok: #3dbb72;
   --off: #ef5b4f;
+
+  /* Pale here means towards the ink: mixed into the dark surface it would go navy. */
+  --tok-output: color-mix(in oklab, var(--accent) 55%, var(--ink));
 
   --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 12px 32px rgb(0 0 0 / 0.5);
 }

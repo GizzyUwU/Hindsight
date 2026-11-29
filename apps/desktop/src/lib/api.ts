@@ -61,6 +61,16 @@ export interface Tokens {
   cache_write: number;
 }
 
+/** Finished agent runs of one model or one agent (`UsageRow` in crates/hindsight-core/src/rollup.rs). */
+export interface UsageRow {
+  runs: number;
+  tokens: Tokens;
+  /** Null when no run used a model with a known price: unknown, never $0. */
+  cost_usd: number | null;
+  /** What the cache reads saved against the input price; null like `cost_usd`. */
+  cache_saved_usd?: number | null;
+}
+
 export interface ProjectDay {
   project: string | null;
   hand: number;
@@ -131,6 +141,10 @@ export interface DayRollup {
   ai_lines_added: number;
   tokens: Tokens;
   cost_usd: number;
+  /** Runs by model id (`unknown` when a run didn't say) and by agent (`claude_code`,
+   *  `codex`, `cursor_agent`, ...). Rollups from older daemons and servers leave them out. */
+  models?: Record<string, UsageRow>;
+  agents?: Record<string, UsageRow>;
   blocks: Block[];
   markers: DayMarker[];
   first_ts: number | null;

@@ -2,6 +2,8 @@
 // In the app, any card fed from here shows a "Sample" tag (see `live.ts`).
 
 import type { LogDay, LogEntry, ProjectDayRow, ProjectDetail } from './dashboard';
+import type { Tokens, UsageRow } from './api';
+import type { UsageDay } from './usage';
 
 const H = 3600;
 const M = 60;
@@ -659,4 +661,90 @@ export function projectDetail(name: string, endIso: string): ProjectDetail | nul
 
   const lastTs = Math.max(0, ...days.map((d) => d.last_ts ?? 0)) || null;
   return { name, days, log, lastTs: name === 'hindsight' ? Date.now() - 12 * 60_000 : lastTs };
+}
+
+// ---- usage: tokens by model and agent ----------------------------------------------------------
+
+/** Sample API prices per million tokens [input, output, cache read]; the real table is in
+ *  crates/hindsight-core/src/pricing.rs. Cache writes cost 1.25x input. */
+const samplePrices: Record<string, [number, number, number]> = {
+  'claude-opus-5-5': [4, 20, 0.2],
+  'claude-sonnet-5-5': [2, 10, 0.1],
+  'claude-haiku-5-5': [0.1, 0.5, 0.01]
+};
+
+/** Sample days further back than this stand for rollups from before models were kept. */
+const usageSplitDays = 150;
+
+/** [agent, model, share of the day's tokens, how often it shows up (0..1)]. */
+const usageMix: [string, string, number, number][] = [
+  ['claude_code', 'claude-opus-5-5', 0.62, 1],
+  ['claude_code', 'claude-sonnet-5-5', 0.14, 0.8],
+  ['claude_code', 'claude-haiku-5-5', 0.04, 0.7],
+  ['codex', 'gpt-5.5', 0.14, 0.45],
+  ['cursor_agent', 'claude-sonnet-5-5', 0.07, 0.35],
+  ['opencode', 'unknown', 0.03, 0.15]
+];
+
+function samplePrice(model: string, t: Tokens): Pick<UsageRow, 'cost_usd' | 'cache_saved_usd'> {
+  const p = samplePrices[model];
+  if (!p) return { cost_usd: null, cache_saved_usd: null };
+  const [input, output, read] = p;
+  return {
+    cost_usd: (t.input * input + t.output * output + t.cache_read * read + t.cache_write * input * 1.25) / 1e6,
+    cache_saved_usd: (t.cache_read * (input - read)) / 1e6
+  };
+}
+
+/** One sample day of agent usage, split from what its sample projects used. `back` is how
+ *  many days before today it is. */
+export function usageDay(date: string, back: number, projects: { name: string; tokens: Tokens }[]): UsageDay {
+  const sum: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  for (const p of projects) for (const k of Object.keys(sum) as (keyof Tokens)[]) sum[k] += p.tokens[k];
+  const total = sum.input + sum.output + sum.cache_read + sum.cache_write;
+  const day: UsageDay = { date, tokens: sum, cost: 0, models: {}, agents: {}, projects: [] };
+  if (total === 0) return day;
+
+  if (back > usageSplitDays) {
+    // An older rollup: totals and a price, nothing by model.
+    day.cost = samplePrice('claude-opus-5-5', sum).cost_usd ?? 0;
+  } else {
+    const seed = back * 53 + 7;
+    const picked = usageMix.filter((m, i) => i === 0 || noise(seed + i) < m[3]);
+    const weight = picked.reduce((t, m) => t + m[2], 0);
+    const tokens: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+    const add = (into: Record<string, UsageRow>, key: string, r: UsageRow) => {
+      const o = (into[key] ??= { runs: 0, tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, cost_usd: null, cache_saved_usd: null });
+      o.runs += r.runs;
+      for (const k of Object.keys(tokens) as (keyof Tokens)[]) o.tokens[k] += r.tokens[k];
+      if (r.cost_usd !== null) o.cost_usd = (o.cost_usd ?? 0) + r.cost_usd;
+      if (r.cache_saved_usd != null) o.cache_saved_usd = (o.cache_saved_usd ?? 0) + r.cache_saved_usd;
+    };
+    for (const [agent, model, share] of picked) {
+      const f = share / weight;
+      const t: Tokens = {
+        input: Math.round(sum.input * f),
+        output: Math.round(sum.output * f),
+        cache_read: Math.round(sum.cache_read * f),
+        cache_write: Math.round(sum.cache_write * f)
+      };
+      const size = t.input + t.output + t.cache_read + t.cache_write;
+      if (size === 0) continue;
+      for (const k of Object.keys(tokens) as (keyof Tokens)[]) tokens[k] += t[k];
+      const row: UsageRow = { runs: Math.max(1, Math.round(size / 450_000)), tokens: t, ...samplePrice(model, t) };
+      add(day.models, model, row);
+      add(day.agents, agent, row);
+      day.cost += row.cost_usd ?? 0;
+    }
+    day.tokens = tokens;
+  }
+
+  // Each project's share of the day's price.
+  day.projects = projects
+    .map((p) => {
+      const t = p.tokens.input + p.tokens.output + p.tokens.cache_read + p.tokens.cache_write;
+      return { name: p.name, tokens: p.tokens, cost: (day.cost * t) / total };
+    })
+    .filter((p) => p.cost > 0);
+  return day;
 }
