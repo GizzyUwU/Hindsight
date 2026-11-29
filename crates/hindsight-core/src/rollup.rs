@@ -745,7 +745,10 @@ pub fn compute(
                     day.tokens.add(&t);
                     day.project_mut(&e.project).tokens.add(&t);
                     day.models.entry(model.clone()).or_default().add(&run);
-                    day.agents.entry(agent_key(&e.source)).or_default().add(&run);
+                    day.agents
+                        .entry(agent_key(&e.source))
+                        .or_default()
+                        .add(&run);
                     project_models
                         .entry(e.project.clone())
                         .or_default()
@@ -1098,7 +1101,15 @@ mod tests {
         let d = day(&[
             run(100, Source::ClaudeCode, opus, 1_000_000, 0, 0, 0),
             run(200, Source::ClaudeCode, opus, 0, 1_000_000, 0, 0),
-            run(300, Source::ClaudeCode, Some("claude-sonnet-5-5"), 0, 0, 1_000_000, 1_000_000),
+            run(
+                300,
+                Source::ClaudeCode,
+                Some("claude-sonnet-5-5"),
+                0,
+                0,
+                1_000_000,
+                1_000_000,
+            ),
             run(400, Source::codex(), Some("mystery-model"), 10, 20, 30, 40),
             run(500, Source::codex(), None, 1, 2, 3, 4),
             run(600, Source::cursor_agent(), Some("  "), 5, 0, 0, 0),
@@ -1108,7 +1119,10 @@ mod tests {
 
         // Two priced models.
         let o = d.models["claude-opus-5-5"];
-        assert_eq!((o.runs, o.tokens.input, o.tokens.output), (2, 1_000_000, 1_000_000));
+        assert_eq!(
+            (o.runs, o.tokens.input, o.tokens.output),
+            (2, 1_000_000, 1_000_000)
+        );
         assert!((o.cost_usd.unwrap() - 24.0).abs() < 1e-9);
         let s = d.models["claude-sonnet-5-5"];
         assert_eq!(s.runs, 1);
@@ -1159,11 +1173,13 @@ mod tests {
             cache_saved_usd: cost_usd.map(|c| c / 4.0),
         };
         let mut a = DayRollup::default();
-        a.models.insert("claude-opus-5-5".into(), row(1, 10, Some(1.0)));
+        a.models
+            .insert("claude-opus-5-5".into(), row(1, 10, Some(1.0)));
         a.models.insert("gpt-5".into(), row(1, 5, None));
         a.agents.insert("claude_code".into(), row(1, 10, Some(1.0)));
         let mut b = DayRollup::default();
-        b.models.insert("claude-opus-5-5".into(), row(2, 20, Some(2.0)));
+        b.models
+            .insert("claude-opus-5-5".into(), row(2, 20, Some(2.0)));
         b.models.insert("gpt-5".into(), row(1, 5, None));
         b.agents.insert("codex".into(), row(1, 5, None));
         a.merge(&b);
