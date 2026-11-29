@@ -36,7 +36,7 @@ bar on macOS). Closing the window keeps it running in the tray.
   - **OpenCode**: the plugin is put in `~/.config/opencode/plugins/hindsight`.
   - **VS Code, Cursor and Antigravity IDE**: the Hindsight extension is installed.
   - **Cursor's agent and Tab**: hooks are added to `~/.cursor/hooks.json`.
-  - **Antigravity's agent** (the IDE and the `agy` CLI): hooks are added to
+  - **Antigravity's agent** (the app, the IDE and the `agy` CLI): hooks are added to
     `~/.gemini/config/hooks.json`.
   - **Zed**: the daemon's path is saved where the Hindsight Zed extension looks for it. The
     extension isn't in Zed's store yet; see [adapters/zed](adapters/zed/README.md) to add it.

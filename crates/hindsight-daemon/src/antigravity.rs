@@ -1,5 +1,5 @@
-//! Antigravity's agent (the IDE, the Antigravity app and the `agy` CLI all run the same
-//! one), through the hooks in `~/.gemini/config/hooks.json` (installed by `connect`). Typing
+//! Antigravity's agent (the Antigravity app, the IDE and the `agy` CLI all run the same
+//! one; all three verified), through the hooks in `~/.gemini/config/hooks.json` (installed by `connect`). Typing
 //! in Antigravity IDE is the VS Code extension's job.
 //!
 //! Antigravity has no prompt hook, so [`translate`] and [`read_turn`] put a run together

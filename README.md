@@ -237,7 +237,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 | `adapters/claude-code`     | Hook config and install guide for Claude Code                              |
 | `adapters/codex`           | Hook config and install guide for Codex (CLI, desktop app, VS Code)        |
 | `adapters/cursor`          | Hook config and install guide for Cursor's agent and Tab                   |
-| `adapters/antigravity`     | Hook config and install guide for Antigravity's agent (IDE and `agy` CLI)  |
+| `adapters/antigravity`     | Hook config and install guide for Antigravity's agent (app, IDE, `agy` CLI) |
 | `adapters/opencode`        | Plugin and install guide for OpenCode                                      |
 | `adapters/vscode`          | VS Code extension: edits and diff reviews                                  |
 | `adapters/zed`             | Zed extension: edits, through the daemon's `lsp` language server           |

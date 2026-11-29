@@ -2,8 +2,9 @@
 
 Typing in Antigravity IDE is recorded by the [VS Code extension](../vscode/README.md), which
 Antigravity IDE runs. This adapter records Antigravity's **agent**, through
-[Antigravity hooks](https://antigravity.google/docs/hooks). The IDE and the `agy` CLI run
-the same agent, and both read the same global hooks file, so one install covers both.
+[Antigravity hooks](https://antigravity.google/docs/hooks). The Antigravity app, the IDE and
+the `agy` CLI run the same agent and read the same global hooks file, so one install covers
+all three. Time with the Antigravity app's window focused counts like time in the Claude app.
 
 Each hook runs `hindsight-daemon emit --source antigravity-agent`. It reads the hook's JSON
 from stdin, records a privacy-safe event in the local database, and prints the empty answer
