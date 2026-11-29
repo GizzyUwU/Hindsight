@@ -74,8 +74,11 @@ earn. When the server can't be reached, the app shows a local estimate and says 
 
 The server also checks the events themselves. Events no real client sends (dated before
 Hindsight existed, or with impossible counts) earn nothing, and neither does an event that
-reached the server before it happened. Activity that looks forged is flagged for a person to
-review. A flag never changes your time by itself.
+reached the server before it happened. History can't be added after the fact either: with
+each upload of new events (at most every 5 minutes) the server hands the daemon a signed
+receipt, which the daemon seals into its chain, and an event sealed after a receipt but dated
+more than 20 minutes before it earns nothing. Activity that looks forged is flagged for a
+person to review. A flag never changes your time by itself.
 
 Next to the time, the dashboard shows how the work went, so a project you fought through looks
 different from one the agent wrote in one go:
@@ -214,7 +217,9 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   `ext-idle-notify-v1`; on one that doesn't, nothing is recorded, so prompts don't count.
 - Events are sealed into a blake3 hash chain (`blake3(prev_hash || canonical_json(events))`).
   The server only accepts a batch that links onto the one before it and matches its hash,
-  and stamps each with its own clock, so uploaded history can't be rewritten.
+  and stamps each with its own clock, so uploaded history can't be rewritten. The server's
+  upload receipts travel back up as events too: the time the server issued one and its keyed
+  hash, nothing else.
 
 ## Architecture
 

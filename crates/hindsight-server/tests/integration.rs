@@ -370,6 +370,8 @@ async fn migrations_device_flow_uploads_and_stats() {
     assert_eq!(resp["accepted_events"], 4);
     assert_eq!(resp["head"]["seq"], 1);
     assert!(resp["received_at"].is_string());
+    // New events earn a receipt for the daemon to seal into its chain.
+    assert!(resp["receipt"].is_string(), "{resp}");
 
     // Retrying the same batch is harmless.
     let (st, resp) = call(
@@ -382,6 +384,7 @@ async fn migrations_device_flow_uploads_and_stats() {
     .await;
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(resp["accepted_batches"], 0);
+    assert!(resp.get("receipt").is_none(), "nothing new, no receipt");
 
     // Until you react, the agent's run counts as Unattended.
     let totals = |db: PgPool| async move {
@@ -1004,6 +1007,8 @@ async fn forged_events_are_accepted_but_never_credited() {
     let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(resp["accepted_events"], 2);
+    // Nothing that counts, so no receipt.
+    assert!(resp.get("receipt").is_none(), "{resp}");
     assert_eq!(resp["head"]["seq"], 1);
     assert_eq!(
         (count("events").await, count("set_aside_events").await),
@@ -1025,6 +1030,7 @@ async fn forged_events_are_accepted_but_never_credited() {
     let (h1, body) = upload(2, h0, honest.clone());
     let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
     assert_eq!(st, StatusCode::OK, "{resp}");
+    let receipt = resp["receipt"].as_str().expect("a receipt").to_string();
     assert_eq!(
         credited(hour_ago, hour_ago + Duration::minutes(10)).await,
         300
@@ -1046,7 +1052,7 @@ async fn forged_events_are_accepted_but_never_credited() {
 
     // --- the same editing dated three hours ahead: stored, never credited ----------------
     let ahead = hour_ago + Duration::hours(4);
-    let (_, body) = upload(4, h2, editing(ahead));
+    let (h3, body) = upload(4, h2, editing(ahead));
     let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(resp["accepted_events"], 16);
@@ -1067,6 +1073,42 @@ async fn forged_events_are_accepted_but_never_credited() {
     assert_eq!(
         credited(hour_ago, hour_ago + Duration::minutes(10)).await,
         300
+    );
+
+    // --- receipts ------------------------------------------------------------------------
+    let missed = || {
+        let pool = db.pool.clone();
+        async move {
+            let (n,): (i32,) = sqlx::query_as("SELECT receipts_missed FROM devices")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            n
+        }
+    };
+    // Upload 4 carried events made after upload 2's receipt, but not the receipt.
+    assert_eq!(missed().await, 1);
+
+    // The receipt comes back sealed into the chain, then last week's work, made up now.
+    let mut sealed = Event::new(Utc::now(), Source::Daemon, EventKind::Receipt);
+    sealed.meta.receipt = Some(receipt);
+    let week_ago = chrono::DateTime::from_timestamp(minute_ago(7 * 24 * 60), 0).unwrap();
+    let mut events = vec![sealed];
+    events.extend(editing(week_ago));
+    let (_, body) = upload(5, h3, events);
+    let (st, resp) = call(&app, "POST", "/api/v1/batches", Some(key), Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["accepted_events"], 17);
+    assert_eq!(missed().await, 0);
+    let (backdated,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM set_aside_events WHERE reason = 'before_receipt'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(backdated, 16);
+    assert_eq!(
+        credited(week_ago, week_ago + Duration::minutes(10)).await,
+        0
     );
 
     db.drop().await;

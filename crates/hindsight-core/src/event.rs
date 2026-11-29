@@ -120,6 +120,10 @@ pub enum EventKind {
     /// The agent app stopped being the focused window: the user switched to another app or
     /// minimized it. Closes any open attention window at that moment.
     FocusLost,
+    /// The server's receipt for an upload, recorded the moment it arrived
+    /// ([`EventMeta::receipt`]). Everything sealed after it was recorded later: see
+    /// [`crate::receipt`]. Neither a human nor an agent signal.
+    Receipt,
 }
 
 impl EventKind {
@@ -268,6 +272,10 @@ pub struct EventMeta {
     /// nothing about the picture until you choose to show both. See [`crate::evidence`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence_hash: Option<String>,
+    /// Receipts only: the server's receipt for an upload, as it sent it (the time it issued
+    /// it and a keyed hash). See [`crate::receipt`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
 /// Longest Byte answer or note, in characters.
@@ -346,10 +354,11 @@ impl Event {
     /// snapshots; a model name only on a finished run; an app's name only on input and
     /// editor events, and only a name from [`crate::app`]; a tool call's outcome only on a
     /// tool call, and interrupts only on a finished run; a picture's commitment only on a
-    /// snapshot, and only as a hash. Checked by the daemon before storing and by the server
-    /// before accepting.
+    /// snapshot, and only as a hash; a receipt only on a receipt, which carries nothing
+    /// else. Checked by the daemon before storing and by the server before accepting.
     pub fn check_text(&self) -> Result<(), &'static str> {
         self.check_git_fields()?;
+        self.check_receipt()?;
         let m = &self.meta;
         if (m.tool_failed.is_some() || m.interrupted.is_some()) && self.kind != EventKind::ToolUsed
         {
@@ -412,6 +421,26 @@ impl Event {
             && self.meta.checkin_kind == Some(CheckinKind::Snapshot)
     }
 
+    fn check_receipt(&self) -> Result<(), &'static str> {
+        let is_receipt = self.kind == EventKind::Receipt;
+        match &self.meta.receipt {
+            None if is_receipt => Err("a receipt event must carry its receipt"),
+            None => Ok(()),
+            Some(_) if !is_receipt => Err("only a receipt event may carry a receipt"),
+            Some(r) if !crate::receipt::is_receipt(r) => Err("a receipt must be a time and a hash"),
+            Some(_) => {
+                let bare = EventMeta {
+                    receipt: None,
+                    ..self.meta.clone()
+                };
+                if bare != EventMeta::default() || self.project.is_some() {
+                    return Err("a receipt event carries nothing but its receipt");
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn check_git_fields(&self) -> Result<(), &'static str> {
         let m = &self.meta;
         let says_who = m.agent_lines.is_some() || m.own_lines.is_some() || m.typed_lines.is_some();
@@ -452,6 +481,33 @@ mod tests {
         // ts is unix millis
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(v["ts"].is_i64());
+    }
+
+    #[test]
+    fn a_receipt_rides_only_on_a_receipt_event_which_carries_nothing_else() {
+        let token = format!("1795000000000.{}", "a".repeat(64));
+        let mut e = Event::new(Utc::now(), Source::Daemon, EventKind::Receipt);
+        assert!(
+            e.check_text().is_err(),
+            "a receipt event without its receipt"
+        );
+        e.meta.receipt = Some(token.clone());
+        assert_eq!(e.check_text(), Ok(()));
+
+        let mut shapeless = e.clone();
+        shapeless.meta.receipt = Some("my secret prompt".into());
+        assert!(shapeless.check_text().is_err());
+        let mut more = e.clone();
+        more.meta.text_len = Some(5);
+        assert!(more.check_text().is_err());
+        let mut with_project = e.clone();
+        with_project.project = Some("hindsight".into());
+        assert!(with_project.check_text().is_err());
+
+        let mut elsewhere = Event::new(Utc::now(), Source::Daemon, EventKind::UserActive);
+        elsewhere.meta.receipt = Some(token);
+        assert!(elsewhere.check_text().is_err());
+        assert!(!EventKind::Receipt.is_human_signal() && !EventKind::Receipt.is_agent_signal());
     }
 
     #[test]

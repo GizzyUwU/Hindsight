@@ -130,6 +130,10 @@ pub struct UploadResponse {
     /// Batches newly stored by this upload (re-sent ones don't count).
     pub accepted_batches: u32,
     pub accepted_events: u32,
+    /// The server's receipt for this upload, for the daemon to record as an event right
+    /// away (see [`crate::receipt`]). Missing from servers that predate receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
 /// Latest hash-chain head of a device (local status).

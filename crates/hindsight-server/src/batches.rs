@@ -8,7 +8,8 @@
 //!
 //! An event no genuine client produces (see [`set_aside_reason`]) is part of the chain all
 //! the same, so the upload is accepted as usual, but the event is kept in
-//! `set_aside_events` instead of `events` and nothing counts it.
+//! `set_aside_events` instead of `events` and nothing counts it. So is one dated long
+//! before an upload receipt sealed ahead of it in the chain (see [`crate::receipts`]).
 
 use std::collections::HashSet;
 
@@ -28,6 +29,7 @@ use uuid::Uuid;
 use crate::auth::DeviceAuth;
 use crate::credit;
 use crate::error::{AppError, AppResult};
+use crate::receipts::{self, Check};
 use crate::rollups;
 use crate::state::{AppState, SyncNotice};
 
@@ -233,20 +235,21 @@ struct Appended {
     /// Their events that count: everything not set aside.
     counted: Vec<Event>,
     head: (u64, Hash),
+    /// A receipt for the device, if it gets one (see [`crate::receipts`]).
+    receipt: Option<String>,
 }
 
 /// Store the batches that extend the chain.
 async fn append(
     tx: &mut Transaction<'_, Postgres>,
     auth: &DeviceAuth,
+    receipt_key: &[u8; 32],
     batches: Vec<Batch>,
     now: DateTime<Utc>,
 ) -> AppResult<Appended> {
     // One upload per device at a time, so two retries can't both append batch N.
-    sqlx::query("SELECT 1 FROM devices WHERE id = $1 FOR UPDATE")
-        .bind(auth.device_id)
-        .execute(&mut **tx)
-        .await?;
+    let before = receipts::lock(tx, auth.device_id).await?;
+    let mut check = Check::new(receipt_key, auth.device_id, before);
     let (mut seq, mut hash) = current_head(tx, auth.device_id).await?;
 
     let mut fresh = Vec::new();
@@ -310,7 +313,7 @@ async fn append(
     for b in &fresh {
         for (i, e) in b.events.iter().enumerate() {
             let reason = if seen.insert(e.id) {
-                set_aside_reason(e, now)
+                set_aside_reason(e, now).or_else(|| check.event(e))
             } else {
                 Some("repeated_id")
             };
@@ -357,10 +360,15 @@ async fn append(
         .execute(&mut **tx)
         .await?;
     }
+    let (after, receipt) = check.finish(now);
+    if after != before {
+        receipts::save(tx, auth.device_id, &after).await?;
+    }
     Ok(Appended {
         fresh,
         counted,
         head: (seq, hash),
+        receipt,
     })
 }
 
@@ -396,7 +404,7 @@ pub async fn upload(
     let batches = validate(req).map_err(AppError::bad_request)?;
 
     let mut tx = s.pool.begin().await?;
-    let up = append(&mut tx, &auth, batches, Utc::now()).await?;
+    let up = append(&mut tx, &auth, &s.receipt_key, batches, Utc::now()).await?;
     let (received_at,): (DateTime<Utc>,) =
         sqlx::query_as("SELECT now()").fetch_one(&mut *tx).await?;
     tx.commit().await?;
@@ -438,6 +446,7 @@ pub async fn upload(
         head: server_head(&s, up.head),
         accepted_batches: u32::try_from(up.fresh.len()).unwrap_or(u32::MAX),
         accepted_events,
+        receipt: up.receipt,
     }))
 }
 

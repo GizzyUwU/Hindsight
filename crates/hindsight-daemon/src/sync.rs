@@ -19,7 +19,7 @@ use hindsight_core::api::{
     UPLOAD_CHUNK_EVENTS,
 };
 use hindsight_core::attention::AttentionConfig;
-use hindsight_core::{chain, SCHEMA_VERSION};
+use hindsight_core::{chain, Event, EventKind, Source, SCHEMA_VERSION};
 use serde::de::DeserializeOwned;
 
 use crate::config::{Config, Device};
@@ -161,6 +161,9 @@ pub async fn sync_once(
         outcome.uploaded_events += resp.accepted_events;
         outcome.server_seq = resp.head.seq;
         db.mark_synced(resp.head.seq)?;
+        if let Some(receipt) = resp.receipt {
+            record_receipt(db, receipt)?;
+        }
 
         match last_seq {
             None => break,
@@ -181,6 +184,19 @@ pub async fn sync_once(
         Err(e) => tracing::warn!("uploading snapshot pictures failed (will retry): {e:#}"),
     }
     Ok(Some(outcome))
+}
+
+/// Record the server's receipt for an upload, now: it is sealed into the chain after
+/// everything recorded before it (see `hindsight_core::receipt`). A receipt that isn't
+/// shaped like one isn't recorded; the server would refuse the upload carrying it.
+fn record_receipt(db: &Db, receipt: String) -> Result<()> {
+    let mut e = Event::new(Utc::now(), Source::Daemon, EventKind::Receipt);
+    e.meta.receipt = Some(receipt);
+    if let Err(why) = e.check_text() {
+        tracing::warn!("ignoring the server's receipt: {why}");
+        return Ok(());
+    }
+    db.insert_event(&e)
 }
 
 /// Where a fingerprint of the last extras the server accepted is kept.
@@ -337,5 +353,29 @@ mod tests {
         assert!(e.settings.changed_at.is_some());
         let json = serde_json::to_string(&e).unwrap();
         assert!(!json.contains("h1") && !json.contains("h2"));
+    }
+
+    #[test]
+    fn a_receipt_is_recorded_as_an_event_and_sealed_after_what_came_before() {
+        let db = Db::open_in_memory().unwrap();
+        let earlier = Event::new(
+            Utc::now() - chrono::Duration::seconds(5),
+            Source::ClaudeCode,
+            EventKind::ToolUsed,
+        );
+        db.insert_event(&earlier).unwrap();
+        let receipt = format!("1795000000000.{}", "a".repeat(64));
+        record_receipt(&db, receipt.clone()).unwrap();
+        // Not shaped like a receipt: left out.
+        record_receipt(&db, "not a receipt".into()).unwrap();
+
+        let events = db
+            .events_since(Utc::now() - chrono::Duration::hours(1))
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id, earlier.id);
+        assert_eq!(events[1].kind, EventKind::Receipt);
+        assert_eq!(events[1].meta.receipt.as_deref(), Some(receipt.as_str()));
+        assert_eq!(events[1].check_text(), Ok(()));
     }
 }

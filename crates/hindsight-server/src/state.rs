@@ -28,6 +28,8 @@ pub struct AppState {
     pub pool: PgPool,
     pub cfg: Arc<Config>,
     pub key: Key,
+    /// Signs upload receipts (see [`crate::receipts`]).
+    pub receipt_key: [u8; 32],
     pub events: broadcast::Sender<SyncNotice>,
     pub http: reqwest::Client,
     /// Slack names and pictures by Slack ID, with when each was looked up, so drawing a
@@ -53,6 +55,7 @@ pub fn derive_cookie_key(secret: &str) -> Key {
 impl AppState {
     pub fn new(pool: PgPool, cfg: Config) -> anyhow::Result<Self> {
         let key = derive_cookie_key(&cfg.session_secret);
+        let receipt_key = hindsight_core::receipt::key(&cfg.session_secret);
         let (events, _) = broadcast::channel(256);
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
@@ -62,6 +65,7 @@ impl AppState {
             pool,
             cfg: Arc::new(cfg),
             key,
+            receipt_key,
             events,
             http,
             slack: Arc::default(),

@@ -14,6 +14,7 @@ pub mod extras;
 pub mod health;
 pub mod history;
 pub mod profile;
+pub mod receipts;
 pub mod rollups;
 pub mod site;
 pub mod snapshots;
