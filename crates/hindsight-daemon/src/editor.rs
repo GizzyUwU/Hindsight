@@ -11,6 +11,10 @@
 //!   and the typed share as `typed_permille`, so an edit is judged like a prompt: a few
 //!   typed characters reach only a minute (see `hindsight_core::attention`).
 //! * `review`: you spent a while looking at a diff you hadn't looked at yet.
+//! * `read`: you spent a while reading a file, scrolling or clicking in it. A review only
+//!   if an agent edited the file since you last reviewed it (see `crate::review`), so
+//!   reviewing an agent's work counts wherever it showed you the change; otherwise nothing
+//!   is recorded.
 //! * `lines`: the text of lines you typed (mostly keystrokes, not pasted, completed or
 //!   written by the agent). Not an event: each line is key-hashed into the local
 //!   `typed_lines` table and the text dropped, so a commit can count which of its lines
@@ -33,7 +37,7 @@ use serde::Deserialize;
 use crate::api::PROJECT_LOOKBACK_MIN;
 use crate::api::{ApiError, AppState};
 use crate::db::Db;
-use crate::{git, hook};
+use crate::{git, hook, review};
 
 /// Most reports in one request.
 pub const MAX_REPORTS: usize = 200;
@@ -46,6 +50,7 @@ const MAX_AGE_MIN: i64 = 10;
 pub enum ReportKind {
     Edit,
     Review,
+    Read,
     Lines,
 }
 
@@ -163,9 +168,12 @@ pub fn to_event(
             meta.deleted_keys = r.deleted_keys;
             EventKind::EditorActivity
         }
-        ReportKind::Review => {
+        ReportKind::Review | ReportKind::Read => {
             if r.typed_chars != 0 || r.other_chars != 0 || r.deleted_keys.is_some() {
                 return Err("a review has no character counts");
+            }
+            if r.kind == ReportKind::Read && r.file.is_none() {
+                return Err("a read report names its file");
             }
             EventKind::DiffReviewed
         }
@@ -205,11 +213,25 @@ pub fn record(db: &Db, reports: &[EditorReport], now: DateTime<Utc>) -> Result<u
     let hasher = db.hasher()?;
     let (line_reports, event_reports): (Vec<_>, Vec<_>) =
         reports.iter().partition(|r| r.kind == ReportKind::Lines);
-    let mut events = event_reports
+    let checked = event_reports
         .iter()
-        .map(|r| to_event(r, now, &hasher))
-        .collect::<Result<Vec<_>, _>>()
+        .map(|r| Ok((*r, to_event(r, now, &hasher)?)))
+        .collect::<Result<Vec<_>, &'static str>>()
         .map_err(ApiError::bad_request)?;
+    // A file you read is a review only if an agent edited it since you last reviewed it.
+    // A diff you reviewed is a review either way, and reviews the agent's edit with it.
+    let mut events = Vec::with_capacity(checked.len());
+    for (r, e) in checked {
+        let agent_edit = match (r.kind, r.file.as_deref()) {
+            (ReportKind::Review | ReportKind::Read, Some(file)) => {
+                review::take_agent_edit(db, &hasher, file, now)?
+            }
+            _ => false,
+        };
+        if r.kind != ReportKind::Read || agent_edit {
+            events.push(e);
+        }
+    }
     let typed = line_reports
         .iter()
         .map(|r| Ok((project(r), typed_line_hashes(r, now, &hasher)?)))
@@ -316,6 +338,39 @@ mod tests {
         assert_eq!(e.kind, EventKind::DiffReviewed);
         assert_eq!(e.meta.text_len, None);
         assert!(event(json!({"kind": "review", "typed_chars": 5})).is_err());
+    }
+
+    #[test]
+    fn reading_a_file_is_a_review_only_after_an_agent_edited_it() {
+        let db = Db::open_in_memory().unwrap();
+        let now = Utc::now();
+        let dir = std::env::temp_dir().join(format!("hs-editor-{}", uuid::Uuid::now_v7()));
+        let file = dir.join("a.rs").to_string_lossy().into_owned();
+        let read = || {
+            let r = report(json!({"kind": "read", "file": file}));
+            record(&db, &[r], now).map_err(|e| e.1).unwrap()
+        };
+        let reviews = || {
+            db.events_between(now - Duration::minutes(1), now + Duration::minutes(1))
+                .unwrap()
+                .iter()
+                .filter(|e| e.kind == EventKind::DiffReviewed)
+                .count()
+        };
+        assert_eq!(read(), 0);
+        let hasher = db.hasher().unwrap();
+        review::note_agent_edit(&db, &hasher, "a.rs", Some(&dir.to_string_lossy()), now).unwrap();
+        assert_eq!(read(), 1);
+        assert_eq!(reviews(), 1);
+        // Already reviewed.
+        assert_eq!(read(), 0);
+        // A diff review always counts, and reviews the agent's edit too.
+        review::note_agent_edit(&db, &hasher, &file, None, now).unwrap();
+        let diff = report(json!({"kind": "review", "file": file}));
+        assert_eq!(record(&db, &[diff], now).map_err(|e| e.1).unwrap(), 1);
+        assert_eq!(read(), 0);
+        assert_eq!(reviews(), 2);
+        assert!(event(json!({"kind": "read"})).is_err());
     }
 
     #[test]

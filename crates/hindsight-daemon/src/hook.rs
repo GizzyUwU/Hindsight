@@ -379,6 +379,30 @@ fn patch_first_path(patch: &str) -> Option<&str> {
     })
 }
 
+/// The files an editing tool call changed, as it names them (relative to its `cwd`, or
+/// absolute): every file of a patch, otherwise its one file. Empty for any other tool.
+pub fn edited_paths<'a>(tool: &str, input: &'a Value) -> Vec<&'a str> {
+    if edited_lines(tool, input).is_none() {
+        return Vec::new();
+    }
+    if let Some(patch) = patch_text(tool, input) {
+        return patch
+            .lines()
+            .filter_map(|l| {
+                let rest = l
+                    .strip_prefix("*** Add File")
+                    .or_else(|| l.strip_prefix("*** Update File"))
+                    .or_else(|| l.strip_prefix("*** Move to"))?;
+                let path = rest.trim_start_matches(':').trim();
+                (!path.is_empty()).then_some(path)
+            })
+            .collect();
+    }
+    str_any(input, &["file_path", "notebook_path", "path"])
+        .into_iter()
+        .collect()
+}
+
 /// (added, removed) line counts for an editing tool call, without keeping any text.
 fn edit_lines(tool: &str, input: &Value) -> (Option<u32>, Option<u32>) {
     let Some(edit) = edited_lines(tool, input) else {
@@ -766,6 +790,19 @@ pub fn map_hook(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_edit_names_every_file_it_changed() {
+        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-x\n+y\n*** Add File: b.rs\n+z\n*** Delete File: c.rs\n*** End Patch";
+        assert_eq!(
+            edited_paths("apply_patch", &json!({"command": patch})),
+            ["src/a.rs", "b.rs"]
+        );
+        let edit = json!({"file_path": "/p/a.rs", "old_string": "a", "new_string": "b"});
+        assert_eq!(edited_paths("Edit", &edit), ["/p/a.rs"]);
+        // Reading a file changes nothing.
+        assert!(edited_paths("Read", &json!({"file_path": "/p/a.rs"})).is_empty());
+    }
 
     fn hasher() -> Hasher {
         Hasher::new([9; 32])

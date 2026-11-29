@@ -64,6 +64,8 @@ export class Daemon {
   private sending = false;
   /** The daemon doesn't know `lines` reports. */
   private linesRefused = false;
+  /** The daemon doesn't know `read` reports. */
+  private readsRefused = false;
   /** The daemon doesn't know `deleted_keys`. */
   private deletionsRefused = false;
   connection: Connection = 'unreachable';
@@ -79,6 +81,7 @@ export class Daemon {
     this.settings = settings;
     this.token = undefined;
     this.linesRefused = false;
+    this.readsRefused = false;
     this.deletionsRefused = false;
   }
 
@@ -131,7 +134,9 @@ export class Daemon {
 
   /** Queue reports and try to send everything queued. */
   async send(reports: Report[]): Promise<void> {
-    let wanted = this.linesRefused ? reports.filter((r) => r.kind !== 'lines') : reports;
+    let wanted = reports.filter(
+      (r) => !(this.linesRefused && r.kind === 'lines') && !(this.readsRefused && r.kind === 'read'),
+    );
     if (this.deletionsRefused) {
       wanted = wanted.map(({ deleted_keys: _deleted, ...r }) => r);
     }
@@ -166,6 +171,12 @@ export class Daemon {
           // A daemon from before deletions were counted: send the reports without them.
           this.deletionsRefused = true;
           this.outbox = this.outbox.map(({ deleted_keys: _deleted, ...r }) => r);
+          continue;
+        }
+        if (refusal.includes('unknown variant `read`') && batch.some((r) => r.kind === 'read')) {
+          // A daemon from before reads were reported: keep sending everything else.
+          this.readsRefused = true;
+          this.outbox = this.outbox.filter((r) => r.kind !== 'read');
           continue;
         }
         if (refusal.includes('unknown variant `lines`') && batch.some((r) => r.kind === 'lines')) {

@@ -5,7 +5,7 @@ the Hindsight daemon on your own computer.
 
 ## What it sends
 
-Three kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
+Four kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
 
 - **edit**: you typed in a file. Edits are batched per file and sent every 15 seconds while
   you type, on save, and when VS Code loses focus. Each report says how many **keystrokes**
@@ -17,6 +17,12 @@ Three kinds of report, to `POST http://127.0.0.1:5292/v1/editor`:
 - **review**: a diff (Source Control, or one the agent opened) was on screen for 15
   seconds with VS Code focused, and you scrolled or clicked in it. Each diff counts once;
   if the agent changes the file, the new diff counts again.
+- **read**: a file (not a diff) was on screen for 15 seconds with VS Code focused, and you
+  scrolled or clicked in it. Many agents show their changes outside a diff (Cursor's inline
+  Keep/Undo, Antigravity's review, or simply the edited file), so reading a file an agent
+  edited counts as reviewing it. The daemon checks: only if an agent edited that file since
+  you last reviewed it does it record a review. Otherwise it records nothing. Each version
+  of a file is reported once.
 - **lines**: the lines you typed, so a commit can tell your lines from the agent's ("Code by
   you" on the dashboard). The extension follows every line of a file you type in, as lines
   above it come and go, and keeps count of how many of its characters you typed and how many
@@ -42,6 +48,9 @@ mistaken for you. A held-down key counts 3 times, not 30 times a second.
   (the git repo's folder name, or the workspace folder's) and the language from it, and
   stores only a keyed hash of the path. Nothing leaves your computer that a WakaTime
   heartbeat wouldn't carry; less, in fact.
+- **A file you read goes to the daemon only to check it against the agent's edits.** The
+  daemon remembers, for a day, a keyed hash of each file an agent edited, and forgets it
+  once you've reviewed it. A file no agent touched leaves no trace.
 - To tell diffs apart, the extension hashes both sides locally. That hash is never sent.
 
 ## Install

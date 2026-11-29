@@ -5,9 +5,11 @@ import type { Counts } from './typing';
 
 export interface Report {
   /** `lines`: the text of lines you typed (see `LineTracker`), which the daemon key-hashes
-   *  and keeps on this computer only, to tell your committed lines from the agent's. */
-  kind: 'edit' | 'review' | 'lines';
-  /** Unix ms: the last change in the batch, or when the review was done. */
+   *  and keeps on this computer only, to tell your committed lines from the agent's.
+   *  `read`: you spent a while reading a file (not a diff); the daemon counts it as a review
+   *  only if an agent edited the file since you last reviewed it. */
+  kind: 'edit' | 'review' | 'read' | 'lines';
+  /** Unix ms: the last change in the batch, or when the review or read was done. */
   ts: number;
   /** Absolute path, sent only to the daemon on this computer, which hashes it. */
   file?: string;
@@ -72,7 +74,8 @@ export class EditBatch {
   }
 }
 
-/** How long a diff must be on screen, with the window focused, to count as reviewed. */
+/** How long a diff (or a file) must be on screen, with the window focused, to count as
+ *  reviewed (or read). */
 export const REVIEW_DWELL_MS = 15_000;
 /** Diffs remembered as already reviewed. */
 const REVIEWED_MAX = 500;

@@ -173,6 +173,16 @@ impl Db {
         Ok(rows)
     }
 
+    /// Removes the keys starting with `prefix` whose value (a time, see [`Db::kv_set_ms`]) is
+    /// before `before`.
+    pub fn kv_delete_prefix_before(&self, prefix: &str, before: DateTime<Utc>) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM kv WHERE substr(key, 1, length(?1)) = ?1 AND CAST(value AS INTEGER) < ?2",
+            params![prefix, before.timestamp_millis()],
+        )?;
+        Ok(())
+    }
+
     pub fn kv_get_ms(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
         Ok(self
             .kv_get(key)?

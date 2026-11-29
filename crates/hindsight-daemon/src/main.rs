@@ -36,6 +36,7 @@ mod pictures;
 mod presence;
 mod profile;
 mod recap;
+mod review;
 mod sync;
 mod typing;
 mod wakatime;
@@ -314,6 +315,14 @@ fn emit(source: &str) -> Result<()> {
     }
     let mut events = hook::map_hook(&input, source.clone(), now, &hasher);
     events.splice(0..0, from_transcript);
+    // The agent edited files: reading one in the editor now counts as reviewing it.
+    if input.hook_event_name.as_deref() == Some("PostToolUse") {
+        if let (Some(tool), Some(ti)) = (&input.tool_name, &input.tool_input) {
+            for path in hook::edited_paths(tool, ti) {
+                review::note_agent_edit(&db, &hasher, path, input.cwd.as_deref(), now)?;
+            }
+        }
+    }
     let project = input.cwd.as_deref().and_then(hook::project_from_cwd);
 
     // A finished run: add the tokens it used. An agent with no transcript counts them itself

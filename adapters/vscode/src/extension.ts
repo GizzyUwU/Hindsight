@@ -1,10 +1,12 @@
-// The Hindsight extension: tells the daemon when you type in a file or review a diff, and
-// which lines you typed.
+// The Hindsight extension: tells the daemon when you type in a file, review a diff or spend
+// a while reading a file, and which lines you typed.
 //
 // It sends nothing else: no cursor moves, no file opens, no scrolling (the daemon already
-// sees that you're at the computer). The only text it sends is the lines you typed
-// yourself, to the daemon on this computer, which key-hashes them to count which committed
-// lines are yours and never stores or uploads the text. See README.md.
+// sees that you're at the computer). A file you read counts only if an agent edited it
+// since you last reviewed it; the daemon checks, and records nothing otherwise. The only
+// text it sends is the lines you typed yourself, to the daemon on this computer, which
+// key-hashes them to count which committed lines are yours and never stores or uploads the
+// text. See README.md.
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -110,6 +112,16 @@ function activeDiff(): { key: string; modified: vscode.Uri } | undefined {
   return { key, modified: input.modified };
 }
 
+/** The file on screen when it isn't a diff, keyed by its version, so the agent changing it
+ *  makes it a new read. */
+function activeFile(): { key: string; uri: vscode.Uri } | undefined {
+  const doc = vscode.window.activeTextEditor?.document;
+  if (!doc || filePath(doc.uri) === undefined) {
+    return undefined;
+  }
+  return { key: `${doc.uri.toString()}@${doc.version}`, uri: doc.uri };
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const out = vscode.window.createOutputChannel('Hindsight');
   const log = (line: string) => out.appendLine(`[${new Date().toISOString()}] ${line}`);
@@ -119,7 +131,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const counters = new Map<string, KeystrokeCounter>();
   const trackers = new Map<string, LineTracker>();
   const reviews = new ReviewTracker();
+  const reads = new ReviewTracker();
   let diffOnScreen: vscode.Uri | undefined;
+  let fileOnScreen: vscode.Uri | undefined;
   let lastFlush = Date.now();
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -215,11 +229,25 @@ export function activate(context: vscode.ExtensionContext): void {
     renderStatus();
   };
 
-  /** Re-read which diff is on screen and whether the window is focused. */
+  /** Re-read which diff or file is on screen and whether the window is focused. */
   const updateDiff = () => {
-    const diff = cfg.enabled && vscode.window.state.focused ? activeDiff() : undefined;
+    const shown = cfg.enabled && vscode.window.state.focused;
+    const diff = shown ? activeDiff() : undefined;
+    const file = shown && !diff ? activeFile() : undefined;
     diffOnScreen = diff?.modified;
-    reviews.show(diff?.key, Date.now());
+    fileOnScreen = file?.uri;
+    const now = Date.now();
+    reviews.show(diff?.key, now);
+    reads.show(file?.key, now);
+  };
+  /** Whether `doc` is the diff or file on screen, and so which tracker an interaction is
+   *  for. */
+  const onScreen = (doc: vscode.TextDocument) => {
+    const uri = doc.uri.toString();
+    if (diffOnScreen?.toString() === uri) {
+      return reviews;
+    }
+    return fileOnScreen?.toString() === uri ? reads : undefined;
   };
 
   context.subscriptions.push(
@@ -258,6 +286,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (tracker) {
         trackLines(tracker, e, typed);
       }
+      // The file on screen changed (you, or the agent rewriting it): reading it starts over.
+      if (fileOnScreen?.toString() === key) {
+        updateDiff();
+      }
     }),
 
     vscode.workspace.onDidCloseTextDocument((doc) => {
@@ -284,18 +316,10 @@ export function activate(context: vscode.ExtensionContext): void {
       renderStatus();
     }),
 
-    // Scrolling or clicking in the diff on screen: someone is reading it, not just
+    // Scrolling or clicking in the diff or file on screen: someone is reading it, not just
     // leaving it open.
-    vscode.window.onDidChangeTextEditorVisibleRanges((e) => {
-      if (diffOnScreen && e.textEditor.document.uri.toString() === diffOnScreen.toString()) {
-        reviews.interact();
-      }
-    }),
-    vscode.window.onDidChangeTextEditorSelection((e) => {
-      if (diffOnScreen && e.textEditor.document.uri.toString() === diffOnScreen.toString()) {
-        reviews.interact();
-      }
-    }),
+    vscode.window.onDidChangeTextEditorVisibleRanges((e) => onScreen(e.textEditor.document)?.interact()),
+    vscode.window.onDidChangeTextEditorSelection((e) => onScreen(e.textEditor.document)?.interact()),
 
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('hindsight')) {
@@ -328,6 +352,9 @@ export function activate(context: vscode.ExtensionContext): void {
         workspace: workspaceOf(diffOnScreen),
       });
     }
+    if (cfg.enabled && reads.check(now) !== undefined && fileOnScreen) {
+      report({ kind: 'read', ts: now, file: filePath(fileOnScreen), workspace: workspaceOf(fileOnScreen) });
+    }
     if (now - lastFlush >= FLUSH_MS) {
       flush();
     }
@@ -343,7 +370,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   updateDiff();
   void refreshStatus();
-  log(`watching edits and diff reviews; daemon ${daemon.baseUrl}`);
+  log(`watching edits, diff reviews and reads; daemon ${daemon.baseUrl}`);
 }
 
 export function deactivate(): void {}

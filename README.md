@@ -45,6 +45,9 @@ minimizing the agent closes the window immediately.
     keystrokes are a quick reply. Opening files or moving the cursor around only shows
     you're there, like scrolling.
   - A **diff review** counts once per diff, after 15 seconds on screen with some scrolling.
+    Reading a file the agent edited (15 seconds, with some scrolling, before the next
+    review of it) counts as reviewing its change, so reviews count where the agent shows
+    them inline (Cursor, Antigravity) or not at all.
   - **Reading** a finished result counts for as long as it takes to read, even without a
     contribution: about 4 output tokens per second, from 30 seconds up to 5 minutes.
 - **Effort** is Hands-on plus Watching. **Total** is Effort plus Unattended.
