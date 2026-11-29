@@ -58,40 +58,34 @@
 </script>
 
 <div class="st-stack">
-  <section class="st-card" aria-labelledby="share-h">
-    <div class="st-card-head">
-      <h2 id="share-h" class="st-card-title">Who sees what</h2>
-      <p class="st-card-sub">Your dashboard is always yours alone. These choose what leaves it.</p>
-    </div>
+  <section class="st-group" aria-labelledby="share-h">
+    <h2 id="share-h" class="st-group-title">Who sees what</h2>
+    <div class="st-card st-card--rows">
+      {#if isIn}
+        <div class="st-row">
+          <div class="st-row-text">
+            <span class="st-label" id="public-label">Public stats</span>
+            <span class="st-hint" id="public-hint">{#if p}Anyone can see your hours at <span class="mono">@{p.username}</span>.{:else}Anyone can see your hours.{/if}</span>
+          </div>
+          <div class="st-control">
+            <button type="button" role="switch" class="st-switch" aria-checked={p?.public_profile ?? false} aria-labelledby="public-label" aria-describedby="public-hint"
+              disabled={!p || publicBusy || !canAct} onclick={togglePublic}><span class="knob"></span></button>
+          </div>
+        </div>
+        {#if publicError}<p class="st-status st-status--error" role="alert">{publicError}</p>{/if}
+      {/if}
 
-    {#if isIn}
       <div class="st-row">
         <div class="st-row-text">
-          <span class="st-label" id="public-label">Public stats</span>
-          <span class="st-hint" id="public-hint">
-            Anyone can look up your hours and what you’re working on now by your username{#if p}, <span class="mono">@{p.username}</span>{/if}: for leaderboards and stat badges. Off, only you see them.
-          </span>
+          <span class="st-label" id="pictures-label">Upload snapshot pictures</span>
+          <span class="st-hint" id="pictures-hint">Off, only proof of each picture leaves this computer.</span>
         </div>
         <div class="st-control">
-          <button type="button" role="switch" class="st-switch" aria-checked={p?.public_profile ?? false} aria-labelledby="public-label" aria-describedby="public-hint"
-            disabled={!p || publicBusy || !canAct} onclick={togglePublic}><span class="knob"></span></button>
+          <button type="button" role="switch" class="st-switch" aria-checked={settings.upload_pictures} aria-labelledby="pictures-label" aria-describedby="pictures-hint"
+            disabled={picturesBusy} onclick={togglePictures}><span class="knob"></span></button>
         </div>
       </div>
-      {#if publicError}<p class="st-status st-status--error" role="alert">{publicError}</p>{/if}
-    {/if}
-
-    <div class="st-row">
-      <div class="st-row-text">
-        <span class="st-label" id="pictures-label">Upload snapshot pictures</span>
-        <span class="st-hint" id="pictures-hint">
-          Off, pictures stay on this computer and only proof of each one is sent. Verify a picture from Snapshots to show it later.
-        </span>
-      </div>
-      <div class="st-control">
-        <button type="button" role="switch" class="st-switch" aria-checked={settings.upload_pictures} aria-labelledby="pictures-label" aria-describedby="pictures-hint"
-          disabled={picturesBusy} onclick={togglePictures}><span class="knob"></span></button>
-      </div>
+      {#if picturesError}<p class="st-status st-status--error" role="alert">{picturesError}</p>{/if}
     </div>
-    {#if picturesError}<p class="st-status st-status--error" role="alert">{picturesError}</p>{/if}
   </section>
 </div>

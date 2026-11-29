@@ -154,9 +154,6 @@
   const platformName = (p: string) =>
     ({ windows: 'Windows', macos: 'macOS', linux: 'Linux' })[p] ?? 'Computer';
 
-  const added = (iso: string) =>
-    new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-
   function seen(d: Device): string {
     if (d.this_device) return 'Active now';
     if (!d.last_seen_at) return 'Never synced';
@@ -207,124 +204,121 @@
 {/snippet}
 
 <div class="st-stack">
-  <section class="st-card" aria-labelledby="this-h">
-    <div class="this-head">
-      <span class="st-glyph">{@render glyph(thisDevice?.platform ?? (/Mac/i.test(navigator.userAgent) ? 'macos' : 'windows'))}</span>
-      <div class="st-row-text">
-        <h2 id="this-h" class="st-card-title">{thisDevice?.name ?? 'This computer'}</h2>
-        <p class="st-hint">
-          {#if !canAct}The tracker isn’t running.{:else if isIn}Counting your hours{#if lastSync}, synced {lastSync}{/if}.{:else}Not signed in, so nothing is counted yet.{/if}
-        </p>
-      </div>
-    </div>
-
-    <dl class="facts">
-      <div><dt>App</dt><dd class="mono">{appVersion ?? '–'}</dd></div>
-      <div><dt>Tracker</dt><dd class="mono">{trackerVersion ?? '–'}</dd></div>
-      <div><dt>Waiting to upload</dt><dd class="mono">{pending}</dd></div>
-    </dl>
-
-    {#if isIn}
-      <div class="st-row">
+  <section class="st-group" aria-labelledby="this-h">
+    <h2 id="this-h" class="st-group-title">This computer</h2>
+    <div class="st-card st-card--rows">
+      <div class="this-head">
+        <span class="st-glyph">{@render glyph(thisDevice?.platform ?? (/Mac/i.test(navigator.userAgent) ? 'macos' : 'windows'))}</span>
         <div class="st-row-text">
-          <span class="st-label">Sync</span>
-          <span class="st-hint">Uploads happen every few minutes on their own.</span>
-        </div>
-        <div class="st-control">
-          {#if syncNote}<span class="st-status" class:st-status--error={syncNote.error} role="status">{syncNote.text}</span>{/if}
-          <button class="btn" type="button" disabled={!canAct || syncing} onclick={runSync}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+          <span class="st-label">{thisDevice?.name ?? 'This computer'}</span>
+          <span class="st-hint">
+            {#if !canAct}The tracker isn’t running{:else if isIn}Counting{#if lastSync}, synced {lastSync}{/if}{:else}Not signed in{/if}
+          </span>
         </div>
       </div>
-    {/if}
 
-    {#if startAtLogin !== null}
       <div class="st-row">
-        <div class="st-row-text">
+        <span class="st-label">Version</span>
+        <span class="st-value">App <span class="mono">{appVersion ?? '–'}</span><span class="sep" aria-hidden="true">·</span>Tracker <span class="mono">{trackerVersion ?? '–'}</span></span>
+      </div>
+
+      {#if isIn}
+        <div class="st-row">
+          <div class="st-row-text">
+            <span class="st-label">Sync</span>
+            {#if pending > 0}<span class="st-hint">{pending} waiting to upload</span>{/if}
+          </div>
+          <div class="st-control">
+            {#if syncNote}<span class="st-status" class:st-status--error={syncNote.error} role="status">{syncNote.text}</span>{/if}
+            <button class="btn btn--sm" type="button" disabled={!canAct || syncing} onclick={runSync}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+          </div>
+        </div>
+      {/if}
+
+      {#if startAtLogin !== null}
+        <div class="st-row">
           <span class="st-label" id="login-label">Start at login</span>
-          <span class="st-hint" id="login-hint">Hindsight opens in the tray when you sign in to your computer.</span>
+          <div class="st-control">
+            <button type="button" role="switch" class="st-switch" aria-checked={startAtLogin} aria-labelledby="login-label" disabled={startBusy} onclick={toggleStart}><span class="knob"></span></button>
+          </div>
         </div>
-        <div class="st-control">
-          <button type="button" role="switch" class="st-switch" aria-checked={startAtLogin} aria-labelledby="login-label" aria-describedby="login-hint" disabled={startBusy} onclick={toggleStart}><span class="knob"></span></button>
-        </div>
-      </div>
-    {/if}
-    {#if startError}<p class="st-status st-status--error" role="alert">{startError}</p>{/if}
+      {/if}
+      {#if startError}<p class="st-status st-status--error" role="alert">{startError}</p>{/if}
+    </div>
   </section>
 
-  {#if isIn}
-    <section class="st-card" aria-labelledby="devices-h">
-      <div class="st-card-head">
-        <h2 id="devices-h" class="st-card-title">Your computers</h2>
-        <p class="st-card-sub">Every computer signed in to your account. Their hours add up to one total.</p>
-      </div>
+  <section class="st-group" aria-labelledby="devices-h">
+    <h2 id="devices-h" class="st-group-title">Your computers</h2>
+    <div class="st-card st-card--rows">
+      {#if isIn}
+        {#if devicesError}
+          <p class="st-status st-status--error list-note" role="alert">{devicesError}</p>
+        {:else if devices === null}
+          <p class="st-status list-note" role="status">{canAct ? 'Loading your computers…' : 'Start the tracker to see your computers.'}</p>
+        {:else}
+          <ul class="devices">
+            {#each devices as d (d.id)}
+              <li class="device">
+                <span class="st-glyph">{@render glyph(d.platform)}</span>
 
-      {#if devicesError}
-        <p class="st-status st-status--error" role="alert">{devicesError}</p>
-      {:else if devices === null}
-        <p class="st-status" role="status">{canAct ? 'Loading your computers…' : 'Start the tracker to see your computers.'}</p>
-      {:else}
-        <ul class="devices">
-          {#each devices as d (d.id)}
-            <li class="device">
-              <span class="st-glyph">{@render glyph(d.platform)}</span>
-
-              {#if renaming === d.id}
-                <form class="rename" onsubmit={(e) => saveRename(e, d)}>
-                  <label class="visually-hidden" for="rename-{d.id}">Name for {d.name}</label>
-                  <span class="st-input" data-invalid={rowError?.id === d.id}>
-                    <input id="rename-{d.id}" bind:this={renameInput} bind:value={renameValue} maxlength="64" autocomplete="off"
-                      onkeydown={(e) => e.key === 'Escape' && (renaming = null)} />
-                  </span>
-                  <button class="btn btn--primary btn--sm" type="submit" disabled={renameBusy}>Save name</button>
-                  <button class="btn btn--quiet btn--sm" type="button" disabled={renameBusy} onclick={() => (renaming = null)}>Cancel</button>
-                </form>
-              {:else}
-                <div class="st-row-text">
-                  <span class="device-name">
-                    <span class="name-text">{d.name}</span>
-                    {#if d.this_device}<span class="st-pill st-pill--accent">This computer</span>{/if}
-                  </span>
-                  <span class="st-hint">{platformName(d.platform)} · {seen(d)} · Added {added(d.created_at)}</span>
-                </div>
-                <div class="device-actions">
-                  <button class="btn btn--quiet btn--sm" type="button" onclick={() => startRename(d)} aria-label="Rename {d.name}">Rename</button>
-                  {#if !d.this_device}
-                    <button class="btn btn--sm" type="button" onclick={() => { confirming = d.id; rowError = null; }} aria-label="Sign out {d.name}">Sign out</button>
-                  {/if}
-                </div>
-              {/if}
-
-              {#if confirming === d.id}
-                <div class="st-panel device-panel" role="group" aria-labelledby="revoke-{d.id}">
-                  <p id="revoke-{d.id}" class="st-panel-title">Sign out {d.name}?</p>
-                  <p class="st-hint">Its hours stay on your account. It stops counting until someone signs in on it again.</p>
-                  <div class="st-panel-actions">
-                    <button class="btn btn--danger" type="button" disabled={revoking} onclick={() => revoke(d)}>{revoking ? 'Signing out…' : 'Sign it out'}</button>
-                    <button class="btn" type="button" disabled={revoking} onclick={() => (confirming = null)}>Cancel</button>
+                {#if renaming === d.id}
+                  <form class="rename" onsubmit={(e) => saveRename(e, d)}>
+                    <label class="visually-hidden" for="rename-{d.id}">Name for {d.name}</label>
+                    <span class="st-input" data-invalid={rowError?.id === d.id}>
+                      <input id="rename-{d.id}" bind:this={renameInput} bind:value={renameValue} maxlength="64" autocomplete="off"
+                        onkeydown={(e) => e.key === 'Escape' && (renaming = null)} />
+                    </span>
+                    <button class="btn btn--primary btn--sm" type="submit" disabled={renameBusy}>Save name</button>
+                    <button class="btn btn--quiet btn--sm" type="button" disabled={renameBusy} onclick={() => (renaming = null)}>Cancel</button>
+                  </form>
+                {:else}
+                  <div class="st-row-text">
+                    <span class="device-name">
+                      <span class="name-text">{d.name}</span>
+                      {#if d.this_device}<span class="st-pill st-pill--accent">This computer</span>{/if}
+                    </span>
+                    <span class="st-hint">{platformName(d.platform)} · {seen(d)}</span>
                   </div>
-                </div>
-              {/if}
+                  <div class="device-actions">
+                    <button class="btn btn--quiet btn--sm" type="button" onclick={() => startRename(d)} aria-label="Rename {d.name}">Rename</button>
+                    {#if !d.this_device}
+                      <button class="btn btn--sm" type="button" onclick={() => { confirming = d.id; rowError = null; }} aria-label="Sign out {d.name}">Sign out</button>
+                    {/if}
+                  </div>
+                {/if}
 
-              {#if rowError?.id === d.id}<p class="st-field-error device-error" role="alert">{rowError.text}</p>{/if}
-            </li>
-          {/each}
-        </ul>
+                {#if confirming === d.id}
+                  <div class="st-panel device-panel" role="group" aria-labelledby="revoke-{d.id}">
+                    <p id="revoke-{d.id}" class="st-panel-title">Sign out {d.name}?</p>
+                    <p class="st-hint">Its hours stay on your account.</p>
+                    <div class="st-panel-actions">
+                      <button class="btn btn--danger" type="button" disabled={revoking} onclick={() => revoke(d)}>{revoking ? 'Signing out…' : 'Sign it out'}</button>
+                      <button class="btn" type="button" disabled={revoking} onclick={() => (confirming = null)}>Cancel</button>
+                    </div>
+                  </div>
+                {/if}
+
+                {#if rowError?.id === d.id}<p class="st-field-error device-error" role="alert">{rowError.text}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
       {/if}
-    </section>
-  {/if}
 
-  <section class="st-card download" aria-labelledby="dl-h">
-    <div class="st-row-text">
-      <h2 id="dl-h" class="st-card-title">Add another computer</h2>
-      <p class="st-card-sub">Install Hindsight on every computer you code on and sign in with the same account. For Windows, macOS and Linux.</p>
+      <div class="st-row">
+        <div class="st-row-text">
+          <span class="st-label">Add another computer</span>
+          <span class="st-hint">Windows, macOS and Linux</span>
+        </div>
+        <div class="st-control">
+          <button class="btn btn--primary btn--sm" type="button" onclick={download}>
+            <svg class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></svg>
+            Download
+          </button>
+        </div>
+      </div>
+      {#if downloadError}<p class="st-status st-status--error" role="alert">{downloadError}</p>{/if}
     </div>
-    <div class="st-control">
-      <button class="btn btn--primary" type="button" onclick={download}>
-        <svg class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></svg>
-        Download Hindsight
-      </button>
-    </div>
-    {#if downloadError}<p class="st-status st-status--error" role="alert">{downloadError}</p>{/if}
   </section>
 </div>
 
@@ -333,38 +327,17 @@
     display: flex;
     align-items: center;
     gap: var(--s-4);
-    padding-bottom: var(--s-4);
+    min-height: 72px;
+    padding: 14px 0;
   }
 
-  .facts {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--s-3);
-    margin: 0 0 var(--s-4);
+  .sep {
+    margin: 0 8px;
+    color: var(--faint);
   }
 
-  .facts > div {
-    display: grid;
-    gap: 2px;
-    padding: 12px 14px;
-    border-radius: 12px;
-    background: var(--raised);
-  }
-
-  .facts dt {
-    font-size: 13px;
-    color: var(--muted);
-  }
-
-  .facts dd {
-    margin: 0;
-    font-size: 15px;
-  }
-
-  @container (max-width: 480px) {
-    .facts {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  .list-note {
+    padding: 18px 0;
   }
 
   .devices {
@@ -380,12 +353,13 @@
     grid-template-columns: 44px minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--s-2) var(--s-4);
+    min-height: 72px;
     padding: 14px 0;
     border-top: 1px solid var(--line);
   }
 
-  .device:last-child {
-    padding-bottom: 0;
+  .device:first-child {
+    border-top: 0;
   }
 
   .device-name {
@@ -444,29 +418,8 @@
     }
   }
 
-  .download {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--s-4) var(--s-6);
-  }
-
-  .download .st-row-text {
-    gap: 4px;
-  }
-
-  @container (max-width: 560px) {
-    .download {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .download .st-control {
-      justify-content: flex-start;
-    }
-  }
-
   .dl-icon {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
   }
 </style>

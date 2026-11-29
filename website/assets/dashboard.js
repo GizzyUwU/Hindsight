@@ -288,7 +288,7 @@ if (profileForm) {
   const fieldError = (name, text) => {
     const note = document.getElementById(`st-${name}-note`);
     const box = input(name).closest('.ds-st-input');
-    if (note && note.dataset.note) { note.textContent = text || note.dataset.note; note.classList.toggle('is-error', !!text); }
+    if (note && note.dataset.note !== undefined) { note.textContent = text || note.dataset.note; note.classList.toggle('is-error', !!text); }
     box?.setAttribute('data-invalid', text ? 'true' : 'false');
     input(name).setAttribute('aria-invalid', text ? 'true' : 'false');
   };

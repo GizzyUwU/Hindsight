@@ -20,37 +20,35 @@
 </script>
 
 <div class="st-stack">
-  <section class="st-card" aria-labelledby="theme-h">
-    <div class="st-card-head">
-      <h2 id="theme-h" class="st-card-title">Theme</h2>
-      <p class="st-card-sub">For the dashboard and Byte on this computer. System follows your computer’s light and dark setting as it changes.</p>
-    </div>
-
-    <div class="themes" role="radiogroup" aria-labelledby="theme-h" tabindex="-1" onkeydown={onKey}>
-      {#each choices as c (c.id)}
-        {@const on = theme.choice === c.id}
-        <button
-          id="theme-{c.id}"
-          type="button"
-          role="radio"
-          class="theme"
-          aria-checked={on}
-          tabindex={on ? 0 : -1}
-          onclick={() => setTheme(c.id)}
-        >
-          <span class="shot shot--{c.id}" aria-hidden="true">
-            <!-- A small drawing of the app in that theme: the sidebar, a title, a card with bars. -->
-            <span class="half half--light"><span class="mini"><span class="m-side"><i></i><i></i><i></i></span><span class="m-main"><b></b><span class="m-card"><em style="height:40%"></em><em style="height:70%"></em><em style="height:55%"></em><em class="a" style="height:85%"></em><em style="height:35%"></em></span></span></span></span>
-            {#if c.id !== 'light'}
-              <span class="half half--dark"><span class="mini"><span class="m-side"><i></i><i></i><i></i></span><span class="m-main"><b></b><span class="m-card"><em style="height:40%"></em><em style="height:70%"></em><em style="height:55%"></em><em class="a" style="height:85%"></em><em style="height:35%"></em></span></span></span></span>
-            {/if}
-          </span>
-          <span class="theme-label">
-            <span class="radio" aria-hidden="true"></span>
-            {c.label}
-          </span>
-        </button>
-      {/each}
+  <section class="st-group" aria-labelledby="theme-h">
+    <h2 id="theme-h" class="st-group-title">Theme</h2>
+    <div class="st-card">
+      <div class="themes" role="radiogroup" aria-labelledby="theme-h" tabindex="-1" onkeydown={onKey}>
+        {#each choices as c (c.id)}
+          {@const on = theme.choice === c.id}
+          <button
+            id="theme-{c.id}"
+            type="button"
+            role="radio"
+            class="theme"
+            aria-checked={on}
+            tabindex={on ? 0 : -1}
+            onclick={() => setTheme(c.id)}
+          >
+            <span class="shot shot--{c.id}" aria-hidden="true">
+              <!-- A small drawing of the app in that theme: the sidebar, a title, a card with bars. -->
+              <span class="half half--light"><span class="mini"><span class="m-side"><i></i><i></i><i></i></span><span class="m-main"><b></b><span class="m-card"><em style="height:40%"></em><em style="height:70%"></em><em style="height:55%"></em><em class="a" style="height:85%"></em><em style="height:35%"></em></span></span></span></span>
+              {#if c.id !== 'light'}
+                <span class="half half--dark"><span class="mini"><span class="m-side"><i></i><i></i><i></i></span><span class="m-main"><b></b><span class="m-card"><em style="height:40%"></em><em style="height:70%"></em><em style="height:55%"></em><em class="a" style="height:85%"></em><em style="height:35%"></em></span></span></span></span>
+              {/if}
+            </span>
+            <span class="theme-label">
+              <span class="radio" aria-hidden="true"></span>
+              {c.label}
+            </span>
+          </button>
+        {/each}
+      </div>
     </div>
   </section>
 </div>

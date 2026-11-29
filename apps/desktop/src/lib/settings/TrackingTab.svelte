@@ -73,69 +73,64 @@
 </script>
 
 <div class="st-stack">
-  <section class="st-card" aria-labelledby="byte-h">
-    <div class="st-card-head">
-      <h2 id="byte-h" class="st-card-title">Byte</h2>
-      <p class="st-card-sub">Byte pops up in the corner of your screen to check in while you work.</p>
-    </div>
-
-    <div class="st-row">
-      <div class="st-row-text">
-        <span class="st-label" id="snooze-label">Snooze Byte{#if snoozedUntil}<span class="st-aside">until {snoozedUntil}</span>{/if}</span>
-        <span class="st-hint">No check-ins from Byte for a while.</span>
-      </div>
-      <div class="st-control">
-        <div class="segmented" role="group" aria-labelledby="snooze-label">
-          {#each [30, 60, 120] as m (m)}
-            <button type="button" aria-pressed="false" onclick={() => snooze(m)} disabled={snoozing !== null || !canAct}>
-              {snoozing === m ? '…' : m < 60 ? `${m} min` : `${m / 60} h`}
-            </button>
-          {/each}
+  <section class="st-group" aria-labelledby="byte-h">
+    <h2 id="byte-h" class="st-group-title">Byte</h2>
+    <div class="st-card st-card--rows">
+      <div class="st-row">
+        <div class="st-row-text">
+          <span class="st-label" id="snooze-label">Snooze check-ins</span>
+          {#if snoozedUntil}<span class="st-hint">Quiet until {snoozedUntil}</span>{/if}
+        </div>
+        <div class="st-control">
+          <div class="segmented" role="group" aria-labelledby="snooze-label">
+            {#each [30, 60, 120] as m (m)}
+              <button type="button" aria-pressed="false" onclick={() => snooze(m)} disabled={snoozing !== null || !canAct}>
+                {snoozing === m ? '…' : m < 60 ? `${m} min` : `${m / 60} h`}
+              </button>
+            {/each}
+          </div>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="st-card" aria-labelledby="numbers-h">
-    <div class="st-card-head">
-      <h2 id="numbers-h" class="st-card-title">Your numbers</h2>
-      <p class="st-card-sub">What your dashboard works out from the hours it counts.</p>
+  <section class="st-group" aria-labelledby="numbers-h">
+    <h2 id="numbers-h" class="st-group-title">Dashboard</h2>
+    <div class="st-card st-card--rows">
+      <form class="st-row" onsubmit={savePlan}>
+        <div class="st-row-text">
+          <label class="st-label" for="plan">Claude plan, per month</label>
+          <span class="st-hint">Weighed against your agent’s use at API prices.</span>
+        </div>
+        <div class="st-control">
+          <span class="st-input plan">
+            <span class="st-prefix" aria-hidden="true">$</span>
+            <input
+              id="plan"
+              class="mono"
+              inputmode="decimal"
+              placeholder="20"
+              autocomplete="off"
+              value={planShown}
+              oninput={(e) => { planTouched = true; planSaved = false; planInput = e.currentTarget.value; }}
+            />
+          </span>
+          <button class="btn" type="submit" disabled={saving || !planTouched}>{planSaved ? 'Saved' : 'Save'}</button>
+        </div>
+      </form>
+
+      <div class="st-row">
+        <div class="st-row-text">
+          <span class="st-label" id="summaries-label">Day summaries</span>
+        </div>
+        <div class="st-control">
+          <button type="button" role="switch" class="st-switch" aria-checked={settings.summaries} aria-labelledby="summaries-label" disabled={saving}
+            onclick={() => save({ ...settings, summaries: !settings.summaries })}><span class="knob"></span></button>
+        </div>
+      </div>
+
+      {#if error}<p class="st-status st-status--error" role="alert">{error}</p>{/if}
     </div>
-
-    <form class="st-row" onsubmit={savePlan}>
-      <div class="st-row-text">
-        <label class="st-label" for="plan">Claude plan, per month</label>
-        <span class="st-hint">Compares what your agent used at API prices with what you pay.</span>
-      </div>
-      <div class="st-control">
-        <span class="st-input plan">
-          <span class="st-prefix" aria-hidden="true">$</span>
-          <input
-            id="plan"
-            class="mono"
-            inputmode="decimal"
-            placeholder="20"
-            autocomplete="off"
-            value={planShown}
-            oninput={(e) => { planTouched = true; planSaved = false; planInput = e.currentTarget.value; }}
-          />
-        </span>
-        <button class="btn" type="submit" disabled={saving || !planTouched}>{planSaved ? 'Saved' : 'Save'}</button>
-      </div>
-    </form>
-
-    <div class="st-row">
-      <div class="st-row-text">
-        <span class="st-label" id="summaries-label">Day summaries</span>
-        <span class="st-hint" id="summaries-hint">A few lines on what you worked on, under each day.</span>
-      </div>
-      <div class="st-control">
-        <button type="button" role="switch" class="st-switch" aria-checked={settings.summaries} aria-labelledby="summaries-label" aria-describedby="summaries-hint" disabled={saving}
-          onclick={() => save({ ...settings, summaries: !settings.summaries })}><span class="knob"></span></button>
-      </div>
-    </div>
-
-    {#if error}<p class="st-status st-status--error" role="alert">{error}</p>{/if}
   </section>
 </div>
 

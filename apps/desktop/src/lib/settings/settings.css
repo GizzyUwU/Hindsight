@@ -1,14 +1,32 @@
 /*
- * Settings: the pieces every tab shares. Flat surface cards (no borders or shadows, as the rest
- * of the app), rows split by hairlines inside them, visible labels above every field, errors
- * under their field. Tokens only, so the dark theme comes for free.
+ * Settings: the pieces every tab shares. Each group is a title above a flat surface card (no
+ * borders or shadows, as the rest of the app); the card holds only settings, rows split by
+ * hairlines. Visible labels above every field, errors under their field. Tokens only, so the
+ * dark theme comes for free.
  */
 
 .st-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--s-5);
+  gap: var(--s-6);
   container-type: inline-size;
+}
+
+/* ---- a group: its title outside, then the card ---- */
+
+.st-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.st-group-title {
+  padding: 0 2px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--ink);
 }
 
 /* ---- a card ---- */
@@ -21,48 +39,42 @@
   background: var(--surface);
 }
 
-.st-card-head {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-bottom: var(--s-4);
-}
-
-.st-card-title {
-  font-size: 17px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-}
-
-.st-card-sub {
-  max-width: 60ch;
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--muted);
+/* A card of rows: the rows carry their own air. */
+.st-card--rows {
+  padding-block: 4px;
 }
 
 /* ---- rows inside a card ---- */
 
+/* Label left, control right; a control too wide for the line wraps under its label. */
 .st-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--s-3) var(--s-6);
-  min-height: 64px;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-6);
+  min-height: 60px;
   padding: 12px 0;
   margin: 0;
   border-top: 1px solid var(--line);
 }
 
-.st-row:last-child {
-  padding-bottom: 0;
+.st-row:first-child {
+  border-top: 0;
 }
 
 .st-row-text {
   display: grid;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
+}
+
+.st-row > .st-row-text {
+  flex: 1 1 200px;
+}
+
+.st-row > .st-control {
+  margin-left: auto;
 }
 
 .st-label {
@@ -85,6 +97,11 @@
   color: var(--muted);
 }
 
+.st-value {
+  font-size: 14px;
+  color: var(--muted);
+}
+
 .st-control {
   display: flex;
   align-items: center;
@@ -92,15 +109,19 @@
   gap: var(--s-3);
 }
 
-@container (max-width: 560px) {
-  .st-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
+/* A segmented control on a card needs its own track to show. */
+.st-card .segmented {
+  background: var(--raised);
+}
 
-  .st-control {
-    justify-content: flex-start;
-    flex-wrap: wrap;
-  }
+/* An error under a row, inside the card. */
+.st-row + .st-status,
+.st-card--rows > .st-status {
+  padding-bottom: 12px;
+}
+
+.st-control {
+  flex-wrap: wrap;
 }
 
 /* ---- fields ---- */

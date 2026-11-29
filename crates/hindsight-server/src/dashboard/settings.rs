@@ -95,8 +95,8 @@ fn profile(v: &Viewer) -> String {
         .username_locked_until
         .map(|t| t.format("%-d %B").to_string());
     let username_hint = match &locked {
-        Some(d) => format!("You changed it recently. You can change it again on {d}."),
-        None => "Lowercase letters, numbers, - and _. You can change it once every 30 days.".into(),
+        Some(d) => format!("You can change it again on {d}."),
+        None => "Once every 30 days.".into(),
     };
     let display = esc(p.display_name.as_deref().unwrap_or_default());
     let username = esc(&p.username);
@@ -115,25 +115,25 @@ fn profile(v: &Viewer) -> String {
   <div class="ds-st-who__text"><h2 id="st-who" class="ds-st-who__name">{name}</h2><p class="ds-st-who__meta">{meta}</p></div>
   <form method="post" action="/auth/logout"><button type="submit" class="btn btn--secondary">Sign out</button></form>
 </section>
+<section class="ds-st-group" aria-labelledby="st-details"><h2 id="st-details" class="ds-st-group__title">Your details</h2>
 <form class="ds-card ds-st-form" data-profile-form novalidate aria-labelledby="st-details"
   data-initial-display_name="{display}" data-initial-username="{username}" data-initial-country="{country}" data-initial-timezone="{tz}">
-  <div class="ds-st-head"><h2 id="st-details" class="ds-card__title ds-card__title--sm">Your details</h2><p class="ds-sub ds-sub--body">How you show up on your dashboard, here and in the app.</p></div>
   <div class="ds-st-fields">
     <div class="ds-st-field"><label for="st-display_name">Display name</label>
       <span class="ds-st-input"><input id="st-display_name" name="display_name" value="{display}" maxlength="60" autocomplete="nickname" placeholder="{username}" aria-describedby="st-display_name-note"></span>
-      <span class="ds-st-note" id="st-display_name-note" data-note="Left empty, your username shows instead.">Left empty, your username shows instead.</span></div>
+      <span class="ds-st-note" id="st-display_name-note" data-note=""></span></div>
     <div class="ds-st-field"><label for="st-username">Username</label>
       <span class="ds-st-input"{disabled_attr}><span class="ds-st-prefix" aria-hidden="true">@</span><input id="st-username" class="mono" name="username" value="{username}" maxlength="32" autocomplete="username" autocapitalize="none" spellcheck="false"{disabled} aria-describedby="st-username-note"></span>
       <span class="ds-st-note" id="st-username-note" data-note="{hint}">{hint}</span></div>
     <div class="ds-st-field"><label for="st-country">Country</label>
       <span class="ds-st-input"><select id="st-country" name="country" data-fill="countries" data-value="{country}"><option value="">Not set</option>{country_option}</select>{CHEVRON_DOWN}</span></div>
     <div class="ds-st-field"><label for="st-timezone">Time zone</label>
-      <span class="ds-st-input"><select id="st-timezone" name="timezone" data-fill="zones" data-value="{tz}" aria-describedby="st-timezone-note"><option value="">Your browser’s, wherever you are</option>{tz_option}</select>{CHEVRON_DOWN}</span>
-      <span class="ds-st-note" id="st-timezone-note">Your days on this dashboard start and end here.</span>
+      <span class="ds-st-input"><select id="st-timezone" name="timezone" data-fill="zones" data-value="{tz}"><option value="">Your browser’s, wherever you are</option>{tz_option}</select>{CHEVRON_DOWN}</span>
       <button type="button" class="ds-st-linkbtn" data-use-zone hidden>Use this browser’s</button></div>
   </div>
   <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary" data-save disabled>Save changes</button></div>
-</form>"#,
+</form>
+</section>"#,
         avatar = avatar(v, true),
         name = esc(&v.name),
         hint = esc(&username_hint),
@@ -163,9 +163,8 @@ fn theme_choice(id: &str, label: &str) -> String {
 
 fn appearance() -> String {
     format!(
-        r#"<section class="ds-card" aria-labelledby="st-theme">
-  <div class="ds-st-head"><h2 id="st-theme" class="ds-card__title ds-card__title--sm">Theme</h2><p class="ds-sub ds-sub--body">For this dashboard in this browser; the app has its own. System follows your computer’s light and dark setting as it changes.</p></div>
-  <fieldset class="ds-st-themes"><legend class="sr-only">Theme</legend>{}{}{}</fieldset>
+        r#"<section class="ds-st-group" aria-labelledby="st-theme"><h2 id="st-theme" class="ds-st-group__title">Theme</h2>
+  <div class="ds-card"><fieldset class="ds-st-themes"><legend class="sr-only">Theme</legend>{}{}{}</fieldset></div>
 </section>"#,
         theme_choice("light", "Light"),
         theme_choice("dark", "Dark"),
@@ -207,29 +206,26 @@ fn setup(v: &Viewer, devices: &[DeviceRow]) -> String {
             rows,
             r#"<li class="ds-st-device" data-device="{id}">
   <span class="ds-st-glyph">{icon}</span>
-  <div class="ds-st-device__text"><span class="ds-st-device__name" data-device-name>{name}</span><span class="ds-sub">{platform} · {seen} · Added {added}</span></div>
+  <div class="ds-st-device__text"><span class="ds-st-device__name" data-device-name>{name}</span><span class="ds-sub">{platform} · {seen}</span></div>
   <div class="ds-st-device__actions" data-device-actions><button type="button" class="btn btn--secondary btn--sm" data-rename-open aria-label="Rename {name}">Rename</button><button type="button" class="btn btn--secondary btn--sm" data-revoke-open aria-label="Sign out {name}">Sign out</button></div>
   <form class="ds-st-rename" data-rename hidden><label class="sr-only" for="rn-{id}">Name for {name}</label><span class="ds-st-input"><input id="rn-{id}" value="{name}" maxlength="64" autocomplete="off"></span><button type="submit" class="btn btn--primary btn--sm">Save name</button><button type="button" class="btn btn--secondary btn--sm" data-rename-cancel>Cancel</button></form>
-  <div class="ds-st-panel" data-revoke hidden><p class="ds-st-panel__title">Sign out {name}?</p><p class="ds-sub ds-sub--body">Its hours stay on your account. It stops counting until someone signs in on it again.</p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-revoke-yes>Sign it out</button><button type="button" class="btn btn--secondary btn--sm" data-revoke-no>Cancel</button></div></div>
+  <div class="ds-st-panel" data-revoke hidden><p class="ds-st-panel__title">Sign out {name}?</p><p class="ds-sub ds-sub--body">Its hours stay on your account.</p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-revoke-yes>Sign it out</button><button type="button" class="btn btn--secondary btn--sm" data-revoke-no>Cancel</button></div></div>
   <p class="ds-st-error" data-row-error role="alert" hidden></p>
 </li>"#,
             seen = seen(v.now, d.last_seen_at),
-            added = d.created_at.format("%-d %b %Y"),
         );
     }
     let list = if devices.is_empty() {
-        r#"<p class="ds-sub ds-sub--body">No computer is signed in yet. Install the app and sign in there with this same account.</p>"#.to_string()
+        r#"<p class="ds-st-empty">No computer signed in yet.</p>"#.to_string()
     } else {
         format!(r#"<ul class="ds-st-devices">{rows}</ul>"#)
     };
     format!(
-        r#"<section class="ds-card" aria-labelledby="st-devices">
-  <div class="ds-st-head"><h2 id="st-devices" class="ds-card__title ds-card__title--sm">Your computers</h2><p class="ds-sub ds-sub--body">Every computer signed in to your account. Their hours add up to one total.</p></div>
+        r#"<section class="ds-st-group" aria-labelledby="st-devices"><h2 id="st-devices" class="ds-st-group__title">Your computers</h2>
+  <div class="ds-card ds-card--rows">
   {list}
-</section>
-<section class="ds-card ds-st-download" aria-labelledby="st-dl">
-  <div><h2 id="st-dl" class="ds-card__title ds-card__title--sm">Add another computer</h2><p class="ds-sub ds-sub--body">Install Hindsight on every computer you code on and sign in with the same account. Syncing, Byte and starting at login are set in the app. For Windows, macOS and Linux.</p></div>
-  <a class="btn btn--primary" href="{DOWNLOAD}">Download Hindsight</a>
+  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label">Add another computer</span><span class="ds-sub">Windows, macOS and Linux</span></div><a class="btn btn--primary btn--sm" href="{DOWNLOAD}">Download</a></div>
+  </div>
 </section>"#
     )
 }
@@ -237,30 +233,32 @@ fn setup(v: &Viewer, devices: &[DeviceRow]) -> String {
 fn connections(v: &Viewer) -> String {
     let slack = match &v.profile.slack_id {
         Some(id) => format!(
-            r#"<span class="ds-st-conn__name">Slack <span class="ds-st-pill ds-st-pill--accent">Linked</span></span><span class="ds-sub ds-sub--body">Linked through Hack Club as <span class="mono">{}</span>. Your name and picture were copied from it when you joined.</span><p class="ds-st-status" data-status role="status"></p></div>
+            r#"<span class="ds-st-conn__name">Slack <span class="ds-st-pill ds-st-pill--accent">Linked</span></span><span class="ds-sub ds-sub--body"><span class="mono">{}</span>, through Hack Club.</span><p class="ds-st-status" data-status role="status"></p></div>
   <button type="button" class="btn btn--secondary btn--sm" data-slack-refresh>Use Slack name and picture</button>"#,
             esc(id)
         ),
-        None => r#"<span class="ds-st-conn__name">Slack</span><span class="ds-sub ds-sub--body">Your Hack Club account has no Slack linked.</span></div>"#.to_string(),
+        None => r#"<span class="ds-st-conn__name">Slack</span><span class="ds-sub ds-sub--body">No Slack on your Hack Club account.</span></div>"#.to_string(),
     };
     format!(
-        r#"<section class="ds-card" aria-labelledby="st-conn">
-  <div class="ds-st-head"><h2 id="st-conn" class="ds-card__title ds-card__title--sm">Accounts</h2><p class="ds-sub ds-sub--body">Other accounts Hindsight knows you by.</p></div>
+        r#"<section class="ds-st-group" aria-labelledby="st-conn"><h2 id="st-conn" class="ds-st-group__title">Accounts</h2>
+  <div class="ds-card ds-card--rows">
   <div class="ds-st-conn"><span class="ds-st-brand"><img src="/assets/icons/slack.svg" alt="" width="24" height="24"></span><div class="ds-st-conn__text">{slack}</div>
-  <div class="ds-st-conn"><span class="ds-st-brand"><img src="/assets/icons/github.svg" alt="" width="24" height="24"></span><div class="ds-st-conn__text"><span class="ds-st-conn__name">GitHub <span class="ds-st-pill">Coming soon</span></span><span class="ds-sub ds-sub--body">Link your GitHub account so the commits you push are matched to you.</span></div>
+  <div class="ds-st-conn"><span class="ds-st-brand"><img src="/assets/icons/github.svg" alt="" width="24" height="24"></span><div class="ds-st-conn__text"><span class="ds-st-conn__name">GitHub <span class="ds-st-pill">Coming soon</span></span><span class="ds-sub ds-sub--body">Matches the commits you push to you.</span></div>
     <button type="button" class="btn btn--secondary btn--sm" disabled>Connect GitHub</button></div>
+  </div>
 </section>"#
     )
 }
 
 fn privacy(v: &Viewer) -> String {
     format!(
-        r#"<section class="ds-card" aria-labelledby="st-share">
-  <div class="ds-st-head"><h2 id="st-share" class="ds-card__title ds-card__title--sm">Who sees what</h2><p class="ds-sub ds-sub--body">Your dashboard is always yours alone. This chooses what leaves it.</p></div>
-  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label" id="st-public-l">Public stats</span><span class="ds-sub ds-sub--body" id="st-public-h">Anyone can look up your hours and what you’re working on now by your username, <span class="mono">@{}</span>: for leaderboards and stat badges. Off, only you see them.</span></div>
+        r#"<section class="ds-st-group" aria-labelledby="st-share"><h2 id="st-share" class="ds-st-group__title">Who sees what</h2>
+  <div class="ds-card ds-card--rows">
+  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label" id="st-public-l">Public stats</span><span class="ds-sub ds-sub--body" id="st-public-h">Anyone can see your hours at <span class="mono">@{}</span>.</span></div>
     <button type="button" role="switch" class="ds-st-switch" aria-checked="{}" aria-labelledby="st-public-l" aria-describedby="st-public-h" data-public><span class="knob"></span></button></div>
   <p class="ds-st-status" data-status role="status"></p>
-  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label">Snapshot pictures</span><span class="ds-sub ds-sub--body">Whether pictures upload is set for each computer, in the app under Settings, Privacy.</span></div></div>
+  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label">Snapshot pictures</span><span class="ds-sub ds-sub--body">Set on each computer, in the app.</span></div></div>
+  </div>
 </section>"#,
         esc(&v.profile.username),
         v.profile.public_profile,

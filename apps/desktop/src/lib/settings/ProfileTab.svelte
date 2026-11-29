@@ -256,7 +256,7 @@
           </p>
         {:else}
           <h2 id="who-h" class="who-name">Not signed in</h2>
-          <p class="who-meta">Sign in with your Hack Club account to count your hours and see them on any computer.</p>
+          <p class="who-meta">Sign in with Hack Club to count your hours.</p>
         {/if}
       </div>
 
@@ -276,7 +276,7 @@
     {#if isIn && confirmingSignOut}
       <div class="st-panel" role="group" aria-labelledby="signout-h">
         <p id="signout-h" class="st-panel-title">Sign out on this computer?</p>
-        <p class="st-hint">What it already counted stays on your account. It stops counting until you sign in again.</p>
+        <p class="st-hint">Your hours stay on your account.</p>
         <div class="st-panel-actions">
           <button class="btn btn--danger" type="button" disabled={signingOut} onclick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
           <button class="btn" type="button" disabled={signingOut} onclick={() => (confirmingSignOut = false)}>Cancel</button>
@@ -300,108 +300,104 @@
   </section>
 
   {#if isIn}
-    <form class="st-card" aria-labelledby="details-h" onsubmit={save} novalidate>
-      <div class="st-card-head">
-        <h2 id="details-h" class="st-card-title">Your details</h2>
-        <p class="st-card-sub">How you show up on your dashboard, here and on the website.</p>
-      </div>
-
-      {#if !p}
-        <p class="st-status" role="status">{canAct ? 'Loading your profile…' : 'Start the tracker to change your profile.'}</p>
-      {:else}
-        <div class="st-fields">
-          <div class="st-field">
-            <label for="display-name">Display name</label>
-            <span class="st-input" data-invalid={!!errors.display_name}>
-              <input
-                id="display-name"
-                bind:this={nameInput}
-                bind:value={draft.display_name}
-                autocomplete="nickname"
-                maxlength="60"
-                placeholder={p.username}
-                aria-invalid={!!errors.display_name}
-                aria-describedby={errors.display_name ? 'display-name-error' : 'display-name-hint'}
-              />
-            </span>
-            {#if errors.display_name}
-              <span id="display-name-error" class="st-field-error">{errors.display_name}</span>
-            {:else}
-              <span id="display-name-hint" class="st-hint">Left empty, your username shows instead.</span>
+    <section class="st-group" aria-labelledby="details-h">
+      <h2 id="details-h" class="st-group-title">Your details</h2>
+      <form class="st-card" aria-labelledby="details-h" onsubmit={save} novalidate>
+  
+        {#if !p}
+          <p class="st-status" role="status">{canAct ? 'Loading your profile…' : 'Start the tracker to change your profile.'}</p>
+        {:else}
+          <div class="st-fields">
+            <div class="st-field">
+              <label for="display-name">Display name</label>
+              <span class="st-input" data-invalid={!!errors.display_name}>
+                <input
+                  id="display-name"
+                  bind:this={nameInput}
+                  bind:value={draft.display_name}
+                  autocomplete="nickname"
+                  maxlength="60"
+                  placeholder={p.username}
+                  aria-invalid={!!errors.display_name}
+                  aria-describedby={errors.display_name ? 'display-name-error' : undefined}
+                />
+              </span>
+              {#if errors.display_name}
+                <span id="display-name-error" class="st-field-error">{errors.display_name}</span>
+              {/if}
+            </div>
+  
+            <div class="st-field">
+              <label for="username">Username</label>
+              <span class="st-input" data-invalid={!!errors.username} data-disabled={!!lockedUntil}>
+                <span class="st-prefix" aria-hidden="true">@</span>
+                <input
+                  id="username"
+                  class="mono"
+                  bind:this={usernameInput}
+                  bind:value={draft.username}
+                  autocomplete="username"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  maxlength="32"
+                  disabled={!!lockedUntil}
+                  aria-invalid={!!errors.username}
+                  aria-describedby={errors.username ? 'username-error' : 'username-hint'}
+                />
+              </span>
+              {#if errors.username}
+                <span id="username-error" class="st-field-error">{errors.username}</span>
+              {:else if lockedLabel}
+                <span id="username-hint" class="st-hint">You can change it again on {lockedLabel}.</span>
+              {:else}
+                <span id="username-hint" class="st-hint">Once every 30 days.</span>
+              {/if}
+            </div>
+  
+            <div class="st-field">
+              <label for="country">Country</label>
+              <span class="st-input">
+                <select id="country" bind:value={draft.country}>
+                  <option value="">Not set</option>
+                  {#each allCountries as c (c.code)}
+                    <option value={c.code}>{c.name}</option>
+                  {/each}
+                </select>
+                <svg class="st-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </span>
+            </div>
+  
+            <div class="st-field">
+              <label for="timezone">Time zone</label>
+              <span class="st-input">
+                <select id="timezone" bind:value={draft.timezone}>
+                  <option value="">Your browser’s, wherever you are</option>
+                  {#each allZones as g (g.region)}
+                    <optgroup label={g.region}>
+                      {#each g.zones as z (z.id)}
+                        <option value={z.id}>{z.label}</option>
+                      {/each}
+                    </optgroup>
+                  {/each}
+                </select>
+                <svg class="st-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </span>
+              {#if draft.timezone !== here}
+                <button type="button" class="st-link-btn" onclick={() => (draft.timezone = here)}>Use this computer’s ({zoneCity(here)})</button>
+              {/if}
+            </div>
+          </div>
+  
+          <div class="st-form-foot">
+            <p class="st-status" class:st-status--error={status?.kind === 'error'} class:st-status--ok={status?.kind === 'ok'} role="status">{status?.text ?? ''}</p>
+            {#if dirty}
+              <button type="button" class="btn btn--quiet" disabled={saving} onclick={discard}>Discard</button>
             {/if}
+            <button type="submit" class="btn btn--primary" disabled={!dirty || saving || !canAct}>Save changes</button>
           </div>
-
-          <div class="st-field">
-            <label for="username">Username</label>
-            <span class="st-input" data-invalid={!!errors.username} data-disabled={!!lockedUntil}>
-              <span class="st-prefix" aria-hidden="true">@</span>
-              <input
-                id="username"
-                class="mono"
-                bind:this={usernameInput}
-                bind:value={draft.username}
-                autocomplete="username"
-                autocapitalize="none"
-                spellcheck="false"
-                maxlength="32"
-                disabled={!!lockedUntil}
-                aria-invalid={!!errors.username}
-                aria-describedby={errors.username ? 'username-error' : 'username-hint'}
-              />
-            </span>
-            {#if errors.username}
-              <span id="username-error" class="st-field-error">{errors.username}</span>
-            {:else if lockedLabel}
-              <span id="username-hint" class="st-hint">You changed it recently. You can change it again on {lockedLabel}.</span>
-            {:else}
-              <span id="username-hint" class="st-hint">Lowercase letters, numbers, - and _. You can change it once every 30 days.</span>
-            {/if}
-          </div>
-
-          <div class="st-field">
-            <label for="country">Country</label>
-            <span class="st-input">
-              <select id="country" bind:value={draft.country}>
-                <option value="">Not set</option>
-                {#each allCountries as c (c.code)}
-                  <option value={c.code}>{c.name}</option>
-                {/each}
-              </select>
-              <svg class="st-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-            </span>
-          </div>
-
-          <div class="st-field">
-            <label for="timezone">Time zone</label>
-            <span class="st-input">
-              <select id="timezone" bind:value={draft.timezone} aria-describedby="timezone-hint">
-                <option value="">Your browser’s, wherever you are</option>
-                {#each allZones as g (g.region)}
-                  <optgroup label={g.region}>
-                    {#each g.zones as z (z.id)}
-                      <option value={z.id}>{z.label}</option>
-                    {/each}
-                  </optgroup>
-                {/each}
-              </select>
-              <svg class="st-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-            </span>
-            <span id="timezone-hint" class="st-hint">The website starts and ends your days here.</span>
-            {#if draft.timezone !== here}
-              <button type="button" class="st-link-btn" onclick={() => (draft.timezone = here)}>Use this computer’s ({zoneCity(here)})</button>
-            {/if}
-          </div>
-        </div>
-
-        <div class="st-form-foot">
-          <p class="st-status" class:st-status--error={status?.kind === 'error'} class:st-status--ok={status?.kind === 'ok'} role="status">{status?.text ?? ''}</p>
-          {#if dirty}
-            <button type="button" class="btn btn--quiet" disabled={saving} onclick={discard}>Discard</button>
-          {/if}
-          <button type="submit" class="btn btn--primary" disabled={!dirty || saving || !canAct}>Save changes</button>
-        </div>
-      {/if}
-    </form>
+        {/if}
+      </form>
+    </section>
   {/if}
 </div>
 

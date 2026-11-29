@@ -815,10 +815,12 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-st-tabs a { flex: none; display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; margin-bottom: -1px; border-bottom: 2px solid transparent; font-size: 15px; color: var(--d-muted); text-decoration: none; }
 .ds-st-tabs a[aria-current] { border-bottom-color: var(--d-ink); color: var(--d-ink); font-weight: 600; }
 @media (hover: hover) and (pointer: fine) { .ds-st-tabs a:not([aria-current]):hover { color: var(--d-ink); } }
-.ds-st-stack { display: flex; flex-direction: column; gap: 24px; container-type: inline-size; }
+.ds-st-stack { display: flex; flex-direction: column; gap: 32px; container-type: inline-size; }
 :where(.ds-st-stack) .ds-card { gap: 0; }
-.ds-st-head { display: flex; flex-direction: column; gap: 4px; padding-bottom: 16px; }
-.ds-st-head .ds-sub { max-width: 60ch; }
+/* A group: its title above the card, so the card holds only settings. */
+.ds-st-group { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ds-st-group__title { padding: 0 2px; font-size: 15px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; }
+.ds-st-stack .ds-card--rows { padding-block: 4px; }
 
 .ds-st-who { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px 24px; }
 .ds-st-who .ds-avatar { width: 72px; height: 72px; font-size: 28px; }
@@ -847,6 +849,7 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-st-prefix { font-family: var(--font-mono); color: var(--d-muted); }
 .ds-st-chev { width: 16px; height: 16px; flex: none; color: var(--d-muted); pointer-events: none; }
 .ds-st-note { font-size: 13px; line-height: 1.45; color: var(--d-muted); }
+.ds-st-note:empty { display: none; }
 .ds-st-note.is-error, .ds-st-error { font-size: 13px; color: #c4352b; }
 .dash .ds-st-linkbtn { align-self: flex-start; min-height: 28px; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; color: var(--d-accent); cursor: pointer; }
 .ds-st-linkbtn[hidden] { display: none; }
@@ -884,8 +887,9 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-st-theme input:checked ~ .ds-st-theme__label .radio { box-shadow: inset 0 0 0 5px var(--d-accent); }
 
 .ds-st-devices { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.ds-st-device { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; padding: 14px 0; border-top: 1px solid var(--d-line); }
-.ds-st-device:last-child { padding-bottom: 0; }
+.ds-st-device { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; min-height: 72px; padding: 14px 0; border-top: 1px solid var(--d-line); }
+.ds-st-device:first-child { border-top: 0; }
+.ds-st-empty { margin: 0; padding: 18px 0; font-size: 14px; color: var(--d-muted); }
 .ds-st-glyph, .ds-st-brand { display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: 12px; background: var(--d-raised); color: var(--d-ink); }
 .ds-st-glyph svg { width: 20px; height: 20px; }
 .ds-st-brand { background: #ffffff; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.06); }
@@ -907,22 +911,22 @@ html, body { background: var(--d-bg, #ffffff); }
   .ds-st-device__actions, .ds-st-conn > .btn { grid-column: 2; justify-self: start; }
 }
 
-.ds-st-download { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px 32px; }
-.ds-st-download .ds-sub { margin-top: 4px; }
-@container (max-width: 560px) { .ds-st-download { grid-template-columns: minmax(0, 1fr); } .ds-st-download .btn { justify-self: start; } }
-
-.ds-st-conn { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; padding: 16px 0; border-top: 1px solid var(--d-line); }
-.ds-st-conn:last-child { padding-bottom: 0; }
+.ds-st-conn { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; min-height: 72px; padding: 14px 0; border-top: 1px solid var(--d-line); }
+.ds-st-conn:first-child { border-top: 0; }
 .ds-st-conn__name { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 500; }
 .ds-st-pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--d-raised); font-size: 12px; font-weight: 500; color: var(--d-muted); white-space: nowrap; }
 .ds-st-pill--accent { background: color-mix(in srgb, var(--d-accent) 16%, transparent); color: var(--d-accent); }
 
-.ds-st-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 32px; min-height: 64px; padding: 12px 0; border-top: 1px solid var(--d-line); }
-.ds-st-row:last-child { padding-bottom: 0; }
+.ds-st-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 32px; min-height: 60px; padding: 12px 0; border-top: 1px solid var(--d-line); }
+.ds-st-row:first-child { border-top: 0; }
+.ds-st-row + .ds-st-status { padding-bottom: 12px; }
+.ds-st-row > .ds-st-row__text { flex: 1 1 200px; }
+.ds-st-row > :last-child:not(.ds-st-row__text) { margin-left: auto; }
 .ds-st-label { font-size: 15px; font-weight: 500; }
-.ds-st-switch { position: relative; flex: none; width: 44px; height: 26px; padding: 0; border: 0; border-radius: 999px; background: var(--d-faint); cursor: pointer; }
+.ds-st-switch { position: relative; flex: none; width: 44px; height: 26px; padding: 0; border: 0; border-radius: 999px; background: var(--d-faint); cursor: pointer; transition: background-color 180ms ease; }
 .ds-st-switch[aria-checked="true"] { background: var(--d-accent); }
-.ds-st-switch .knob { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); }
+.ds-st-switch .knob { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); transition: transform 180ms ease; }
+@media (prefers-reduced-motion: reduce) { .ds-st-switch, .ds-st-switch .knob { transition: none; } }
 .ds-st-switch[aria-checked="true"] .knob { transform: translateX(18px); }
 .ds-st-switch:disabled { opacity: 0.55; cursor: default; }
 .ds-st-switch::after { content: ""; position: absolute; inset: -9px -4px; }
