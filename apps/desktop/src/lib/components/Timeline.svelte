@@ -1,6 +1,7 @@
 <script lang="ts">
   import { clockMinutes, formatDuration } from '$lib/api';
   import type { Marker, Session } from '$lib/mock';
+  import { scrollWindow } from '$lib/scrollWindow';
 
   let {
     sessions,
@@ -10,6 +11,18 @@
 
   // Hovering a block highlights its row in the list, and the other way round.
   let active = $state<number | null>(null);
+
+  // The list scrolls inside a window; pointing at a block brings its row into view there
+  // (the window only, never the page).
+  let win = $state<HTMLElement>();
+  function reveal(i: number) {
+    const li = win?.querySelector<HTMLElement>(`li[data-i="${i}"]`);
+    if (!win || !li) return;
+    const top = li.offsetTop - win.offsetTop;
+    const bottom = top + li.offsetHeight;
+    if (top < win.scrollTop) win.scrollTop = top;
+    else if (bottom > win.scrollTop + win.clientHeight) win.scrollTop = bottom - win.clientHeight;
+  }
 
   const span = $derived.by(() => {
     const starts = sessions.map((s) => clockMinutes(s.start));
@@ -74,7 +87,10 @@
           class:is-active={active === i}
           style:left="{b.left}%"
           style:width="calc({b.width}% - 2px)"
-          onpointerenter={() => (active = i)}
+          onpointerenter={() => {
+            active = i;
+            reveal(i);
+          }}
           onpointerleave={() => (active = null)}
           aria-hidden="true"
         >
@@ -95,9 +111,12 @@
     </div>
   </div>
 
-  <ol class="sessions" aria-label="Sessions today">
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling region must be reachable by keyboard) -->
+  <div class="window" role="region" aria-label="Sessions today" tabindex="0" bind:this={win} use:scrollWindow>
+  <ol class="sessions">
     {#each blocks as b, i (i)}
       <li
+        data-i={i}
         class:is-active={active === i}
         class:away={!b.counted}
         onpointerenter={() => (active = i)}
@@ -105,14 +124,15 @@
       >
         <i class="chip" class:chip--counted={b.counted} class:hatched={!b.counted} aria-hidden="true"></i>
         <span class="when mono">{b.start}–{b.end}</span>
-        <span class="what">{b.counted ? b.task : 'Unattended, you were away'}</span>
-        <span class="project">{b.project ?? 'No project'}</span>
+        <span class="what" title={b.counted ? b.task : undefined}>{b.counted ? b.task : 'Unattended, you were away'}</span>
+        <span class="project" title={b.project ?? undefined}>{b.project ?? 'No project'}</span>
         <span class="dur mono">
           {formatDuration(b.seconds)}{#if !b.counted}<span class="visually-hidden">, not counted</span>{/if}
         </span>
       </li>
     {/each}
   </ol>
+  </div>
 </div>
 
 <style>
@@ -308,6 +328,26 @@
 
   /* ---- session list ---- */
 
+  /* A long day scrolls inside its own window (about eight rows) instead of stretching the page. */
+  .window {
+    /* Contains the absolutely positioned .visually-hidden labels inside the rows; otherwise they
+       resolve against the shell and, with this window scrolled, stretch the whole app. */
+    position: relative;
+    max-height: 372px;
+    margin: 0 -10px;
+    padding: 0 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  .window:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: var(--r-control);
+  }
+
   .sessions {
     list-style: none;
     margin: 0;
@@ -374,6 +414,10 @@
   }
 
   .project {
+    max-width: 16ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 13px;
     color: var(--muted);
   }

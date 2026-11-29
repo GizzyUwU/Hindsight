@@ -60,9 +60,36 @@ document.querySelectorAll('[data-ecols]').forEach((box) => {
   });
 });
 
+// Long lists (the day's sessions, its notes) scroll inside a window; it opens on the latest entry
+// and fades at whichever edge has more beyond it.
+document.querySelectorAll('[data-scroll]').forEach((box) => {
+  const fades = () => {
+    box.classList.toggle('has-less', box.scrollTop > 2);
+    box.classList.toggle('has-more', box.scrollTop + box.clientHeight < box.scrollHeight - 2);
+  };
+  box.scrollTop = box.scrollHeight;
+  fades();
+  box.addEventListener('scroll', fades, { passive: true });
+  if ('ResizeObserver' in window) new ResizeObserver(fades).observe(box);
+});
+
 document.querySelectorAll('[data-tl]').forEach((box) => {
+  const scroller = box.querySelector('[data-scroll]');
+  // Pointing at a block on the track brings its row into the window (the window only, never the page).
+  const reveal = (li) => {
+    if (!scroller || !li) return;
+    const top = li.offsetTop - scroller.offsetTop, bottom = top + li.offsetHeight;
+    if (top < scroller.scrollTop) scroller.scrollTop = top;
+    else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = bottom - scroller.clientHeight;
+  };
   const pair = (i, on) => box.querySelectorAll(`[data-i="${i}"]`).forEach((n) => n.classList.toggle('is-active', on));
-  box.querySelectorAll('[data-i]').forEach((n) => { n.addEventListener('pointerenter', () => pair(n.dataset.i, true)); n.addEventListener('pointerleave', () => pair(n.dataset.i, false)); });
+  box.querySelectorAll('[data-i]').forEach((n) => {
+    n.addEventListener('pointerenter', () => {
+      pair(n.dataset.i, true);
+      if (n.matches('.ds-tl__block')) reveal(box.querySelector(`li[data-i="${n.dataset.i}"]`));
+    });
+    n.addEventListener('pointerleave', () => pair(n.dataset.i, false));
+  });
 });
 
 // A Slack picture that doesn't load gives way to the initial.

@@ -897,18 +897,19 @@ fn timeline(m: &Model, d: &Day, now: DateTime<Tz>) -> String {
                 String::new()
             },
         );
+        let what: String = if s.counted {
+            esc(&s.task)
+        } else {
+            "Unattended, you were away".into()
+        };
         let _ = write!(
             list,
-            r#"<li data-i="{i}" class="{}"><i class="ds-tl__chip{}" aria-hidden="true"></i><span class="mono">{}–{}</span><span class="what">{}</span><span class="proj">{}</span><span class="mono dur">{}{}</span></li>"#,
+            r#"<li data-i="{i}" class="{}"><i class="ds-tl__chip{}" aria-hidden="true"></i><span class="mono">{}–{}</span><span class="what" title="{what}">{what}</span><span class="proj" title="{}">{}</span><span class="mono dur">{}{}</span></li>"#,
             if s.counted { "" } else { "away" },
             if s.counted { " counted" } else { " dk-hatched" },
             s.start,
             s.end,
-            if s.counted {
-                esc(&s.task)
-            } else {
-                "Unattended, you were away".into()
-            },
+            esc(&s.project),
             esc(&s.project),
             dur(f(s.seconds)),
             if s.counted {
@@ -951,7 +952,7 @@ fn timeline(m: &Model, d: &Day, now: DateTime<Tz>) -> String {
       </div>
       <div class="ds-tl__rail" aria-hidden="true">{rail}</div>
     </div>
-    <ol class="ds-tl__list" aria-label="Sessions today">{list}</ol>
+    <div class="ds-scroll ds-scroll--sessions" data-scroll role="region" aria-label="Sessions today" tabindex="0"><ol class="ds-tl__list">{list}</ol></div>
   </div>"#,
         dur(f(counted)),
         sessions[0].start,
@@ -995,7 +996,9 @@ pub fn today(m: &Model, v: &Viewer) -> String {
         r#"<p class="ds-empty">No notes yet. Write them from Byte’s popup in the app.</p>"#
             .to_string()
     } else {
-        let mut out = String::from(r#"<ul class="ds-notes">"#);
+        let mut out = String::from(
+            r#"<div class="ds-scroll ds-scroll--notes" data-scroll role="region" aria-label="Notes today" tabindex="0"><ul class="ds-notes">"#,
+        );
         for n in notes {
             let _ = write!(
                 out,
@@ -1004,7 +1007,7 @@ pub fn today(m: &Model, v: &Viewer) -> String {
                 esc(n.text.as_deref().unwrap_or(""))
             );
         }
-        out.push_str("</ul>");
+        out.push_str("</ul></div>");
         out
     };
     format!(

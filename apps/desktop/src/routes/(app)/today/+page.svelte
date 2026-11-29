@@ -5,6 +5,7 @@
   import DaemonDown from '$lib/components/DaemonDown.svelte';
   import ProjectBars from '$lib/components/ProjectBars.svelte';
   import Timeline from '$lib/components/Timeline.svelte';
+  import { scrollWindow } from '$lib/scrollWindow';
   import TimeDonut from '$lib/components/TimeDonut.svelte';
 
   // Only today. The time split is the official recap; the timeline, stats and notes are this
@@ -108,11 +109,14 @@
         <h2 id="notes-title" class="notes-title">Your notes today</h2>
       </div>
       {#if t && t.notes.length}
-        <ul class="notes">
-          {#each t.notes as n, i (n.at + i)}
-            <li><span class="mono">{n.at}</span><span>{n.text}</span></li>
-          {/each}
-        </ul>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling region must be reachable by keyboard) -->
+        <div class="notes-window" role="region" aria-label="Notes today" tabindex="0" use:scrollWindow>
+          <ul class="notes">
+            {#each t.notes as n, i (n.at + i)}
+              <li><span class="mono">{n.at}</span><span>{n.text}</span></li>
+            {/each}
+          </ul>
+        </div>
       {:else}
         <p class="empty">No notes yet.</p>
       {/if}
@@ -243,6 +247,22 @@
     font-weight: 600;
   }
 
+  /* Many or long notes scroll inside their own window; the card keeps its height. */
+  .notes-window {
+    position: relative;
+    max-height: 300px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  .notes-window:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: var(--r-control);
+  }
+
   .notes {
     list-style: none;
     margin: 0;
@@ -257,6 +277,7 @@
     border-top: 1px solid var(--line);
     font-size: 14px;
     line-height: 20px;
+    overflow-wrap: anywhere;
   }
 
   .notes li:last-child {
