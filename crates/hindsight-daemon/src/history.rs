@@ -49,13 +49,18 @@ pub struct HistoryPayload {
 /// Dashboard settings, kept in the daemon's key/value table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
-    /// What your Claude plan costs per month, to show what you actually paid.
+    /// What your AI subscriptions (Claude, ChatGPT, Cursor, ...) cost per month together, to
+    /// show what you actually paid.
     pub plan_monthly_usd: Option<f64>,
-    /// Let your own Claude write a one-line summary of each finished day.
+    /// Let your own agent write a one-line summary of each finished day.
     pub summaries: bool,
     /// Upload snapshot pictures for the website. On by default, as they always were; off,
     /// only each picture's commitment travels (see `crate::pictures`).
     pub upload_pictures: bool,
+    /// Which agent writes the summaries ([`SummaryAgent::id`]); `None` is the one you use
+    /// most. Kept on this computer only, as each has its own agents installed.
+    #[serde(default)]
+    pub summary_agent: Option<String>,
 }
 
 impl Settings {
@@ -67,6 +72,9 @@ impl Settings {
                 .filter(|v: &f64| v.is_finite() && *v >= 0.0),
             summaries: db.kv_get("summaries")?.as_deref() != Some("off"),
             upload_pictures: db.kv_get("upload_pictures")?.as_deref() != Some("off"),
+            summary_agent: db
+                .kv_get("summary_agent")?
+                .filter(|id| SUMMARY_AGENTS.iter().any(|a| a.id == id)),
         })
     }
 
@@ -80,6 +88,7 @@ impl Settings {
         db.kv_set("summaries", if self.summaries { "on" } else { "off" })?;
         let uploads = if self.upload_pictures { "on" } else { "off" };
         db.kv_set("upload_pictures", uploads)?;
+        db.kv_set("summary_agent", self.summary_agent.as_deref().unwrap_or(""))?;
         db.kv_set_ms(SETTINGS_CHANGED_KEY, Utc::now())
     }
 }
@@ -443,7 +452,7 @@ pub fn check_kept(db: &Db, now: DateTime<Utc>) -> Result<u64> {
 const SUMMARY_MIN_EFFORT: u64 = 10 * 60;
 /// How far back summaries are written.
 const SUMMARY_DAYS: i64 = 14;
-/// Summaries written per run, so a first run doesn't call Claude a dozen times at once.
+/// Summaries written per run, so a first run doesn't ask your agent a dozen times at once.
 const SUMMARIES_PER_RUN: usize = 3;
 const SUMMARY_TIMEOUT: StdDuration = StdDuration::from_secs(180);
 
@@ -519,75 +528,289 @@ pub fn summary_prompt(day: &DayRollup) -> String {
     s
 }
 
-/// Run your own Claude Code (`claude -p`) on `prompt`. Its hooks are told to record nothing,
-/// so writing a summary never counts as you working.
-async fn ask_claude(prompt: &str) -> Result<String> {
+/// How an agent's CLI takes a one-off prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromptVia {
+    /// Piped in, so it can be as long as it likes.
+    Stdin,
+    /// As the last argument, on one line: Windows starts npm's `.cmd` shims through
+    /// `cmd.exe`, which can't take a line break inside an argument.
+    Arg,
+}
+
+/// An agent whose own CLI can write day summaries: it runs one prompt and prints the answer.
+#[derive(Debug)]
+pub struct SummaryAgent {
+    /// What [`Settings::summary_agent`] calls it.
+    pub id: &'static str,
+    /// As people know it, for the dashboard.
+    pub name: &'static str,
+    /// The source its runs count under in rollups, so the one you use most goes first
+    /// (`""`: Hindsight doesn't record it).
+    source: &'static str,
+    /// The executable names to try; npm installs CLIs on Windows as `.cmd`.
+    exes: &'static [&'static str],
+    /// Its arguments, the prompt after them when it goes in as one.
+    args: &'static [&'static str],
+    via: PromptVia,
+}
+
+/// Every agent that can write summaries, in the order automatic picks them when you've used
+/// none of them lately. Each runs with its hooks told to record nothing (see [`ask`]), and in the temp
+/// folder, so it has no project to look at.
+pub const SUMMARY_AGENTS: [SummaryAgent; 5] = [
+    SummaryAgent {
+        id: "claude_code",
+        name: "Claude Code",
+        source: "claude_code",
+        exes: &["claude", "claude.cmd", "claude.exe"],
+        args: &["-p", "--model", "haiku", "--output-format", "text"],
+        via: PromptVia::Stdin,
+    },
+    SummaryAgent {
+        id: "codex",
+        name: "Codex",
+        source: "codex",
+        exes: &["codex", "codex.cmd", "codex.exe"],
+        // `-` reads the prompt from stdin; only the final answer goes to stdout.
+        args: &[
+            "exec",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--color",
+            "never",
+            "-",
+        ],
+        via: PromptVia::Stdin,
+    },
+    SummaryAgent {
+        id: "cursor",
+        name: "Cursor",
+        source: "cursor_agent",
+        exes: &["cursor-agent", "cursor-agent.cmd", "cursor-agent.exe"],
+        args: &["-p", "--output-format", "text"],
+        via: PromptVia::Arg,
+    },
+    SummaryAgent {
+        id: "opencode",
+        name: "OpenCode",
+        source: "opencode",
+        exes: &["opencode", "opencode.cmd", "opencode.exe"],
+        args: &["run"],
+        via: PromptVia::Arg,
+    },
+    SummaryAgent {
+        id: "gemini",
+        name: "Gemini CLI",
+        source: "",
+        exes: &["gemini", "gemini.cmd"],
+        args: &["-p"],
+        via: PromptVia::Arg,
+    },
+];
+
+/// The agents in the order to ask them: the one with the most runs in `days` first, ties
+/// (and agents you haven't used) in [`SUMMARY_AGENTS`] order.
+fn ranked(days: &[DayRollup]) -> Vec<&'static SummaryAgent> {
+    let runs = |a: &SummaryAgent| -> u64 {
+        days.iter()
+            .filter_map(|d| d.agents.get(a.source))
+            .map(|r| u64::from(r.runs))
+            .sum()
+    };
+    let mut order: Vec<&'static SummaryAgent> = SUMMARY_AGENTS.iter().collect();
+    order.sort_by_key(|a| std::cmp::Reverse(runs(a)));
+    order
+}
+
+/// The prompt on one line, for CLIs that take it as an argument.
+fn one_line(prompt: &str) -> String {
+    prompt
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// What a CLI printed, down to the answer: no colour codes, no status lines.
+fn answer_text(out: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(out);
+    let mut plain = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // An ANSI sequence: ESC [ ... final letter.
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        plain.push(c);
+    }
+    plain
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "Loaded cached credentials.")
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_SUMMARY_CHARS)
+        .collect()
+}
+
+fn agent_command(exe: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
+
+/// Run `agent`'s CLI on `prompt`. `Ok(None)` when it isn't installed. Its hooks are told to
+/// record nothing, so writing a summary never counts as you working.
+async fn ask(agent: &SummaryAgent, prompt: &str) -> Result<Option<String>> {
     use tokio::io::AsyncWriteExt;
-    let mut last_err = None;
-    for exe in ["claude", "claude.cmd", "claude.exe"] {
-        let mut cmd = tokio::process::Command::new(exe);
-        cmd.args(["-p", "--model", "haiku", "--output-format", "text"])
-            .env("HINDSIGHT_SKIP_EMIT", "1")
+    let name = agent.name;
+    for exe in agent.exes {
+        let mut cmd = agent_command(exe);
+        cmd.args(agent.args);
+        if agent.via == PromptVia::Arg {
+            cmd.arg(one_line(prompt));
+        }
+        cmd.env("HINDSIGHT_SKIP_EMIT", "1")
             .current_dir(std::env::temp_dir())
-            .stdin(std::process::Stdio::piped())
+            .stdin(if agent.via == PromptVia::Stdin {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            .stderr(std::process::Stdio::null());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                last_err = Some(anyhow::anyhow!("claude CLI not found"));
-                continue;
-            }
-            Err(e) => return Err(e.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("starting {name}")),
         };
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(prompt.as_bytes()).await?;
         }
         let out = tokio::time::timeout(SUMMARY_TIMEOUT, child.wait_with_output())
             .await
-            .context("claude took too long")??;
+            .with_context(|| format!("{name} took too long"))??;
         if !out.status.success() {
-            anyhow::bail!("claude exited with {}", out.status);
+            anyhow::bail!("{name} exited with {}", out.status);
         }
-        let text: String = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .chars()
-            .take(MAX_SUMMARY_CHARS)
-            .collect();
+        let text = answer_text(&out.stdout);
         if text.is_empty() {
-            anyhow::bail!("claude returned nothing");
+            anyhow::bail!("{name} returned nothing");
         }
-        return Ok(text);
+        return Ok(Some(text));
     }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("claude CLI not found")))
+    Ok(None)
 }
 
-/// Whether the `claude` CLI can be started at all.
-pub async fn claude_available() -> bool {
-    for exe in ["claude", "claude.cmd", "claude.exe"] {
-        let mut cmd = tokio::process::Command::new(exe);
+/// How long a check for an installed CLI holds: starting five of them on every look at the
+/// connections list would be slow.
+const AVAILABLE_FOR: StdDuration = StdDuration::from_secs(10 * 60);
+
+static AVAILABLE: Mutex<Vec<(&'static str, Instant, bool)>> = Mutex::new(Vec::new());
+
+/// Whether `agent`'s CLI can be started at all.
+async fn available(agent: &'static SummaryAgent) -> bool {
+    let cached = AVAILABLE
+        .lock()
+        .expect("available lock")
+        .iter()
+        .find(|(n, at, _)| *n == agent.name && at.elapsed() < AVAILABLE_FOR)
+        .map(|(_, _, ok)| *ok);
+    if let Some(ok) = cached {
+        return ok;
+    }
+    let mut ok = false;
+    for exe in agent.exes {
+        let mut cmd = agent_command(exe);
         cmd.arg("--version")
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000);
+            .stderr(std::process::Stdio::null());
         if let Ok(Ok(status)) = tokio::time::timeout(StdDuration::from_secs(10), cmd.status()).await
         {
             if status.success() {
-                return true;
+                ok = true;
+                break;
             }
         }
     }
-    false
+    let mut cache = AVAILABLE.lock().expect("available lock");
+    cache.retain(|(n, _, _)| *n != agent.name);
+    cache.push((agent.name, Instant::now(), ok));
+    ok
+}
+
+/// An agent that can write summaries, as the settings list it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SummaryAgentInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub installed: bool,
+}
+
+/// What the summaries setting offers on this computer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SummaryAgents {
+    /// Every agent, the ones you use most first.
+    pub agents: Vec<SummaryAgentInfo>,
+    /// The agent automatic picks: the one you use most that's installed.
+    pub automatic: Option<&'static str>,
+}
+
+pub async fn summary_agents(days: &[DayRollup]) -> SummaryAgents {
+    let mut agents = Vec::new();
+    for a in ranked(days) {
+        agents.push(SummaryAgentInfo {
+            id: a.id,
+            name: a.name,
+            installed: available(a).await,
+        });
+    }
+    let automatic = agents.iter().find(|a| a.installed).map(|a| a.id);
+    SummaryAgents { agents, automatic }
+}
+
+/// The agent that writes the summaries: the one you picked, or automatic's pick.
+/// `Err` names the agent you picked when it isn't installed.
+pub async fn summary_writer(
+    settings: &Settings,
+    days: &[DayRollup],
+) -> Result<&'static SummaryAgent, Option<&'static str>> {
+    if let Some(a) = SUMMARY_AGENTS
+        .iter()
+        .find(|a| Some(a.id) == settings.summary_agent.as_deref())
+    {
+        return if available(a).await {
+            Ok(a)
+        } else {
+            Err(Some(a.name))
+        };
+    }
+    for a in ranked(days) {
+        if available(a).await {
+            return Ok(a);
+        }
+    }
+    Err(None)
 }
 
 /// Write summaries for recent finished days that don't have one.
 pub async fn write_summaries(db: &Db, cfg: &Config, history: &History) -> Result<usize> {
-    if !Settings::load(db)?.summaries {
+    let settings = Settings::load(db)?;
+    if !settings.summaries {
         return Ok(0);
     }
     let payload = history.get(db, cfg).await?;
@@ -606,9 +829,19 @@ pub async fn write_summaries(db: &Db, cfg: &Config, history: &History) -> Result
         })
         .take(SUMMARIES_PER_RUN)
         .collect();
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    let agent = match summary_writer(&settings, &payload.days).await {
+        Ok(a) => a,
+        Err(Some(name)) => anyhow::bail!("{name} isn't installed"),
+        Err(None) => anyhow::bail!("no agent CLI found"),
+    };
     let mut written = 0;
     for day in todo {
-        let text = ask_claude(&summary_prompt(day)).await?;
+        let text = ask(agent, &summary_prompt(day))
+            .await?
+            .with_context(|| format!("{} isn't installed", agent.name))?;
         db.set_summary(&day.date, &text)?;
         written += 1;
     }
@@ -820,14 +1053,79 @@ mod tests {
                 plan_monthly_usd: None,
                 summaries: true,
                 upload_pictures: true,
+                summary_agent: None,
             }
         );
         let s = Settings {
             plan_monthly_usd: Some(20.0),
             summaries: false,
             upload_pictures: false,
+            summary_agent: Some("codex".into()),
         };
         s.save(&db).unwrap();
         assert_eq!(Settings::load(&db).unwrap(), s);
+        // An agent this build doesn't know (an older or newer app wrote it) reads as automatic.
+        db.kv_set("summary_agent", "copilot").unwrap();
+        assert_eq!(Settings::load(&db).unwrap().summary_agent, None);
+    }
+
+    fn day_with_runs(runs: &[(&str, u32)]) -> DayRollup {
+        let mut d = DayRollup {
+            date: "2026-11-20".into(),
+            ..Default::default()
+        };
+        for (source, n) in runs {
+            d.agents.insert(
+                (*source).into(),
+                rollup::UsageRow {
+                    runs: *n,
+                    ..Default::default()
+                },
+            );
+        }
+        d
+    }
+
+    #[test]
+    fn the_agent_you_use_most_writes_summaries_first() {
+        let ids = |days: &[DayRollup]| ranked(days).iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&[]),
+            ["claude_code", "codex", "cursor", "opencode", "gemini"]
+        );
+        let days = [
+            day_with_runs(&[("codex", 4), ("claude_code", 3)]),
+            day_with_runs(&[("opencode", 2), ("claude_code", 2)]),
+        ];
+        assert_eq!(
+            ids(&days),
+            ["claude_code", "codex", "opencode", "cursor", "gemini"]
+        );
+        let days = [day_with_runs(&[("cursor_agent", 9), ("codex", 1)])];
+        assert_eq!(ids(&days)[..2], ["cursor", "codex"]);
+    }
+
+    #[test]
+    fn prompts_given_as_an_argument_go_on_one_line() {
+        assert_eq!(
+            one_line(
+                "Write it.
+
+Date: 2026-11-20
+
+- 09:00 fixed sync
+"
+            ),
+            "Write it. | Date: 2026-11-20 | - 09:00 fixed sync"
+        );
+    }
+
+    #[test]
+    fn only_the_answer_is_kept_from_what_a_cli_prints() {
+        let out = b"Loaded cached credentials.
+[1mYou wired up sync[0m
+and fixed the tray.
+";
+        assert_eq!(answer_text(out), "You wired up sync and fixed the tray.");
     }
 }

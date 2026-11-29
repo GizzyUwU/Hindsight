@@ -83,6 +83,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/history", get(get_history))
         .route("/v1/connections", get(get_connections))
         .route("/v1/settings", get(get_settings).post(post_settings))
+        .route("/v1/summary-agents", get(get_summary_agents))
         .route("/v1/byte/next", get(byte_next))
         .route("/v1/login", get(get_login).post(post_login))
         .route("/v1/login/open", post(post_login_open))
@@ -342,14 +343,32 @@ async fn get_settings(State(s): State<AppState>) -> ApiResult<Settings> {
     Ok(Json(Settings::load(&s.db)?))
 }
 
-/// New settings. An app that predates the picture setting doesn't send it, and saving its
-/// other settings mustn't turn uploads back on.
+/// The agents that can write day summaries here, for the settings' list.
+async fn get_summary_agents(State(s): State<AppState>) -> ApiResult<history::SummaryAgents> {
+    let payload = s.history.get(&s.db, &s.cfg).await?;
+    Ok(Json(history::summary_agents(&payload.days).await))
+}
+
+/// New settings. An app that predates the picture setting or the summary agent doesn't send
+/// it, and saving its other settings mustn't change those.
 #[derive(Debug, serde::Deserialize)]
 struct SettingsRequest {
     plan_monthly_usd: Option<f64>,
     summaries: bool,
     #[serde(default)]
     upload_pictures: Option<bool>,
+    /// Missing: keep it. `null`: automatic. An id: that agent.
+    #[serde(default, deserialize_with = "present")]
+    summary_agent: Option<Option<String>>,
+}
+
+/// A field that's there, even as `null`, so `null` and missing differ.
+fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
 }
 
 async fn post_settings(
@@ -364,14 +383,17 @@ async fn post_settings(
             "plan price must be between 0 and 10000",
         ));
     }
-    let upload_pictures = match req.upload_pictures {
-        Some(on) => on,
-        None => Settings::load(&s.db)?.upload_pictures,
-    };
+    if let Some(Some(id)) = &req.summary_agent {
+        if !history::SUMMARY_AGENTS.iter().any(|a| a.id == id) {
+            return Err(ApiError::bad_request("unknown summary agent"));
+        }
+    }
+    let saved = Settings::load(&s.db)?;
     Settings {
         plan_monthly_usd: req.plan_monthly_usd,
         summaries: req.summaries,
-        upload_pictures,
+        upload_pictures: req.upload_pictures.unwrap_or(saved.upload_pictures),
+        summary_agent: req.summary_agent.unwrap_or(saved.summary_agent),
     }
     .save(&s.db)?;
     s.history.invalidate();
@@ -670,16 +692,20 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
     let commit_seen = s.db.last_event_ts(&["commit"], None)?;
 
     let repos = s.db.repos()?;
-    let (states, oc_plugin, zed_threads) = tokio::task::spawn_blocking(move || {
+    let (states, oc_plugin, zed_threads, editors) = tokio::task::spawn_blocking(move || {
         let states = repos
             .iter()
             .map(|(_, root)| git::hook_state(std::path::Path::new(root)))
             .collect::<Vec<_>>();
         let zed_threads = crate::zed_agent::threads_dbs().iter().any(|p| p.exists());
+        let editors = directories::BaseDirs::new()
+            .map(|d| crate::connect::editor_extensions(d.home_dir()))
+            .unwrap_or_default();
         (
             states,
             opencode_plugin_installed(&opencode_config_dirs()),
             zed_threads,
+            editors,
         )
     })
     .await
@@ -693,9 +719,15 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
         .filter(|st| **st == git::HookState::Foreign)
         .count();
     let settings = Settings::load(&s.db)?;
-    let claude_cli = history::claude_available().await;
+    let writer = if settings.summaries {
+        let payload = s.history.get(&s.db, &s.cfg).await.ok();
+        let days = payload.as_ref().map_or(&[][..], |p| p.days.as_slice());
+        Some(history::summary_writer(&settings, days).await)
+    } else {
+        None
+    };
 
-    Ok(Json(vec![
+    let mut list = vec![
         Connection {
             id: "claude_code",
             name: "Claude Code",
@@ -795,12 +827,13 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
         Connection {
             id: "summaries",
             name: "Day summaries",
-            detail: match (settings.summaries, claude_cli) {
-                (false, _) => "Turned off".into(),
-                (true, true) => "Written by your Claude Code each morning".into(),
-                (true, false) => "Needs the claude CLI on PATH".into(),
+            detail: match writer {
+                None => "Turned off".into(),
+                Some(Ok(agent)) => format!("Written by your {} each morning", agent.name),
+                Some(Err(Some(name))) => format!("{name} isn't installed on this computer"),
+                Some(Err(None)) => "Needs an agent's CLI, like Claude Code or Codex".into(),
             },
-            connected: settings.summaries && claude_cli,
+            connected: matches!(writer, Some(Ok(_))),
             last_seen: None,
         },
         Connection {
@@ -814,7 +847,28 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
             connected: recent(browser_seen),
             last_seen: browser_seen,
         },
-    ]))
+    ];
+    // The editors that run the extension, each on its own: an editor that isn't on this
+    // computer is left out.
+    for (id, name, state) in editors {
+        let connected = match state {
+            crate::connect::EditorExtension::NoEditor => continue,
+            crate::connect::EditorExtension::Missing => false,
+            crate::connect::EditorExtension::Installed => true,
+        };
+        list.push(Connection {
+            id,
+            name,
+            detail: if connected {
+                "Hindsight's extension is installed".into()
+            } else {
+                "Hindsight's extension isn't installed yet".into()
+            },
+            connected,
+            last_seen: editor_seen,
+        });
+    }
+    Ok(Json(list))
 }
 
 async fn byte_next(State(s): State<AppState>) -> ApiResult<ByteNextResponse> {
@@ -1213,6 +1267,27 @@ mod project_attribution_tests {
         let saved = Settings::load(&s.db).unwrap();
         assert_eq!(saved.plan_monthly_usd, Some(20.0));
         assert!(!saved.upload_pictures);
+    }
+
+    #[tokio::test]
+    async fn the_summary_agent_is_kept_until_the_app_says_otherwise() {
+        let s = state();
+        let codex = r#"{"plan_monthly_usd":null,"summaries":true,"summary_agent":"codex"}"#;
+        assert_eq!(post(&s, "/v1/settings", codex).await, StatusCode::OK);
+        let old_app = r#"{"plan_monthly_usd":null,"summaries":true}"#;
+        assert_eq!(post(&s, "/v1/settings", old_app).await, StatusCode::OK);
+        assert_eq!(
+            Settings::load(&s.db).unwrap().summary_agent.as_deref(),
+            Some("codex")
+        );
+        let automatic = r#"{"plan_monthly_usd":null,"summaries":true,"summary_agent":null}"#;
+        assert_eq!(post(&s, "/v1/settings", automatic).await, StatusCode::OK);
+        assert_eq!(Settings::load(&s.db).unwrap().summary_agent, None);
+        let unknown = r#"{"plan_monthly_usd":null,"summaries":true,"summary_agent":"copilot"}"#;
+        assert_eq!(
+            post(&s, "/v1/settings", unknown).await,
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test]

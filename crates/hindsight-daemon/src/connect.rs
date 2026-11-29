@@ -897,6 +897,63 @@ const EDITORS: [Editor; 3] = [
     },
 ];
 
+/// Whether one of the editors that run the VS Code extension has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditorExtension {
+    /// The editor isn't on this computer.
+    NoEditor,
+    /// The editor is, the extension isn't.
+    Missing,
+    Installed,
+}
+
+/// Each editor's id in `/v1/connections`, its name, and whether it has Hindsight's
+/// extension, read from its extensions folder without starting the editor (setup asks every
+/// couple of seconds).
+pub(crate) fn editor_extensions(home: &Path) -> Vec<(&'static str, &'static str, EditorExtension)> {
+    let id = extension_id_version().map(|(id, _)| id).unwrap_or_default();
+    EDITORS
+        .iter()
+        .map(|editor| {
+            let data = home.join(editor.data_dir);
+            let state = if !data.is_dir() && find_cli(editor.cli, home).is_none() {
+                EditorExtension::NoEditor
+            } else if has_extension(&data.join("extensions"), &id) {
+                EditorExtension::Installed
+            } else {
+                EditorExtension::Missing
+            };
+            let conn = match editor.cli {
+                "code" => "vscode",
+                "cursor" => "cursor_editor",
+                _ => "antigravity_editor",
+            };
+            (conn, editor.name, state)
+        })
+        .collect()
+}
+
+/// A `<id>-<version>` folder in an editor's `extensions` folder that the editor hasn't
+/// marked as uninstalled (it lists those in `.obsolete` until it deletes them).
+fn has_extension(dir: &Path, id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    let obsolete: Map<String, Value> = std::fs::read_to_string(dir.join(".obsolete"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let prefix = format!("{}-", id.to_ascii_lowercase());
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.to_ascii_lowercase().starts_with(&prefix)
+                && !obsolete.contains_key(&name)
+                && e.path().is_dir()
+        })
+    })
+}
+
 /// `("hackclub.hindsight", "0.2.0")`: the id and version of the extension this daemon was
 /// built with. The installer packages the extension from the same sources.
 fn extension_id_version() -> Result<(String, String)> {
@@ -1202,6 +1259,28 @@ fn disconnect_zed(data_dirs: &[PathBuf]) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_extension_counts_once_its_folder_is_there_and_not_marked_obsolete() {
+        let dir = temp_dir("extensions");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!has_extension(&dir, "hackclub.hindsight"));
+
+        // Another extension whose id only starts the same doesn't count.
+        std::fs::create_dir_all(dir.join("hackclub.hindsightx-1.0.0")).unwrap();
+        assert!(!has_extension(&dir, "hackclub.hindsight"));
+
+        std::fs::create_dir_all(dir.join("hackclub.hindsight-0.2.0")).unwrap();
+        assert!(has_extension(&dir, "hackclub.hindsight"));
+
+        // Uninstalled but not yet deleted by the editor.
+        std::fs::write(
+            dir.join(".obsolete"),
+            r#"{"hackclub.hindsight-0.2.0":true}"#,
+        )
+        .unwrap();
+        assert!(!has_extension(&dir, "hackclub.hindsight"));
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir =

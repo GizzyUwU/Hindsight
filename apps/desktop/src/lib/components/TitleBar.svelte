@@ -8,7 +8,9 @@
   const mac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
   const win = getCurrentWindow();
   // Bound by the layout, which rounds the window's corners only when it isn't maximized.
-  let { maximized = $bindable(false) }: { maximized?: boolean } = $props();
+  // `overlay` (setup): the strip floats over the page, see-through and with no sidebar
+  // divider, so the page's own colours run up to the window's top edge.
+  let { maximized = $bindable(false), overlay = false }: { maximized?: boolean; overlay?: boolean } = $props();
 
   onMount(() => {
     const sync = async () => {
@@ -20,8 +22,8 @@
   });
 </script>
 
-<header class="bar" class:mac data-tauri-drag-region>
-  <div class="side" data-tauri-drag-region></div>
+<header class="bar" class:mac class:overlay data-tauri-drag-region>
+  {#if !overlay}<div class="side" data-tauri-drag-region></div>{/if}
   <div class="fill" data-tauri-drag-region></div>
 
   {#if !mac}
@@ -60,6 +62,15 @@
     background: var(--bg);
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  .bar.overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 10;
+    background: transparent;
   }
 
   /* Continues the sidebar's divider up through the bar. */

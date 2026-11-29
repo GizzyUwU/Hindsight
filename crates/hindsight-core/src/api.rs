@@ -484,7 +484,7 @@ pub struct EvidenceReveal {
 /// The dashboard's settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSettings {
-    /// What your Claude plan costs per month.
+    /// What your AI subscriptions (Claude, ChatGPT, Cursor, ...) cost per month together.
     pub plan_monthly_usd: Option<f64>,
     /// Whether your own Claude writes day summaries.
     pub summaries: bool,

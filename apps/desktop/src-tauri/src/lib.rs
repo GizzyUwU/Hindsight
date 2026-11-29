@@ -429,12 +429,22 @@ async fn get_connections(state: State<'_, AppState>) -> Result<serde_json::Value
     get_json(&state.slow_client, "/v1/connections").await
 }
 
+/// The agents that can write day summaries on this computer (`SummaryAgents` in
+/// `src/lib/api.ts`). Slow the first time: each CLI is started once to see it's there.
+#[tauri::command]
+async fn get_summary_agents(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    get_json(&state.slow_client, "/v1/summary-agents").await
+}
+
 /// Mirrors `Settings` in the daemon and `src/lib/api.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSettings {
     pub plan_monthly_usd: Option<f64>,
     pub summaries: bool,
     pub upload_pictures: bool,
+    /// Which agent writes the summaries; `None` (sent as `null`) is the one you use most.
+    #[serde(default)]
+    pub summary_agent: Option<String>,
 }
 
 #[tauri::command]
@@ -675,6 +685,76 @@ async fn sync_now(state: State<'_, AppState>) -> Result<serde_json::Value, Strin
 }
 
 /// Whether the app starts at login; `None` when it can't (a development build).
+/// One tool's line from `hindsight-daemon connect` (`ToolSetup` in `src/lib/api.ts`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct ToolSetup {
+    /// As `connect` names it: `Claude Code`, `Cursor agent`, `VS Code`, ...
+    tool: String,
+    /// `connected`, `missing` (not installed), `skipped` (left alone, says why) or `failed`.
+    state: &'static str,
+    detail: Option<String>,
+}
+
+/// The tools `connect` prints, longest first so `Cursor agent` isn't read as `Cursor`.
+const CONNECT_TOOLS: [&str; 9] = [
+    "Antigravity agent",
+    "Cursor agent",
+    "Antigravity",
+    "Claude Code",
+    "OpenCode",
+    "VS Code",
+    "Cursor",
+    "Codex",
+    "Zed",
+];
+
+/// `connect` prints `{tool:<17} {outcome}` per tool (`report` in the daemon's connect.rs).
+fn parse_connect(out: &str) -> Vec<ToolSetup> {
+    out.lines()
+        .filter_map(|line| {
+            let tool = CONNECT_TOOLS.iter().find(|t| {
+                line.strip_prefix(**t)
+                    .is_some_and(|rest| rest.starts_with(' '))
+            })?;
+            let outcome = line[tool.len()..].trim();
+            let (state, detail) =
+                if outcome == "already connected" || outcome.starts_with("connected") {
+                    ("connected", None)
+                } else if outcome == "not installed" {
+                    ("missing", None)
+                } else if let Some(why) = outcome.strip_prefix("skipped: ") {
+                    ("skipped", Some(why.to_string()))
+                } else {
+                    let why = outcome.strip_prefix("failed: ").unwrap_or(outcome);
+                    ("failed", Some(why.to_string()))
+                };
+            Some(ToolSetup {
+                tool: (*tool).to_string(),
+                state,
+                detail,
+            })
+        })
+        .collect()
+}
+
+/// Connect every installed tool now (setup's tools step) and say how each went. None in a
+/// development build on a computer without the app installed.
+#[tauri::command]
+async fn connect_tools(app: AppHandle) -> Result<Option<Vec<ToolSetup>>, String> {
+    let vsix = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|d| d.join("hindsight-vscode.vsix"));
+    let handle = app.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<AppState>().supervisor.connect_now(vsix)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(out.map(|o| parse_connect(&o)))
+}
+
 #[tauri::command]
 fn get_start_at_login(app: AppHandle) -> Option<bool> {
     supervisor::installed().then(|| app.autolaunch().is_enabled().unwrap_or(false))
@@ -978,6 +1058,7 @@ pub fn run() {
             get_recap,
             get_history,
             get_connections,
+            get_summary_agents,
             set_settings,
             get_status,
             get_profile,
@@ -1002,7 +1083,8 @@ pub fn run() {
             logout,
             sync_now,
             get_start_at_login,
-            set_start_at_login
+            set_start_at_login,
+            connect_tools
         ])
         // Closing a window only hides it: the app lives in the tray until "Quit".
         .on_window_event(|window, event| {
@@ -1085,6 +1167,37 @@ mod tests {
         assert!(uuid_part("0b8f6f1e-6c1e-4b8a-9d3a-2f1c0e7a9b10").is_ok());
         assert!(uuid_part("../../v1/logout").is_err());
         assert!(uuid_part("").is_err());
+    }
+
+    #[test]
+    fn connect_lines_are_read_per_tool() {
+        let out = [
+            "Claude Code       already connected",
+            r"Codex             connected: hooks added to C:\Users\x\.codex\hooks.json",
+            "OpenCode          skipped: ~/.config/opencode/plugins/hindsight holds another plugin; left it alone",
+            "VS Code           already connected",
+            "Cursor            not installed",
+            "Cursor agent      not installed",
+            "Antigravity agent failed: permission denied",
+            "something else",
+        ]
+        .join("\n");
+        let out = out.as_str();
+        let got = parse_connect(out);
+        let states: Vec<_> = got.iter().map(|t| (t.tool.as_str(), t.state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("Claude Code", "connected"),
+                ("Codex", "connected"),
+                ("OpenCode", "skipped"),
+                ("VS Code", "connected"),
+                ("Cursor", "missing"),
+                ("Cursor agent", "missing"),
+                ("Antigravity agent", "failed"),
+            ]
+        );
+        assert_eq!(got[6].detail.as_deref(), Some("permission denied"));
     }
 
     #[test]

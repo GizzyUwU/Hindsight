@@ -1,0 +1,111 @@
+/*
+ * First-run setup: the pieces every step shares. One centred column: a heading, one line
+ * under it, the step's controls, and the one main action centred below them (Back lives in
+ * the window's corner). Controls reuse the Settings classes (settings.css), so a switch here
+ * is the same switch as in Settings.
+ */
+
+.su-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-6);
+  container-type: inline-size;
+}
+
+.su-head {
+  display: grid;
+  justify-items: center;
+  gap: var(--s-3);
+  text-align: center;
+}
+
+.su-title {
+  font-size: 48px;
+  line-height: 1.04;
+  font-weight: 500;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+
+.su-lede {
+  max-width: 46ch;
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-wrap: balance;
+}
+
+.su-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+/* A loading or error line under the controls. */
+.su-body > .st-status {
+  text-align: center;
+}
+
+/* The main action, wide and centred; anything else sits under it as a quiet choice. */
+.su-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+.su-foot .btn--primary {
+  order: -1;
+  width: 100%;
+  max-width: 320px;
+  min-height: 50px;
+  font-size: 16px;
+}
+
+.su-foot .btn:not(.btn--primary) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .su-foot .btn:not(.btn--primary):hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--surface);
+    color: var(--ink);
+  }
+}
+
+@container (max-width: 420px) {
+  .su-title {
+    font-size: 34px;
+  }
+
+  .su-foot .btn--primary {
+    max-width: none;
+  }
+}
+
+/* Settings' glyph tile sits on a card; here it sits on the page, so it takes the card's grey. */
+.su-step .st-glyph {
+  background: var(--surface);
+}
+
+/* A status dot: green when something is arriving, accent when hooked in, faint when absent. */
+.su-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.su-dot--live {
+  background: var(--ok);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 22%, transparent);
+}
+
+.su-dot--ready {
+  background: var(--accent);
+}

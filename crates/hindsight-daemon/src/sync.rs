@@ -330,6 +330,7 @@ mod tests {
             plan_monthly_usd: Some(20.0),
             summaries: true,
             upload_pictures: false,
+            summary_agent: None,
         }
         .save(&db)
         .unwrap();

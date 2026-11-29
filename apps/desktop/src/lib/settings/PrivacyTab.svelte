@@ -31,9 +31,9 @@
   }
 
   // ---- snapshot pictures ----
-  let previewSettings = $state<Settings>({ plan_monthly_usd: 20, summaries: true, upload_pictures: true });
+  let previewSettings = $state<Settings>({ plan_monthly_usd: 20, summaries: true, upload_pictures: true, summary_agent: null });
   const settings = $derived(
-    preview ? previewSettings : (live.history?.settings ?? { plan_monthly_usd: null, summaries: true, upload_pictures: true })
+    preview ? previewSettings : (live.history?.settings ?? { plan_monthly_usd: null, summaries: true, upload_pictures: true, summary_agent: null })
   );
   let picturesBusy = $state(false);
   let picturesError = $state<string | null>(null);

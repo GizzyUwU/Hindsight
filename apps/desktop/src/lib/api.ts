@@ -5,8 +5,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 export type ByteMode = 'question' | 'note' | 'info';
-/** Matches `static/byte/byte-<mood>.png`: wave (default), happy (excited), nerd (smart), dumb (confused). */
-export type ByteMood = 'wave' | 'happy' | 'nerd' | 'dumb';
+/** Matches `static/byte/byte-<mood>.png`: wave (default), happy (excited), nerd (smart), dumb
+ * (confused), agent (sunglasses and a tie: setup's agents and privacy steps). */
+export type ByteMood = 'wave' | 'happy' | 'nerd' | 'dumb' | 'agent';
 
 export interface BytePrompt {
   mode: ByteMode;
@@ -165,6 +166,21 @@ export interface Settings {
   summaries: boolean;
   /** Snapshot pictures go up to the website. Off, only proof of each one travels. */
   upload_pictures: boolean;
+  /** Which agent writes the day summaries (`SummaryAgent.id`); null is the one you use most. */
+  summary_agent: string | null;
+}
+
+export interface SummaryAgent {
+  id: string;
+  name: string;
+  installed: boolean;
+}
+
+export interface SummaryAgents {
+  /** Every agent that can write summaries, the ones you use most first. */
+  agents: SummaryAgent[];
+  /** The id automatic picks: the one you use most that's installed. */
+  automatic: string | null;
 }
 
 export interface History {
@@ -240,6 +256,7 @@ export const getStatus = () => invoke<DaemonStatus>('get_status');
 export const getHistory = () => invoke<History>('get_history');
 export const getConnections = () => invoke<Connection[]>('get_connections');
 export const setSettings = (settings: Settings) => invoke<void>('set_settings', { settings });
+export const getSummaryAgents = () => invoke<SummaryAgents>('get_summary_agents');
 export const getProfile = () => invoke<Profile>('get_profile');
 export const setProfile = (change: ProfileChange) => invoke<Profile>('set_profile', { change });
 /** Copy the Slack name and picture onto your profile again. */
@@ -315,6 +332,17 @@ export const loginOpen = () => invoke<void>('login_open');
 export const loginCancel = () => invoke<void>('login_cancel');
 export const logout = () => invoke<SignedOut>('logout');
 export const syncNow = () => invoke<SyncResult>('sync_now');
+/** One tool's line from `hindsight-daemon connect` (`ToolSetup` in src-tauri/src/lib.rs). */
+export interface ToolSetup {
+  /** As `connect` names it: `Claude Code`, `Codex`, `Cursor agent`, `Cursor`, `VS Code`, ... */
+  tool: string;
+  state: 'connected' | 'missing' | 'skipped' | 'failed';
+  detail: string | null;
+}
+
+/** Connect every installed tool now and say how each went; null in a development build. */
+export const connectTools = () => invoke<ToolSetup[] | null>('connect_tools');
+
 /** Null when this build can't start at login (a development build). */
 export const getStartAtLogin = () => invoke<boolean | null>('get_start_at_login');
 export const setStartAtLogin = (on: boolean) => invoke<boolean>('set_start_at_login', { on });

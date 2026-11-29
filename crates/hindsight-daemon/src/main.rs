@@ -232,7 +232,7 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 
 // ---- emit ---------------------------------------------------------------------------
 
-/// `claude -p` runs started by the daemon itself (day summaries) set this, so their hooks
+/// Agent runs started by the daemon itself (day summaries) set this, so their hooks
 /// record nothing and writing a summary never counts as you working.
 const SKIP_EMIT_ENV: &str = "HINDSIGHT_SKIP_EMIT";
 

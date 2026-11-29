@@ -7,7 +7,9 @@
 //! user has (`hindsight-daemon connect`).
 //!
 //! A development build does none of this, so `tauri dev` never starts a stale daemon, adds
-//! itself to login items or points your Claude Code hooks at `target/debug`.
+//! itself to login items or points your Claude Code hooks at `target/debug`. Its setup still
+//! connects tools for real, with the installed app's daemon when there is one
+//! ([`Supervisor::connect_now`]).
 
 use std::fs::{File, OpenOptions};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -64,6 +66,22 @@ fn is_appimage() -> bool {
         tauri::utils::platform::bundle_type(),
         Some(tauri::utils::config::BundleType::AppImage)
     )
+}
+
+/// Where the installer puts the daemon, for a development build to connect tools with:
+/// `%LOCALAPPDATA%\Hindsight` (NSIS, per user), the app bundle in `/Applications`, or the
+/// AppImage's stable copy in the data directory.
+fn daemon_installed_elsewhere(data_dir: Option<&Path>) -> Option<PathBuf> {
+    let path = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("Hindsight")
+            .join(EXE)
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from("/Applications/Hindsight.app/Contents/MacOS").join(EXE)
+    } else {
+        data_dir?.join("bin").join(EXE)
+    };
+    path.is_file().then_some(path)
 }
 
 /// The daemon an installed app runs and connects the tools to; None in a development build.
@@ -162,6 +180,46 @@ impl Supervisor {
     }
 
     /// `hindsight-daemon connect`, in the background; what it did goes to `connect.log`.
+    /// Run `hindsight-daemon connect` now and wait for it: what it printed, one line per tool
+    /// (also kept in `connect.log`). Setup's tools step shows each line as it comes back. None
+    /// in a development build, which has no daemon of its own to point the tools at.
+    pub fn connect_now(&self, vsix: Option<PathBuf>) -> Result<Option<String>, String> {
+        // A development build borrows the installed daemon, so the hooks point at that and
+        // never at `target/debug`; with no app installed there's nothing to connect with.
+        let Some(exe) = self
+            .exe
+            .clone()
+            .or_else(|| daemon_installed_elsewhere(self.data_dir.as_deref()))
+        else {
+            return Ok(None);
+        };
+        // The extension ships next to the daemon in an install; a development build has
+        // none of its own.
+        let vsix = vsix
+            .filter(|v| v.is_file())
+            .or_else(|| Some(exe.parent()?.join("hindsight-vscode.vsix")));
+        let mut cmd = Command::new(&exe);
+        cmd.arg("connect").stdin(Stdio::null());
+        if let Some(vsix) = vsix.filter(|v| v.is_file()) {
+            cmd.arg("--vscode-extension").arg(vsix);
+        }
+        in_background(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("could not run the daemon: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if let Some(dir) = &self.data_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(dir.join("connect.log"), format!("{stdout}{stderr}"));
+        }
+        // A tool that failed still prints its line; only a run that printed nothing failed.
+        if stdout.trim().is_empty() && !out.status.success() {
+            return Err(stderr.trim().to_string());
+        }
+        Ok(Some(stdout))
+    }
+
     pub fn connect_tools(&self, vsix: Option<PathBuf>) {
         let (Some(exe), Some(dir)) = (self.exe.clone(), self.data_dir.clone()) else {
             return;

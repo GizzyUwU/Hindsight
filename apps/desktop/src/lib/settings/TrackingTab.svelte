@@ -2,6 +2,7 @@
   import { formatClock, setSettings, snoozeByte, type Settings } from '$lib/api';
   import { live, loadHistory, refresh } from '$lib/live.svelte';
   import { preview, reachable } from './account.svelte';
+  import SummaryPicker from './SummaryPicker.svelte';
 
   const canAct = $derived(reachable());
   const status = $derived(live.inApp ? live.status : null);
@@ -25,9 +26,9 @@
   }
 
   // ---- plan price and summaries ----
-  let previewSettings = $state<Settings>({ plan_monthly_usd: 20, summaries: true, upload_pictures: true });
+  let previewSettings = $state<Settings>({ plan_monthly_usd: 20, summaries: true, upload_pictures: true, summary_agent: null });
   const settings = $derived(
-    preview ? previewSettings : (live.history?.settings ?? { plan_monthly_usd: null, summaries: true, upload_pictures: true })
+    preview ? previewSettings : (live.history?.settings ?? { plan_monthly_usd: null, summaries: true, upload_pictures: true, summary_agent: null })
   );
   let planInput = $state('');
   let planTouched = $state(false);
@@ -61,7 +62,7 @@
     if (raw === '') return save({ ...settings, plan_monthly_usd: null });
     const v = Number(raw);
     if (!Number.isFinite(v) || v < 0 || v > 10000) {
-      error = 'Write a monthly price in dollars, like 20.';
+      error = 'Write what you pay each month in dollars, like 20.';
       return;
     }
     await save({ ...settings, plan_monthly_usd: v });
@@ -99,8 +100,8 @@
     <div class="st-card st-card--rows">
       <form class="st-row" onsubmit={savePlan}>
         <div class="st-row-text">
-          <label class="st-label" for="plan">Claude plan, per month</label>
-          <span class="st-hint">Weighed against your agent’s use at API prices.</span>
+          <label class="st-label" for="plan">AI subscriptions, per month</label>
+          <span class="st-hint">Everything you pay for agents together, like Claude, ChatGPT or Cursor. Weighed against what they use at API prices.</span>
         </div>
         <div class="st-control">
           <span class="st-input plan">
@@ -122,10 +123,10 @@
       <div class="st-row">
         <div class="st-row-text">
           <span class="st-label" id="summaries-label">Day summaries</span>
+          <span class="st-hint">The agent you pick sums up what you got done each day.</span>
         </div>
         <div class="st-control">
-          <button type="button" role="switch" class="st-switch" aria-checked={settings.summaries} aria-labelledby="summaries-label" disabled={saving}
-            onclick={() => save({ ...settings, summaries: !settings.summaries })}><span class="knob"></span></button>
+          <SummaryPicker {settings} labelledby="summaries-label" disabled={saving} onchange={(patch) => save({ ...settings, ...patch })} />
         </div>
       </div>
 

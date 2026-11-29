@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { goto } from '$app/navigation';
   import { getVersion } from '@tauri-apps/api/app';
   import {
     ago,
@@ -14,6 +15,13 @@
   } from '$lib/api';
   import { live, refresh } from '$lib/live.svelte';
   import { preview, reachable, sampleDevices, signedIn, wait } from './account.svelte';
+  import { restart } from '$lib/setup/flow.svelte';
+
+  /** Walk through first-run setup with Byte again, from the welcome. */
+  function runSetup() {
+    restart();
+    void goto('/welcome');
+  }
 
   const isIn = $derived(signedIn());
   const canAct = $derived(reachable());
@@ -244,6 +252,16 @@
         </div>
       {/if}
       {#if startError}<p class="st-status st-status--error" role="alert">{startError}</p>{/if}
+
+      <div class="st-row">
+        <div class="st-row-text">
+          <span class="st-label">Setup</span>
+          <span class="st-hint">Go through setup with Byte again.</span>
+        </div>
+        <div class="st-control">
+          <button class="btn btn--sm" type="button" onclick={runSetup}>Run setup again</button>
+        </div>
+      </div>
     </div>
   </section>
 
