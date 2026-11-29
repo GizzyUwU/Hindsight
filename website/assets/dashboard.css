@@ -556,6 +556,8 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-log__fade { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; height: 72px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 2px; background: linear-gradient(to bottom, transparent, var(--d-surface) 72%); pointer-events: none; }
 .ds-log__top { position: absolute; top: 4px; left: 0; right: 0; z-index: 3; display: flex; justify-content: center; pointer-events: none; }
 .ds-log__fade .ds-jump, .ds-log__top .ds-jump { pointer-events: auto; }
+.ds-log__fade, .ds-log__top { transition: opacity var(--d-in) var(--d-ease); }
+.ds-log .is-hidden { opacity: 0; }
 .ds-jump { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 14px 0 10px; border: 1px solid var(--d-line-strong); border-radius: 999px; background: var(--d-raised); font-size: 13px; font-weight: 500; white-space: nowrap; box-shadow: 0 1px 2px rgb(0 0 0 / 0.05); }
 .ds-jump .jump-dur { margin-left: 2px; font-size: 12px; color: var(--d-muted); }
 .ds-jump .chev { width: 16px; height: 16px; }
@@ -617,7 +619,8 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-rchart .col.none .stack { height: 2px; background: var(--d-faint); border-radius: 1px; }
 .ds-rchart .day { font-size: 11px; color: var(--d-muted); text-align: center; white-space: nowrap; }
 .ds-rchart .day.today { color: var(--d-ink); font-weight: 600; }
-@media (hover: hover) and (pointer: fine) { .ds-rchart a.col:hover .stack { filter: brightness(1.25); } .ds-rchart a.col:hover .day { color: var(--d-ink); } }
+/* Pointing at a day dims the others, so the one you're on stands out. */
+@media (hover: hover) and (pointer: fine) { .ds-rchart__cols:has(a.col:hover) a.col:not(:hover) .stack { opacity: 0.45; } .ds-rchart a.col:hover .day { color: var(--d-ink); } }
 .ds-rproj li { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--d-line); }
 .ds-rproj .pname { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
 .ds-rproj .pname .mono { font-size: 13px; }
@@ -1145,7 +1148,7 @@ html, body { background: var(--d-bg, #ffffff); }
 }
 
 /* recaps: the chart's columns, the day chips; a column jumps to its day, which flashes */
-.ds-rchart .stack { transition: filter var(--d-out) var(--d-ease); }
+.ds-rchart .stack { transition: opacity var(--d-out) var(--d-ease); }
 .ds-rchart .day { transition: color var(--d-out) var(--d-ease); }
 .ds-rdays .chip { transition: border-color var(--d-out) var(--d-ease), transform var(--d-out) var(--d-ease); }
 .ds-rdays a.chip:active { transform: translateY(0) scale(0.98); transition-duration: var(--d-press); }
@@ -1197,6 +1200,7 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 .ds-st-panel:not([hidden]) { animation: ds-st-panel-in var(--d-in) var(--d-ease-enter); }
 @keyframes ds-st-panel-in { from { opacity: 0; transform: translateY(-4px); } }
 .ds-st-theme .shot { transition: transform 180ms var(--d-ease), box-shadow 180ms var(--d-ease); }
+@media (hover: hover) and (pointer: fine) { .ds-st-theme:hover .shot { transform: translateY(-2px); } }
 .ds-st-theme:active .shot { transform: translateY(0) scale(0.985); transition-duration: var(--d-press); }
 .ds-st-theme .radio { transition: box-shadow var(--d-in) var(--d-ease); }
 

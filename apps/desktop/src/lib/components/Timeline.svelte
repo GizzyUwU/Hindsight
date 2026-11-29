@@ -114,7 +114,9 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling region must be reachable by keyboard) -->
   <div class="window" role="region" aria-label="Sessions today" tabindex="0" bind:this={win} use:scrollWindow>
   <ol class="sessions">
-    {#each blocks as b, i (i)}
+    <!-- Newest first; each row keeps its block's index, so pointing at either pairs them. -->
+    {#each [...blocks.keys()].reverse() as i (i)}
+      {@const b = blocks[i]}
       <li
         data-i={i}
         class:is-active={active === i}

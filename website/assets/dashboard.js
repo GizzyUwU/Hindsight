@@ -94,14 +94,13 @@ document.querySelectorAll('[data-ucols]').forEach((box) => {
   });
 });
 
-// Long lists (the day's sessions, its notes) scroll inside a window; it opens on the latest entry
-// and fades at whichever edge has more beyond it.
+// Long lists (the day's sessions, its notes) scroll inside a window, newest first, so it opens on
+// the latest entry at the top, and fades at whichever edge has more beyond it.
 document.querySelectorAll('[data-scroll]').forEach((box) => {
   const fades = () => {
     box.classList.toggle('has-less', box.scrollTop > 2);
     box.classList.toggle('has-more', box.scrollTop + box.clientHeight < box.scrollHeight - 2);
   };
-  box.scrollTop = box.scrollHeight;
   fades();
   box.addEventListener('scroll', fades, { passive: true });
   if ('ResizeObserver' in window) new ResizeObserver(fades).observe(box);
@@ -202,16 +201,23 @@ document.querySelectorAll('[data-log]').forEach((box) => {
     const n = atEnd || idx + 1 >= days.length ? null : idx + 1;
     if (p !== prev) {
       prev = p;
-      top.hidden = p === null;
+      top.classList.toggle('is-hidden', p === null);
+      top.inert = p === null;
       if (p !== null) { prevBtn.innerHTML = label(p, 'up'); prevBtn.setAttribute('aria-label', `Back to ${days[p].dataset.label}`); }
     }
     if (n !== next) {
       next = n;
-      fade.hidden = n === null;
+      fade.classList.toggle('is-hidden', n === null);
+      fade.inert = n === null;
       if (n !== null) { nextBtn.innerHTML = label(n, 'down'); nextBtn.setAttribute('aria-label', `On to ${days[n].dataset.label}`); }
     }
   }
-  const go = (i) => { if (i !== null && days[i]) scroller.scrollTo({ top: days[i].offsetTop }); };
+  // The pills glide to their day, as in the app; at once with reduced motion.
+  const go = (i) => {
+    if (i === null || !days[i]) return;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    scroller.scrollTo({ top: days[i].offsetTop, behavior: reduce ? 'auto' : 'smooth' });
+  };
   prevBtn.addEventListener('click', () => go(prev));
   nextBtn.addEventListener('click', () => go(next));
   scroller.addEventListener('scroll', measure, { passive: true });

@@ -112,7 +112,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling region must be reachable by keyboard) -->
         <div class="notes-window" role="region" aria-label="Notes today" tabindex="0" use:scrollWindow>
           <ul class="notes">
-            {#each t.notes as n, i (n.at + i)}
+            {#each [...t.notes].reverse() as n, i (n.at + i)}
               <li><span class="mono">{n.at}</span><span>{n.text}</span></li>
             {/each}
           </ul>

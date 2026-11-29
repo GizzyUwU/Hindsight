@@ -883,7 +883,8 @@ fn timeline(m: &Model, d: &Day, now: DateTime<Tz>) -> String {
         );
     }
     let mut blocks = String::new();
-    let mut list = String::new();
+    // The list reads newest first; each row keeps its block's index, so pointing pairs them.
+    let mut rows: Vec<String> = Vec::new();
     for (i, s) in sessions.iter().enumerate() {
         let left = x(clock_minutes(&s.start));
         let width = x(clock_minutes(&s.end)) - left;
@@ -902,8 +903,7 @@ fn timeline(m: &Model, d: &Day, now: DateTime<Tz>) -> String {
         } else {
             "Unattended, you were away".into()
         };
-        let _ = write!(
-            list,
+        rows.push(format!(
             r#"<li data-i="{i}" class="{}"><i class="ds-tl__chip{}" aria-hidden="true"></i><span class="mono">{}–{}</span><span class="what" title="{what}">{what}</span><span class="proj" title="{}">{}</span><span class="mono dur">{}{}</span></li>"#,
             if s.counted { "" } else { "away" },
             if s.counted { " counted" } else { " dk-hatched" },
@@ -917,8 +917,9 @@ fn timeline(m: &Model, d: &Day, now: DateTime<Tz>) -> String {
             } else {
                 r#"<span class="sr-only">, not counted</span>"#
             },
-        );
+        ));
     }
+    let list: String = rows.into_iter().rev().collect();
     let mut rail = String::new();
     for k in &d.markers {
         let at = hhmm(tz, k.ts);
@@ -999,7 +1000,8 @@ pub fn today(m: &Model, v: &Viewer) -> String {
         let mut out = String::from(
             r#"<div class="ds-scroll ds-scroll--notes" data-scroll role="region" aria-label="Notes today" tabindex="0"><ul class="ds-notes">"#,
         );
-        for n in notes {
+        // Newest first.
+        for n in notes.iter().rev() {
             let _ = write!(
                 out,
                 r#"<li><span class="mono">{}</span><span>{}</span></li>"#,
@@ -1634,8 +1636,8 @@ fn work_log(log: &[LogDay<'_>], end: NaiveDate) -> String {
     format!(
         r#"<div class="ds-log" data-log>
     <div class="ds-log__scroller" tabindex="0" role="region" aria-label="Recent work, newest day first"><ol class="ds-log__days">{days}</ol></div>
-    <div class="ds-log__top" hidden><button type="button" class="ds-jump" data-logjump="prev"></button></div>
-    <div class="ds-log__fade" hidden><button type="button" class="ds-jump" data-logjump="next"></button></div>
+    <div class="ds-log__top is-hidden" inert><button type="button" class="ds-jump" data-logjump="prev"></button></div>
+    <div class="ds-log__fade is-hidden" inert><button type="button" class="ds-jump" data-logjump="next"></button></div>
   </div>"#
     )
 }
@@ -2407,6 +2409,17 @@ mod tests {
         v.name = "Orpheus Dino".into();
         v.now = tz.with_ymd_and_hms(2026, 11, 26, 12, 0, 0).unwrap();
         (m, v)
+    }
+
+    #[test]
+    fn today_lists_the_newest_session_first() {
+        let (m, v) = busy();
+        let page = today(&m, &v);
+        let row = |i: usize| page.find(&format!(r#"<li data-i="{i}" class="#)).unwrap();
+        assert!(
+            row(1) < row(0),
+            "the 10:40 session lists above the 09:00 one"
+        );
     }
 
     #[test]
