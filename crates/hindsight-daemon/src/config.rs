@@ -8,7 +8,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const DEFAULT_PORT: u16 = 5292;
-pub const DEFAULT_SERVER_URL: &str = "http://localhost:8080";
+/// Where a new sign-in goes. The installer build bakes in the hosted server
+/// (`HINDSIGHT_DEFAULT_SERVER_URL` at compile time, set by `scripts/build-installer.mjs`); a
+/// plain `cargo build` talks to a server on this computer. `HINDSIGHT_SERVER_URL` overrides
+/// either at run time. A computer already signed in keeps the server it signed in with.
+pub const DEFAULT_SERVER_URL: &str = match option_env!("HINDSIGHT_DEFAULT_SERVER_URL") {
+    Some(url) => url,
+    None => "http://localhost:8080",
+};
 
 #[derive(Debug, Clone)]
 pub struct Config {

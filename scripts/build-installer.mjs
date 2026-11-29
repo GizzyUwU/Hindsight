@@ -11,6 +11,10 @@
 //
 //   node scripts/build-installer.mjs                 # the default bundle for this OS
 //   node scripts/build-installer.mjs --bundles msi   # anything else is passed to `tauri build`
+//   node scripts/build-installer.mjs --server http://localhost:8080   # sign in somewhere else
+//
+// The daemon in the installer signs people in at the hosted server (SERVER below), so the
+// installer works on anyone's computer; a plain `cargo build` keeps using a local one.
 //
 // Needs Rust, Node 20+ and, on Linux, Tauri's system libraries (see .github/workflows/ci.yml).
 
@@ -30,6 +34,9 @@ const vscode = join(root, 'adapters', 'vscode');
 const binaries = join(desktop, 'src-tauri', 'binaries');
 const windows = process.platform === 'win32';
 const exe = windows ? '.exe' : '';
+
+/** The hosted server new sign-ins go to; `--server <url>` picks another. */
+const SERVER = 'https://hindsight.mixidthesilly.dev';
 
 /** The version used to package the extension before; `npx` fetches it once. */
 const VSCE = '@vscode/vsce@3.2.1';
@@ -68,7 +75,19 @@ if (!host) {
 }
 mkdirSync(binaries, { recursive: true });
 
-// 1. The daemon, named the way Tauri's `externalBin` expects: hindsight-daemon-<triple>.
+// `--server <url>` is ours; everything else goes to `tauri build`.
+const args = process.argv.slice(2);
+const at = args.indexOf('--server');
+const server = (at >= 0 ? args.splice(at, 2)[1] : SERVER)?.replace(/\/+$/, '');
+if (!server || !/^https?:\/\//.test(server)) {
+  console.error('--server needs a URL, like https://hindsight.example.com');
+  process.exit(1);
+}
+
+// 1. The daemon, named the way Tauri's `externalBin` expects: hindsight-daemon-<triple>. It
+// reads the server at compile time (`config.rs`), and cargo rebuilds when that changes.
+process.env.HINDSIGHT_DEFAULT_SERVER_URL = server;
+console.log(`\nNew sign-ins go to ${server}`);
 run('cargo', ['build', '-p', 'hindsight-daemon', '--release', '--locked']);
 copyFileSync(
   join(root, 'target', 'release', `hindsight-daemon${exe}`),
@@ -86,7 +105,7 @@ run(
 
 // 3. The app and its installer. `tauri build` builds the frontend itself.
 if (!existsSync(join(desktop, 'node_modules'))) run('npm', ['ci'], desktop);
-const extra = process.argv.slice(2);
+const extra = args;
 const bundles = extra.includes('--bundles') || extra.includes('-b') ? [] : ['--bundles', defaultBundles];
 run('npx', ['tauri', 'build', '--config', join('src-tauri', 'tauri.installer.conf.json'), ...bundles, ...extra], desktop);
 
