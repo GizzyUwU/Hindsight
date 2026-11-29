@@ -449,12 +449,19 @@ mod tests {
         Hasher::new([5; 32])
     }
 
-    /// Fields every payload has, as `agy` 1.5.20 sends them.
+    /// The project folder, as this system writes paths: its name is the project.
+    const CWD: &str = if cfg!(windows) {
+        r"C:\Users\me\code\ag-test"
+    } else {
+        "/home/me/code/ag-test"
+    };
+
+    /// Fields every payload has, as `agy` 1.5.20 sends them (on Windows).
     fn payload(event: &str, transcript: &Path, extra: Value) -> Value {
         let mut v = json!({
             "conversationId": "e00a79bf-742b-4d5e-ad36-5c1505c71d89",
-            "cwd": r"C:\Users\me\code\ag-test",
-            "workspacePaths": [r"C:\Users\me\code\ag-test"],
+            "cwd": CWD,
+            "workspacePaths": [CWD],
             "transcriptPath": transcript.to_string_lossy(),
             "artifactDirectoryPath": r"C:\Users\me\.gemini\antigravity\brain\e00a79bf",
             "modelName": "gemini-4-hydrogen-high",
