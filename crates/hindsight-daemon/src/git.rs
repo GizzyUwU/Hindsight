@@ -88,9 +88,10 @@ pub fn parse_shortstat(s: &str) -> (u32, u32, u32) {
 }
 
 /// The agent whose shell this process runs in, if any: Claude Code sets `CLAUDECODE`,
-/// OpenCode sets `OPENCODE_SESSION_ID` for its shell tool, and Codex sets
-/// `CODEX_TOOL_CALL_ID` for each command it runs. A commit made there is the agent's, not
-/// yours.
+/// OpenCode sets `OPENCODE_SESSION_ID` for its shell tool, Codex sets `CODEX_TOOL_CALL_ID`
+/// for each command it runs, and Cursor's agent sets `CURSOR_AGENT=1` for its commands (in
+/// the editor and in the CLI; terminals you open in Cursor don't get it, seen in Cursor
+/// 3.32's code). A commit made there is the agent's, not yours.
 ///
 /// OpenCode's plain `OPENCODE` is no sign: a terminal you open in OpenCode, or anything
 /// started from it, can inherit that from OpenCode's own environment, and a commit you type
@@ -104,6 +105,8 @@ pub fn agent_from_env(is_set: impl Fn(&str) -> bool) -> Option<Source> {
         // Not `CODEX_THREAD_ID` or `CODEX_SESSION_ID`, which name the session and could
         // reach a terminal you open from Codex: only the agent's own commands get a call id.
         Some(Source::codex())
+    } else if is_set("CURSOR_AGENT") {
+        Some(Source::cursor_agent())
     } else {
         None
     }
@@ -332,6 +335,20 @@ mod tests {
         );
         assert_eq!(
             agent_from_env(with(&["CODEX_THREAD_ID", "CODEX_SESSION_ID"])),
+            None
+        );
+        // Cursor's agent's command, as seen in Cursor 3.32; its hooks and your terminals
+        // carry `CURSOR_VERSION` and the like, but not `CURSOR_AGENT`.
+        assert_eq!(
+            agent_from_env(with(&[
+                "CURSOR_AGENT",
+                "CURSOR_CONVERSATION_ID",
+                "CURSOR_REQUEST_ID"
+            ])),
+            Some(Source::cursor_agent())
+        );
+        assert_eq!(
+            agent_from_env(with(&["CURSOR_VERSION", "CURSOR_PROJECT_DIR"])),
             None
         );
     }

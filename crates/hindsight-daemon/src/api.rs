@@ -507,6 +507,13 @@ fn codex_hooks_installed() -> bool {
         .is_some_and(|s| s.contains("hindsight-daemon") && s.contains("emit --source codex"))
 }
 
+/// Whether Cursor's user `hooks.json` (`~/.cursor`) has our hooks.
+fn cursor_hooks_installed() -> bool {
+    directories::BaseDirs::new()
+        .and_then(|d| std::fs::read_to_string(d.home_dir().join(".cursor").join("hooks.json")).ok())
+        .is_some_and(|s| s.contains("hindsight-daemon") && s.contains("emit --source cursor-agent"))
+}
+
 /// The plugin's package name (`adapters/opencode/package.json`).
 const OPENCODE_PLUGIN: &str = "opencode-hindsight";
 
@@ -627,6 +634,11 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
     let codex_seen =
         s.db.last_event_ts(&["prompt_submitted", "tool_used"], Some(&Source::codex()))?;
     let codex_hooks = codex_hooks_installed();
+    let cursor_seen = s.db.last_event_ts(
+        &["prompt_submitted", "tool_used"],
+        Some(&Source::cursor_agent()),
+    )?;
+    let cursor_hooks = cursor_hooks_installed();
     // From the Hindsight extension, or a WakaTime plugin (whose heartbeats that aren't
     // edits are stored as presence, see `wakatime`).
     let editor_seen = s.db.last_event_ts(
@@ -698,6 +710,17 @@ async fn get_connections(State(s): State<AppState>) -> ApiResult<Vec<Connection>
             },
             connected: codex_hooks || recent(codex_seen),
             last_seen: codex_seen,
+        },
+        Connection {
+            id: "cursor_agent",
+            name: "Cursor agent",
+            detail: match (cursor_hooks, recent(cursor_seen)) {
+                (_, true) => "Prompts and tool use arriving".into(),
+                (true, false) => "Hooks installed, nothing this week".into(),
+                (false, _) => "Hooks not found in ~/.cursor/hooks.json".into(),
+            },
+            connected: cursor_hooks || recent(cursor_seen),
+            last_seen: cursor_seen,
         },
         Connection {
             id: "zed_agent",

@@ -35,6 +35,7 @@ bar on macOS). Closing the window keeps it running in the tray.
     trust them once: **Settings > Hooks** in the Codex app, or `/hooks` in the CLI.
   - **OpenCode**: the plugin is put in `~/.config/opencode/plugins/hindsight`.
   - **VS Code and Cursor**: the Hindsight extension is installed.
+  - **Cursor's agent and Tab**: hooks are added to `~/.cursor/hooks.json`.
   - **Zed**: the daemon's path is saved where the Hindsight Zed extension looks for it. The
     extension isn't in Zed's store yet; see [adapters/zed](adapters/zed/README.md) to add it.
 
@@ -76,12 +77,12 @@ Logs are in the data directory (`%LOCALAPPDATA%\hackclub\hindsight\data` on Wind
 
 - `daemon.log`: what the background daemon did
 - `connect.log`: what was connected at the last start
-- `emit.log`: problems recording a Claude Code, Codex or OpenCode event
+- `emit.log`: problems recording a Claude Code, Codex, Cursor or OpenCode event
 
 ## Uninstall
 
 **Windows**: *Settings → Apps → Installed apps → Hindsight → Uninstall*. It stops Hindsight,
-removes it from login, and takes the Claude Code and Codex hooks, the OpenCode plugin and the
+removes it from login, and takes the Claude Code, Codex and Cursor hooks, the OpenCode plugin and the
 editor extension out again. Your recorded history and device login stay in the data directory,
 unless you tick **Delete the application data**.
 

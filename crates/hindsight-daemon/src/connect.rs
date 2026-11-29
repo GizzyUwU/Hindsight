@@ -12,6 +12,8 @@
 //!   directory, with a `daemon-path` file naming this binary.
 //! * **VS Code and Cursor**: the extension package given with `--vscode-extension`, through
 //!   the editor's own `--install-extension`.
+//! * **Cursor's agent and Tab**: the hooks from `adapters/cursor/hooks.json`, merged into
+//!   `~/.cursor/hooks.json`.
 //! * **Zed**: a `daemon-path` file naming this binary, in the work directory of Zed's
 //!   Hindsight extension (`adapters/zed`), the one place the extension can read from. It
 //!   runs that binary as its language server (`hindsight-daemon lsp`).
@@ -94,6 +96,12 @@ pub fn connect(exe: &Path, vsix: Option<&Path>) -> Result<bool> {
     for editor in &EDITORS {
         steps.push((editor.name, connect_editor(editor, &places.home, vsix)));
     }
+    let cursor = places.home.join(".cursor");
+    let cursor_installed = cursor_installed(&cursor, &places.home);
+    steps.push((
+        "Cursor agent",
+        connect_cursor_hooks(&cursor, cursor_installed, exe),
+    ));
     steps.push(("Zed", connect_zed(&zed_data_dirs(&places.home), exe)));
     Ok(report(&steps))
 }
@@ -109,6 +117,12 @@ pub fn disconnect() -> Result<bool> {
     for editor in &EDITORS {
         steps.push((editor.name, disconnect_editor(editor, &places.home)));
     }
+    let cursor = places.home.join(".cursor");
+    let cursor_installed = cursor_installed(&cursor, &places.home);
+    steps.push((
+        "Cursor agent",
+        disconnect_cursor_hooks(&cursor, cursor_installed),
+    ));
     steps.push(("Zed", disconnect_zed(&zed_data_dirs(&places.home))));
     Ok(report(&steps))
 }
@@ -480,6 +494,159 @@ fn disconnect_codex(dir: &Path) -> Result<Outcome> {
     )))
 }
 
+// ---- Cursor's agent -----------------------------------------------------------------------
+
+const CURSOR_HOOKS: &str = include_str!("../../../adapters/cursor/hooks.json");
+
+/// Cursor's hook command for this binary. Cursor runs hooks through PowerShell on Windows
+/// (seen in Cursor 3.32), where a quoted path followed by arguments is a parse error, so the
+/// path is called with `&`, in single quotes (a `'` in it doubled). Elsewhere it's a shell.
+fn cursor_hook_command(exe: &Path, windows: bool) -> String {
+    if windows {
+        let exe = exe.to_string_lossy().replace('\'', "''");
+        format!("& '{exe}' emit --source cursor-agent")
+    } else {
+        let exe = exe.to_string_lossy().replace('\\', "/");
+        format!("\"{exe}\" emit --source cursor-agent")
+    }
+}
+
+/// Put the hooks of Cursor's `template` (`{"version": 1, "hooks": {event: [hook]}}`) into
+/// `settings` with `command`, beside the hooks already there. One of ours that's there is
+/// updated in place, a missing one goes last, and duplicates and hooks on events we no
+/// longer use go.
+fn place_cursor_hooks(settings: &mut Map<String, Value>, command: &str) -> Result<()> {
+    let template: Value = serde_json::from_str(CURSOR_HOOKS).context("hooks template")?;
+    let Some(events) = template.get("hooks").and_then(Value::as_object) else {
+        bail!("the hooks template has no hooks");
+    };
+    settings
+        .entry("version")
+        .or_insert_with(|| template["version"].clone());
+    let hooks = settings
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(hooks) = hooks else {
+        bail!("\"hooks\" in hooks.json is not an object; left it alone");
+    };
+    for (event, list) in hooks.iter_mut() {
+        if !events.contains_key(event) {
+            if let Value::Array(list) = list {
+                list.retain(|h| !is_our_hook(h));
+            }
+        }
+    }
+    hooks.retain(|_, list| !list.as_array().is_some_and(Vec::is_empty));
+
+    for (event, wanted) in events {
+        let Some(wanted) = wanted.as_array().and_then(|l| l.first()) else {
+            continue;
+        };
+        let mut wanted = wanted.clone();
+        wanted["command"] = Value::String(command.to_string());
+        let list = hooks
+            .entry(event.clone())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Value::Array(list) = list else {
+            bail!("hooks.{event} in hooks.json is not a list; left it alone");
+        };
+        let mut placed = false;
+        list.retain_mut(|h| {
+            if !is_our_hook(h) {
+                return true;
+            }
+            if std::mem::replace(&mut placed, true) {
+                return false;
+            }
+            *h = wanted.clone();
+            true
+        });
+        if !placed {
+            list.push(wanted);
+        }
+    }
+    Ok(())
+}
+
+/// Remove our hooks from Cursor's `settings`, and the events they leave empty. True if any
+/// were removed.
+fn strip_cursor_hooks(settings: &mut Map<String, Value>) -> bool {
+    let Some(Value::Object(hooks)) = settings.get_mut("hooks") else {
+        return false;
+    };
+    let mut removed = false;
+    hooks.retain(|_, list| {
+        let Value::Array(list) = list else {
+            return true;
+        };
+        let before = list.len();
+        list.retain(|h| !is_our_hook(h));
+        removed |= list.len() != before;
+        !(before > 0 && list.is_empty())
+    });
+    removed
+}
+
+/// Cursor counts as installed once it has run (`~/.cursor`) or when its command-line tool is
+/// there: right after installing, the folder doesn't exist yet.
+fn cursor_installed(dir: &Path, home: &Path) -> bool {
+    dir.is_dir() || find_cli("cursor", home).is_some()
+}
+
+/// Cursor's agent and Tab, through `~/.cursor/hooks.json`. Cursor reloads the file when it
+/// changes; nothing has to be trusted.
+fn connect_cursor_hooks(dir: &Path, installed: bool, exe: &Path) -> Result<Outcome> {
+    if !installed {
+        return Ok(Outcome::NotInstalled);
+    }
+    let path = dir.join("hooks.json");
+    let mut settings = match read_optional(&path)? {
+        Some(raw) => parse_settings(&raw, &path)?,
+        None => Map::new(),
+    };
+    let before = settings.clone();
+    place_cursor_hooks(&mut settings, &cursor_hook_command(exe, cfg!(windows)))?;
+    if settings == before {
+        return Ok(Outcome::AlreadyConnected);
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    write_settings(&path, &settings)?;
+    Ok(Outcome::Connected(format!(
+        "hooks added to {}",
+        path.display()
+    )))
+}
+
+fn disconnect_cursor_hooks(dir: &Path, installed: bool) -> Result<Outcome> {
+    let path = dir.join("hooks.json");
+    let Some(raw) = read_optional(&path)? else {
+        return Ok(if installed {
+            Outcome::NotConnected
+        } else {
+            Outcome::NotInstalled
+        });
+    };
+    let mut settings = parse_settings(&raw, &path)?;
+    if !strip_cursor_hooks(&mut settings) {
+        return Ok(Outcome::NotConnected);
+    }
+    // A file left with nothing but its version goes.
+    let empty = settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .is_none_or(Map::is_empty)
+        && settings.keys().all(|k| k == "hooks" || k == "version");
+    if empty {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    } else {
+        write_settings(&path, &settings)?;
+    }
+    Ok(Outcome::Disconnected(format!(
+        "hooks removed from {}",
+        path.display()
+    )))
+}
+
 // ---- OpenCode -----------------------------------------------------------------------------
 
 const OPENCODE_PLUGIN_NAME: &str = "opencode-hindsight";
@@ -719,7 +886,19 @@ fn run_cli(cli: &Path, args: &[&OsStr]) -> Result<String> {
 }
 
 fn connect_editor(editor: &Editor, home: &Path, vsix: Option<&Path>) -> Result<Outcome> {
-    if !home.join(editor.data_dir).is_dir() {
+    connect_editor_with(editor, home, vsix, find_cli(editor.cli, home))
+}
+
+/// `cli`: the editor's command-line tool, if found. The editor counts as installed once it
+/// has run (its data folder) or when its tool is there: right after installing, the folder
+/// doesn't exist yet (seen with Cursor).
+fn connect_editor_with(
+    editor: &Editor,
+    home: &Path,
+    vsix: Option<&Path>,
+    cli: Option<PathBuf>,
+) -> Result<Outcome> {
+    if !home.join(editor.data_dir).is_dir() && cli.is_none() {
         return Ok(Outcome::NotInstalled);
     }
     let Some(vsix) = vsix else {
@@ -730,7 +909,7 @@ fn connect_editor(editor: &Editor, home: &Path, vsix: Option<&Path>) -> Result<O
     if !vsix.is_file() {
         bail!("no extension package at {}", vsix.display());
     }
-    let Some(cli) = find_cli(editor.cli, home) else {
+    let Some(cli) = cli else {
         return Ok(Outcome::Skipped(format!(
             "can't find its `{}` command",
             editor.cli
@@ -761,10 +940,14 @@ fn connect_editor(editor: &Editor, home: &Path, vsix: Option<&Path>) -> Result<O
 }
 
 fn disconnect_editor(editor: &Editor, home: &Path) -> Result<Outcome> {
-    if !home.join(editor.data_dir).is_dir() {
+    disconnect_editor_with(editor, home, find_cli(editor.cli, home))
+}
+
+fn disconnect_editor_with(editor: &Editor, home: &Path, cli: Option<PathBuf>) -> Result<Outcome> {
+    if !home.join(editor.data_dir).is_dir() && cli.is_none() {
         return Ok(Outcome::NotInstalled);
     }
-    let Some(cli) = find_cli(editor.cli, home) else {
+    let Some(cli) = cli else {
         return Ok(Outcome::Skipped(format!(
             "can't find its `{}` command",
             editor.cli
@@ -914,6 +1097,117 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn cursor_hooks_sit_beside_yours_and_leave_without_a_trace() {
+        let dir = temp_dir("cursor");
+        assert_eq!(
+            connect_cursor_hooks(&dir, false, &exe()).unwrap(),
+            Outcome::NotInstalled
+        );
+        // Installed but never run: there's no `~/.cursor` yet, and connecting makes it.
+        let fresh = dir.join("fresh");
+        let outcome = connect_cursor_hooks(&fresh, true, &exe()).unwrap();
+        assert!(matches!(outcome, Outcome::Connected(_)), "{outcome:?}");
+        assert!(fresh.join("hooks.json").is_file());
+
+        let path = dir.join("hooks.json");
+        let theirs = serde_json::json!({
+            "version": 1,
+            "hooks": {
+                "stop": [{ "command": "./hooks/audit.sh" }],
+                "afterShellExecution": [{ "command": "./hooks/log.sh" }],
+                // An old hook of ours on an event we don't use any more.
+                "afterAgentResponse": [{ "command": "hindsight-daemon emit --source cursor-agent" }]
+            }
+        });
+        std::fs::write(&path, theirs.to_string()).unwrap();
+        let outcome = connect_cursor_hooks(&dir, true, &exe()).unwrap();
+        assert!(matches!(outcome, Outcome::Connected(_)), "{outcome:?}");
+
+        // Cursor runs hooks through PowerShell on Windows.
+        let ours = cursor_hook_command(&exe(), true);
+        assert_eq!(
+            ours,
+            r"& 'C:\Users\Some One\AppData\Local\Hindsight\hindsight-daemon.exe' emit --source cursor-agent"
+        );
+        assert_eq!(
+            cursor_hook_command(Path::new("/home/me/.local/bin/hindsight-daemon"), false),
+            "\"/home/me/.local/bin/hindsight-daemon\" emit --source cursor-agent"
+        );
+        // What `connect` wrote on this machine.
+        let ours = cursor_hook_command(&exe(), cfg!(windows));
+        let settings = read_json(&path);
+        let cmds = |s: &Value, event: &str| -> Vec<String> {
+            s["hooks"][event]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .map(|h| h["command"].as_str().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for event in [
+            "sessionStart",
+            "beforeSubmitPrompt",
+            "postToolUse",
+            "postToolUseFailure",
+            "afterFileEdit",
+            "afterTabFileEdit",
+        ] {
+            assert_eq!(
+                cmds(&settings, event),
+                std::slice::from_ref(&ours),
+                "{event}"
+            );
+        }
+        // Yours stay first, ours after.
+        assert_eq!(
+            cmds(&settings, "stop"),
+            ["./hooks/audit.sh".to_string(), ours.clone()]
+        );
+        assert_eq!(cmds(&settings, "afterShellExecution"), ["./hooks/log.sh"]);
+        assert!(settings["hooks"].get("afterAgentResponse").is_none());
+        assert_eq!(settings["version"], 1);
+        assert_eq!(
+            connect_cursor_hooks(&dir, true, &exe()).unwrap(),
+            Outcome::AlreadyConnected
+        );
+
+        // A moved daemon is updated where its hooks are.
+        let moved = PathBuf::from(r"D:\Hindsight\hindsight-daemon.exe");
+        connect_cursor_hooks(&dir, true, &moved).unwrap();
+        let settings = read_json(&path);
+        assert_eq!(
+            cmds(&settings, "stop"),
+            [
+                "./hooks/audit.sh".to_string(),
+                cursor_hook_command(&moved, cfg!(windows))
+            ]
+        );
+
+        let outcome = disconnect_cursor_hooks(&dir, true).unwrap();
+        assert!(matches!(outcome, Outcome::Disconnected(_)), "{outcome:?}");
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({
+                "version": 1,
+                "hooks": {
+                    "stop": [{ "command": "./hooks/audit.sh" }],
+                    "afterShellExecution": [{ "command": "./hooks/log.sh" }]
+                }
+            })
+        );
+        assert_eq!(
+            disconnect_cursor_hooks(&dir, true).unwrap(),
+            Outcome::NotConnected
+        );
+        // A file that held only ours goes.
+        disconnect_cursor_hooks(&fresh, true).unwrap();
+        assert!(!fresh.join("hooks.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1228,17 +1522,27 @@ mod tests {
     }
 
     #[test]
-    fn editors_that_never_ran_are_not_touched() {
+    fn editors_that_are_not_installed_are_not_touched() {
         let home = temp_dir("editors");
         for editor in &EDITORS {
+            // Neither its data folder nor its command-line tool.
             assert_eq!(
-                connect_editor(editor, &home, Some(Path::new("x.vsix"))).unwrap(),
+                connect_editor_with(editor, &home, Some(Path::new("x.vsix")), None).unwrap(),
                 Outcome::NotInstalled
             );
             assert_eq!(
-                disconnect_editor(editor, &home).unwrap(),
+                disconnect_editor_with(editor, &home, None).unwrap(),
                 Outcome::NotInstalled
             );
+            // Installed but never run: its tool is there, so it's connected.
+            let err = connect_editor_with(
+                editor,
+                &home,
+                Some(Path::new("x.vsix")),
+                Some(PathBuf::from("cursor.cmd")),
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("no extension package"), "{err}");
         }
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -312,10 +312,27 @@ fn patch_text<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
 
 /// The added and removed lines of an editing tool call: Claude Code's `Write`, `Edit` and
 /// `MultiEdit`, OpenCode's `write`, `edit` and `patch`, Zed's `write_file` and `edit_file`,
-/// and Codex's `apply_patch`. `None` for any other tool.
+/// Codex's `apply_patch`, and Cursor's `Write` with `edits` (see `cursor`). `None` for any
+/// other tool.
 fn edited_lines<'a>(tool: &str, input: &'a Value) -> Option<EditedLines<'a>> {
     let lines = |s: &'a str| s.lines().collect::<Vec<_>>();
+    let edits = |edits: &'a [Value]| {
+        let (mut added, mut removed) = (Vec::new(), Vec::new());
+        for e in edits {
+            added.extend(str_any(e, &NEW_TEXT_KEYS).map(lines).unwrap_or_default());
+            removed.extend(str_any(e, &OLD_TEXT_KEYS).map(lines).unwrap_or_default());
+        }
+        EditedLines {
+            added: Some(added),
+            removed: Some(removed),
+        }
+    };
     match tool.to_ascii_lowercase().as_str() {
+        // Cursor's edits: just what each replaced and its new text.
+        "write" if input.get("edits").is_some_and(Value::is_array) => input
+            .get("edits")
+            .and_then(Value::as_array)
+            .map(|e| edits(e)),
         "write" | "write_file" => Some(EditedLines {
             added: str_field(input, "content").map(lines),
             removed: None,
@@ -324,18 +341,10 @@ fn edited_lines<'a>(tool: &str, input: &'a Value) -> Option<EditedLines<'a>> {
             added: str_any(input, &NEW_TEXT_KEYS).map(lines),
             removed: str_any(input, &OLD_TEXT_KEYS).map(lines),
         }),
-        "multiedit" | "edit_file" => {
-            let edits = input.get("edits").and_then(Value::as_array)?;
-            let (mut added, mut removed) = (Vec::new(), Vec::new());
-            for e in edits {
-                added.extend(str_any(e, &NEW_TEXT_KEYS).map(lines).unwrap_or_default());
-                removed.extend(str_any(e, &OLD_TEXT_KEYS).map(lines).unwrap_or_default());
-            }
-            Some(EditedLines {
-                added: Some(added),
-                removed: Some(removed),
-            })
-        }
+        "multiedit" | "edit_file" => input
+            .get("edits")
+            .and_then(Value::as_array)
+            .map(|e| edits(e)),
         "patch" | "apply_patch" => patch_text(tool, input).map(patch_lines),
         _ => None,
     }

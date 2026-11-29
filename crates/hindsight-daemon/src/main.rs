@@ -23,6 +23,7 @@ mod byte;
 mod codex;
 mod config;
 mod connect;
+mod cursor;
 mod db;
 mod editor;
 mod git;
@@ -124,7 +125,8 @@ fn main() {
     let cli = Cli::parse();
     // `emit` runs inside agent hooks: anything on stdout would be injected into the
     // agent's context, and a non-zero exit would surface as a hook error. So it must
-    // never print, never panic loudly and always exit 0.
+    // never print (except the empty answer Cursor's hooks expect), never panic loudly and
+    // always exit 0.
     if let Command::Emit { source } = &cli.command {
         std::panic::set_hook(Box::new(|_| std::process::exit(0)));
         if let Err(e) = emit(source) {
@@ -242,8 +244,24 @@ fn emit(source: &str) -> Result<()> {
         .take(8 * 1024 * 1024)
         .read_to_end(&mut bytes)?;
     let raw = hook::decode_stdin(&bytes);
-    let mut input: hook::HookInput = serde_json::from_str(&raw).context("parsing hook JSON")?;
     let source = Source::parse(source);
+    if run_by_another_agent(&source, |name| std::env::var_os(name).is_some()) {
+        return Ok(());
+    }
+    // Cursor's hooks have their own names and fields (see `cursor`), and Cursor reads what
+    // the hook prints, so that goes out first, whatever happens after.
+    let cursor_payload = if source == Source::cursor_agent() {
+        let v: serde_json::Value = serde_json::from_str(&raw).context("parsing hook JSON")?;
+        print!("{}", cursor::response(&v));
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        Some(v)
+    } else {
+        None
+    };
+    let mut input: hook::HookInput = match &cursor_payload {
+        Some(v) => cursor::translate(v),
+        None => serde_json::from_str(&raw).context("parsing hook JSON")?,
+    };
     // Hooks inherit Claude Code's environment, which says whether the session is headless.
     if source == Source::ClaudeCode {
         let var = |name| std::env::var(name).ok();
@@ -263,12 +281,20 @@ fn emit(source: &str) -> Result<()> {
     let db = Db::open(&cfg.db_path())?;
     let hasher = db.hasher()?;
     let now = Utc::now();
+    if let Some(v) = &cursor_payload {
+        cursor::note_session(&db, &hasher, v, &mut input)?;
+        // An accepted Tab completion: its lines are the AI's, kept locally, and no event.
+        let lines = cursor::tab_line_hashes(v, &hasher);
+        if let (false, Some(p)) = (lines.is_empty(), cursor::tab_project(v)) {
+            db.insert_ai_lines(&p, &lines, now)?;
+        }
+    }
     let mut events = hook::map_hook(&input, source.clone(), now, &hasher);
     let project = input.cwd.as_deref().and_then(hook::project_from_cwd);
 
-    // A finished run: add the tokens it used. An agent with no transcript (OpenCode) counts
-    // them itself, Codex reports each model request's (added up in `codex`), and Claude
-    // Code's are read from the session transcript.
+    // A finished run: add the tokens it used. An agent with no transcript counts them itself
+    // (OpenCode, and Cursor on `stop`), Codex reports each model request's (added up in
+    // `codex`), and Claude Code's are read from the session transcript.
     let at_stop = events.iter().any(|e| e.kind == EventKind::AgentRunFinished);
     let at_prompt = input.hook_event_name.as_deref() == Some("UserPromptSubmit");
     let session_hash = events.first().and_then(|e| e.meta.session_hash.clone());
@@ -354,6 +380,15 @@ fn emit(source: &str) -> Result<()> {
         note_repo(&db, p, cwd)?;
     }
     Ok(())
+}
+
+/// Whether a Claude Code hook was run by Cursor, which also runs the hooks in
+/// `~/.claude/settings.json` (its CLI does, seen in `cursor-agent` 2026.11.22). Cursor's
+/// own hooks already record what its agent does, so this one records nothing. Cursor puts
+/// `CURSOR_VERSION` in the environment of the hooks it runs, and only there: not in its
+/// agent's shell or your terminals, so Claude Code started from Cursor still counts.
+fn run_by_another_agent(source: &Source, is_set: impl Fn(&str) -> bool) -> bool {
+    *source == Source::ClaudeCode && is_set("CURSOR_VERSION")
 }
 
 /// Learn where the agent's project's repo is, and add the commit hook once per repo.
@@ -573,4 +608,28 @@ async fn run(cfg: Config) -> Result<()> {
     let _ = db.seal_pending();
     tracing::info!("shut down");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_code_hooks_that_cursor_runs_record_nothing() {
+        let with = |vars: &'static [&'static str]| move |name: &str| vars.contains(&name);
+        // Cursor running the hooks in ~/.claude/settings.json: its hook environment.
+        let cursor_hook = with(&["CURSOR_VERSION", "CURSOR_PROJECT_DIR", "CLAUDE_PROJECT_DIR"]);
+        assert!(run_by_another_agent(&Source::ClaudeCode, cursor_hook));
+        // Cursor's own hooks are recorded.
+        assert!(!run_by_another_agent(&Source::cursor_agent(), cursor_hook));
+        // Claude Code itself, even started from Cursor's agent shell or a Cursor terminal.
+        assert!(!run_by_another_agent(
+            &Source::ClaudeCode,
+            with(&["CLAUDE_PROJECT_DIR"])
+        ));
+        assert!(!run_by_another_agent(
+            &Source::ClaudeCode,
+            with(&["CURSOR_AGENT", "CURSOR_CONVERSATION_ID"])
+        ));
+    }
 }

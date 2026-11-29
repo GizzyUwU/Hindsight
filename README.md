@@ -127,8 +127,8 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   hashes with those of the lines you typed (file names only to skip lockfiles); the lines,
   hashes and names are never stored or uploaded, only the two counts. Commit messages are
   never read.
-  Commits made from inside Claude Code, OpenCode or Codex are marked as the agent's and don't
-  count as you being there.
+  Commits made from inside Claude Code, OpenCode, Codex or Cursor's agent are marked as the
+  agent's and don't count as you being there.
 - **Failed tool calls and interrupts.** A tool call that failed is recorded as a tool call
   with a yes/no for "failed" (and for "aborted", when Claude Code says so), never the error
   or its output. When you stop the agent, the run's end records that it was stopped, from
@@ -139,7 +139,13 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   OpenCode keeps no transcript file: its plugin counts the run's tokens itself and sends the
   same numbers and model id, nothing else. Codex reports each model request's token counts
   to its hooks, and the daemon adds them up for the run; it doesn't read Codex's transcript.
-  When you stop Codex, its `Interrupt` hook records that the run was stopped.
+  When you stop Codex, its `Interrupt` hook records that the run was stopped. Cursor puts
+  the turn's token counts on its `stop` hook, with whether you stopped it.
+- **Cursor's agent and Tab.** Cursor's hooks record its agent like Claude Code's (prompt
+  length and keyed hash, tool calls, edited line counts, the run's tokens), never the
+  account email Cursor adds to every hook. A Tab completion you accept records nothing on
+  its own: its lines' keyed hashes go to the local table of AI-written lines, so they count
+  as the AI's in "how much you kept" and never as typed.
 - **Zed's agent is read from its saved threads.** The agent built into Zed's agent panel has
   no hooks, so while the daemon runs it reads the threads Zed saves (read-only, and only when
   the file changes) and records the same things as the hooks: each prompt's length and keyed
@@ -194,6 +200,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 ```
   Claude Code hooks ─┐
   Codex hooks        ┤
+  Cursor hooks       ┤
   OpenCode plugin    ┤
   Zed agent threads  ┤
   VS Code extension  ┼─▶  hindsight-daemon  (one small Rust binary)
@@ -221,6 +228,7 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
 | `apps/desktop`             | Tauri v2 + SvelteKit: tray, Byte popup, recap                              |
 | `adapters/claude-code`     | Hook config and install guide for Claude Code                              |
 | `adapters/codex`           | Hook config and install guide for Codex (CLI, desktop app, VS Code)        |
+| `adapters/cursor`          | Hook config and install guide for Cursor's agent and Tab                   |
 | `adapters/opencode`        | Plugin and install guide for OpenCode                                      |
 | `adapters/vscode`          | VS Code extension: edits and diff reviews                                  |
 | `adapters/zed`             | Zed extension: edits, through the daemon's `lsp` language server           |
@@ -255,7 +263,7 @@ npm run tauri dev
 ```
 
 Then install the [Claude Code adapter](adapters/claude-code/README.md) (or the
-[Codex hooks](adapters/codex/README.md), or the [OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon
+[Codex hooks](adapters/codex/README.md), the [Cursor hooks](adapters/cursor/README.md), or the [OpenCode plugin](adapters/opencode/README.md)) so your prompts and tool use reach the daemon
 (Zed's own agent needs nothing: the daemon reads its threads), and the [VS Code extension](adapters/vscode/README.md) or the
 [Zed extension](adapters/zed/README.md) so your own edits (and, in VS Code, diff reviews) count.
 

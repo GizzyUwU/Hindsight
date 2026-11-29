@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
+    ],
+    "postToolUse": [
+      { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
+    ],
+    "postToolUseFailure": [
+      { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
+    ],
+    "afterFileEdit": [
+      { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
+    ],
+    "stop": [
+      { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
+    ],
+    "afterTabFileEdit": [
+      { "command": "hindsight-daemon emit --source cursor-agent", "timeout": 5 }
+    ]
+  }
+}
