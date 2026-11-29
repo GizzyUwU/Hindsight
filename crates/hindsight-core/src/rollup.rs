@@ -822,6 +822,7 @@ mod tests {
         AttentionConfig::with_seconds(300)
             .without_confirmation()
             .without_contribution()
+            .without_prompt_input()
     }
     fn ts(secs: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(secs, 0).unwrap()

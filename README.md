@@ -42,6 +42,9 @@ minimizing the agent closes the window immediately.
     characters a second: 1 minute for a short one, the full 5 for about 900 characters.
   - A prompt given to headless Claude Code (`claude -p`) isn't one: nobody typed it into a
     session, and a script can send one every few seconds. Typing a one-off `claude -p` by hand loses only that prompt's reach.
+  - Neither is a prompt with no keyboard or mouse input in the agent app within 25 seconds
+    of it, on the same computer: a script typing into the agent's session while you're away
+    earns nothing.
   - **Stopping the agent** (Esc in Claude Code) shows you were watching, and counts as a
     quick reply.
   - An **edit** means typing in a file, as the [VS Code](adapters/vscode/README.md) and
@@ -199,15 +202,16 @@ window, live in [`crates/hindsight-core/src/attention.rs`](crates/hindsight-core
   agent app, its name from a fixed list (`VS Code`, `Zed`, `Terminal`...) are kept, so the
   dashboard can say where your time went. Never which keys, which window or what is on
   screen, and never the name of any other app. It is what lets reading the agent's output count as
-  effort. Set `HINDSIGHT_AGENT_APPS=code,windowsterminal,...` to replace the app list, or
-  `HINDSIGHT_PRESENCE=off` to turn presence off. Run `hindsight-daemon presence` to watch
-  what it sees, live, without recording anything.
+  effort, and it can't be turned off: a prompt only counts when there was input in the agent
+  app within 25 seconds of it. Set `HINDSIGHT_AGENT_APPS=code,windowsterminal,...` to
+  replace the app list. Run `hindsight-daemon presence` to watch what it sees, live, without
+  recording anything.
 - **Presence on Linux** depends on the desktop. X11 sessions, KDE Plasma, Sway and Hyprland
   report both the idle time and the focused app (on KDE under Wayland, through a small KWin
   script the daemon loads). GNOME reports the idle time, but only tells apps which window
   is focused after `gsettings set org.gnome.shell introspect true`; until then, input in any
   app counts. Other Wayland desktops report the idle time if they support
-  `ext-idle-notify-v1`.
+  `ext-idle-notify-v1`; on one that doesn't, nothing is recorded, so prompts don't count.
 - Events are sealed into a blake3 hash chain (`blake3(prev_hash || canonical_json(events))`).
   The server only accepts a batch that links onto the one before it and matches its hash,
   and stamps each with its own clock, so uploaded history can't be rewritten.

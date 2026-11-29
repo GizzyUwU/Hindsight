@@ -641,9 +641,7 @@ async fn run(cfg: Config) -> Result<()> {
         cfg.clone(),
         state.history.clone(),
     ));
-    if presence::enabled() {
-        tokio::spawn(presence::run_loop(db.clone()));
-    }
+    tokio::spawn(presence::run_loop(db.clone()));
     tokio::spawn(zed_agent::run_loop(db.clone()));
 
     axum::serve(listener, api::router(state))

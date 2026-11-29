@@ -23,8 +23,9 @@
 //! used. Which keys, which window and what is on screen never leave the OS, and the name of
 //! any other app is never stored.
 //!
-//! Set `HINDSIGHT_PRESENCE=off` to disable it. `HINDSIGHT_AGENT_APPS` (comma separated
-//! executable or app names) replaces the default list.
+//! It can't be turned off: without it nobody's prompts count (see
+//! `hindsight_core::attention`). `HINDSIGHT_AGENT_APPS` (comma separated executable or app
+//! names) replaces the default list.
 //!
 //! Windows and macOS answer both questions. On Linux it depends on the desktop (see
 //! `presence/linux/mod.rs`); where the focused app can't be known, any input counts, and
@@ -137,13 +138,6 @@ pub const DEFAULT_AGENT_APPS: &[&str] = &[
     "st",
     "st-256color",
 ];
-
-pub fn enabled() -> bool {
-    !matches!(
-        std::env::var("HINDSIGHT_PRESENCE").as_deref(),
-        Ok("off" | "0" | "false")
-    )
-}
 
 fn normalize(name: &str) -> String {
     let name = name.trim().to_lowercase();

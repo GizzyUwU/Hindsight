@@ -317,6 +317,8 @@ async fn migrations_device_flow_uploads_and_stats() {
         1,
         GENESIS,
         vec![
+            // The key that sent the prompt: without input near it, a prompt doesn't count.
+            at(0, EventKind::UserActive),
             at(0, EventKind::PromptSubmitted),
             at(0, EventKind::AgentRunStarted),
             at(45, EventKind::AgentRunFinished),
@@ -365,7 +367,7 @@ async fn migrations_device_flow_uploads_and_stats() {
     .await;
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(resp["accepted_batches"], 1);
-    assert_eq!(resp["accepted_events"], 3);
+    assert_eq!(resp["accepted_events"], 4);
     assert_eq!(resp["head"]["seq"], 1);
     assert!(resp["received_at"].is_string());
 
@@ -476,7 +478,7 @@ async fn migrations_device_flow_uploads_and_stats() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!((events, batches), (5, 2));
+    assert_eq!((events, batches), (6, 2));
 
     // A second computer of the same user, active during the same stretch: counted once.
     let second_key = "hsd_second_device_key";

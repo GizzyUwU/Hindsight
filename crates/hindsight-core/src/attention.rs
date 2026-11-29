@@ -6,6 +6,10 @@
 //! window of `N` seconds (default 35). The window closes early at a `FocusLost` event,
 //! when the agent app is no longer the focused window (another app, or minimized).
 //!
+//! A prompt is only a human signal if its computer recorded keyboard or mouse input in the
+//! agent app within [`PROMPT_INPUT_SECS`] of it: a script typing into the agent's session
+//! while nobody is at the computer earns nothing.
+//!
 //! # Model
 //! * `W` – union of `[t, min(t + N, next FocusLost after t)]` for every human signal.
 //! * `H` – **Hands-on time**: the span between two consecutive human signals when the gap is
@@ -122,11 +126,17 @@ pub const READ_TOKENS_PER_SEC: u64 = 4;
 /// Reading time after a finished run, however short its output (or if it isn't known).
 pub const MIN_READ_SECS: i64 = 30;
 
+/// A prompt only counts if its computer recorded keyboard or mouse input in the agent app
+/// at most this long before or after it. Presence writes input at most every 15 seconds,
+/// sampled every 5, so the key that sent the prompt shows up within 20 seconds; the rest is
+/// slack for the hook firing a moment after the key.
+pub const PROMPT_INPUT_SECS: i64 = 25;
+
 /// Version of the crediting logic in this module. **Bump it whenever a change here can
 /// credit the same events differently.** The server stores the version (with its configured
 /// windows) and recomputes everyone's stored time when it changes, so no minute stays
 /// credited under rules that no longer apply.
-pub const RULES_VERSION: u32 = 7;
+pub const RULES_VERSION: u32 = 8;
 
 /// How far after `e` credit may count, if `e` is a contribution: `full` (the configured
 /// contribution window), or at most [`QUICK_REPLY_SECS`] for a quick reply. See
@@ -278,6 +288,10 @@ pub struct AttentionConfig {
     /// before or after it. `None` lets presence alone earn time, which only makes sense for
     /// testing the other rules on their own.
     pub contribution_within: Option<Duration>,
+    /// A prompt only counts if its computer recorded keyboard or mouse input within this
+    /// long of it (see [`PROMPT_INPUT_SECS`]). `None` skips the check, which only makes
+    /// sense for testing the other rules on their own.
+    pub prompt_input_within: Option<Duration>,
 }
 
 impl Default for AttentionConfig {
@@ -293,6 +307,15 @@ impl AttentionConfig {
             window: Duration::seconds(seconds.max(1)),
             confirm_within: Some(Duration::seconds(CONFIRM_SECS)),
             contribution_within: Some(Duration::seconds(DEFAULT_CONTRIBUTION_SECS)),
+            prompt_input_within: Some(Duration::seconds(PROMPT_INPUT_SECS)),
+        }
+    }
+
+    /// The same rules, but a prompt counts without input near it.
+    pub fn without_prompt_input(self) -> Self {
+        Self {
+            prompt_input_within: None,
+            ..self
         }
     }
 
@@ -533,10 +556,39 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
         times.get(i).copied().unwrap_or(i64::MAX)
     };
 
+    // --- prompts nobody typed: no input on their computer near them ---------------------
+    // A script can type into an agent's session (or a terminal multiplexer can) while
+    // nobody is at the computer. Such a prompt is no human signal at all, like one handed
+    // to a headless agent.
+    let mut inputs: HashMap<Device, Vec<i64>> = HashMap::new();
+    for &(device, e) in tagged
+        .iter()
+        .filter(|(_, e)| e.kind == EventKind::UserActive)
+    {
+        inputs
+            .entry(device)
+            .or_default()
+            .push(e.ts.timestamp_millis());
+    }
+    let typed = |device: Device, e: &Event| {
+        let Some(within) = cfg.prompt_input_within else {
+            return true;
+        };
+        if e.kind != EventKind::PromptSubmitted {
+            return true;
+        }
+        let Some(times) = inputs.get(&device) else {
+            return false;
+        };
+        let (t, w) = (e.ts.timestamp_millis(), within.num_milliseconds());
+        let i = times.partition_point(|&u| u < t.saturating_sub(w));
+        times.get(i).is_some_and(|&u| u <= t.saturating_add(w))
+    };
+
     // --- human signals -> H and W -------------------------------------------------
     let signals: Vec<Signal> = tagged
         .iter()
-        .filter(|(_, e)| e.is_human_signal())
+        .filter(|&&(d, e)| e.is_human_signal() && typed(d, e))
         .map(|&(d, e)| {
             let presence = e.kind == EventKind::UserActive;
             (e.ts.timestamp_millis(), d, &e.project, presence)
@@ -552,14 +604,17 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     let near_contribution: Option<Vec<Span>> = cfg.contribution_within.map(|c| {
         let full = c.max(Duration::milliseconds(1));
         let mut spans = Vec::new();
-        for (_, e) in &tagged {
+        for &(d, e) in &tagged {
             let t = e.ts.timestamp_millis();
             let lines = session_lines.entry(&e.meta.session_hash).or_default();
             if e.kind == EventKind::ToolUsed {
                 *lines += u64::from(e.meta.lines_added.unwrap_or(0))
                     + u64::from(e.meta.lines_removed.unwrap_or(0));
             }
-            if let Some((before, after)) = contribution_span(e, full, repeats.is_repeat(e)) {
+            let span = typed(d, e)
+                .then(|| contribution_span(e, full, repeats.is_repeat(e)))
+                .flatten();
+            if let Some((before, after)) = span {
                 let before = before.num_milliseconds().max(1);
                 let after = after.num_milliseconds().max(1);
                 spans.push((t.saturating_sub(before), t.saturating_add(after)));
@@ -599,10 +654,10 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
         .unwrap_or(Duration::seconds(DEFAULT_CONTRIBUTION_SECS))
         .num_milliseconds();
     let composing: Vec<Span> = merge(
-        sorted
+        tagged
             .iter()
-            .filter(|e| !is_quick_reply(e) && !repeats.is_repeat(e))
-            .filter_map(|e| {
+            .filter(|&&(d, e)| typed(d, e) && !is_quick_reply(e) && !repeats.is_repeat(e))
+            .filter_map(|&(_, e)| {
                 let secs = composed_len(e)? / COMPOSE_CHARS_PER_SEC;
                 let ms = i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX);
                 let t = e.ts.timestamp_millis();
@@ -1081,6 +1136,7 @@ mod tests {
         AttentionConfig::with_seconds(300)
             .without_confirmation()
             .without_contribution()
+            .without_prompt_input()
     }
 
     fn unattended(events: &[Event]) -> Vec<(i64, i64)> {
@@ -1534,7 +1590,8 @@ mod tests {
             &events,
             &AttentionConfig::with_seconds(600)
                 .without_confirmation()
-                .without_contribution(),
+                .without_contribution()
+                .without_prompt_input(),
             FAR,
         );
         assert_eq!(out, vec![(Ai, 0, 600)]);
@@ -1553,7 +1610,7 @@ mod tests {
 
     /// Confirmation on, with a 90s window so the timings below read easily.
     fn ninety() -> AttentionConfig {
-        AttentionConfig::with_seconds(90)
+        AttentionConfig::with_seconds(90).without_prompt_input()
     }
     fn run_confirmed(events: &[Event]) -> Vec<(CreditKind, i64, i64)> {
         run_with(events, &ninety(), FAR)
@@ -1894,6 +1951,7 @@ mod tests {
         AttentionConfig::with_seconds(45)
             .without_confirmation()
             .with_contribution_secs(600)
+            .without_prompt_input()
     }
 
     /// Mouse or keyboard input in the agent app every 30s over `[from, to]`.
@@ -2209,6 +2267,84 @@ mod tests {
         events.push(ev(FocusLost, 200));
         let out = run_with(&events, &cfg, FAR);
         assert_eq!(out, vec![(H, 0, 15), (Ai, 15, 195)]);
+    }
+
+    // --- prompts need someone at the keyboard -------------------------------------------
+
+    /// The real rules, without confirmation so the timings below read easily.
+    fn typed_rules() -> AttentionConfig {
+        AttentionConfig::with_seconds(35).without_confirmation()
+    }
+
+    fn breakdown_tagged(
+        events: &[(Device, Event)],
+        cfg: &AttentionConfig,
+    ) -> Vec<(CreditKind, i64, i64)> {
+        let tagged: Vec<(Device, &Event)> = events.iter().map(|(d, e)| (*d, e)).collect();
+        breakdown_devices(&tagged, cfg, ts(FAR))
+            .0
+            .iter()
+            .map(|i| (i.kind, i.start.timestamp(), i.end.timestamp()))
+            .collect()
+    }
+
+    #[test]
+    fn prompts_nobody_typed_earn_nothing() {
+        // A script types a different 40 character prompt into the agent's session every
+        // 30s for ten minutes, and nobody touches the computer.
+        let mut events = vec![ev(AgentRunFinished, 600)];
+        for (i, t) in (0..600).step_by(30).enumerate() {
+            let mut prompt = text(ev(PromptSubmitted, t), 40);
+            prompt.meta.content_hash = Some(format!("prompt {i}"));
+            events.extend([prompt, ev(AgentRunStarted, t), ev(ToolUsed, t + 15)]);
+        }
+        let real = AttentionConfig::with_seconds(35);
+        assert!(run_with(&events, &real, FAR).is_empty());
+        let away: i64 = unattended_runs(&events, &real, ts(FAR))
+            .iter()
+            .map(|r| (r.end - r.start).num_seconds())
+            .sum();
+        assert_eq!(away, 600);
+        // Without the check, the same events earn the whole run up to the last prompt
+        // (the 30s after it are Watching that nothing confirms).
+        let unchecked = run_with(&events, &real.without_prompt_input(), FAR);
+        assert_eq!(total(&unchecked, H) + total(&unchecked, Ai), 570);
+    }
+
+    #[test]
+    fn a_prompt_counts_with_input_up_to_25_seconds_either_side() {
+        let prompt = || text(ev(PromptSubmitted, 1_000), 40);
+        let with_input = |at: i64| run_with(&[ev(UserActive, at), prompt()], &typed_rules(), FAR);
+        // Input before the prompt: the gap to it is Hands-on.
+        assert_eq!(with_input(1_000 - PROMPT_INPUT_SECS), vec![(H, 975, 1_000)]);
+        assert!(with_input(1_000 - PROMPT_INPUT_SECS - 1).is_empty());
+        // Input after it (presence writes the key that sent it a little later).
+        assert_eq!(
+            with_input(1_000 + PROMPT_INPUT_SECS),
+            vec![(H, 1_000, 1_000 + PROMPT_INPUT_SECS)]
+        );
+        assert!(with_input(1_000 + PROMPT_INPUT_SECS + 1).is_empty());
+    }
+
+    #[test]
+    fn input_on_another_computer_does_not_vouch_for_a_prompt() {
+        let mut events = vec![
+            (PC, text(ev(PromptSubmitted, 1_000), 40)),
+            (LAPTOP, ev(UserActive, 1_010)),
+        ];
+        assert!(breakdown_tagged(&events, &typed_rules()).is_empty());
+        events.push((PC, ev(UserActive, 990)));
+        assert_eq!(
+            breakdown_tagged(&events, &typed_rules()),
+            vec![(H, 990, 1_010)]
+        );
+    }
+
+    #[test]
+    fn only_prompts_need_input_near_them() {
+        // Edits, reviews and commits come from tools that see the person act.
+        let events = [ev(EditorActivity, 0), ev(DiffReviewed, 20)];
+        assert_eq!(run_with(&events, &typed_rules(), FAR), vec![(H, 0, 20)]);
     }
 
     #[test]

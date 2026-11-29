@@ -140,6 +140,7 @@ mod tests {
         AttentionConfig::with_seconds(300)
             .without_confirmation()
             .without_contribution()
+            .without_prompt_input()
     }
 
     fn ts(secs: i64) -> DateTime<Utc> {
@@ -288,7 +289,7 @@ mod tests {
             ev(EventKind::ToolUsed, 1500, "a"),
             ev(EventKind::AgentRunFinished, 2000, "a"),
         ];
-        let strict = AttentionConfig::with_seconds(300);
+        let strict = AttentionConfig::with_seconds(300).without_prompt_input();
         let r = run(&events, &strict, 0);
         assert_eq!(r.ai_assisted_seconds, 0);
         assert_eq!(r.unattended_seconds, 1000);
