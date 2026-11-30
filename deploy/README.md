@@ -104,7 +104,7 @@ docker run --rm -v hindsight_backups:/b alpine cat /b/hindsight-<date>.sql.gz \
 
 ## 7. A tester's computer
 
-1. Get the daemon: the `hindsight-daemon-<os>` artifact of a green **CI** run, or
+1. Get the daemon: the `hindsight-daemon-<os>-<arch>` artifact of a green **Build** run, or
    `cargo install --path crates/hindsight-daemon`. Put it on the `PATH`.
 2. Start it and link it to your server (the URL is saved, so this is once per computer):
 
