@@ -32,6 +32,10 @@ uuid = { version = "1.20.0", features = ["v7"] }
 [lints]
 workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+static_vcruntime = "3.0.0"
+tauri-winres = "0.3.7"
+
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
 

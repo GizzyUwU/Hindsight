@@ -2623,6 +2623,8 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "static_vcruntime",
+ "tauri-winres",
  "tokio",
  "tower",
  "tracing",
