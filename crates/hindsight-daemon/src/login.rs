@@ -104,9 +104,26 @@ pub async fn wait_for_approval(
     }
 }
 
+/// The name the device is listed under in Settings. An app started from Finder, the Dock or a
+/// desktop launcher has none of these variables, so on macOS and Linux ask the system.
 fn hostname() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .or_else(|_| std::env::var("HOST"))
-        .unwrap_or_else(|_| "unknown-device".to_string())
+        .ok()
+        .or_else(system_name)
+        .unwrap_or_else(|| "unknown-device".to_string())
+}
+
+/// macOS: the name from System Settings > General > Sharing ("Jane's MacBook Pro").
+/// Elsewhere: the host name.
+fn system_name() -> Option<String> {
+    let (cmd, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("scutil", &["--get", "ComputerName"])
+    } else {
+        ("hostname", &[])
+    };
+    let out = std::process::Command::new(cmd).args(args).output().ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !name.is_empty()).then_some(name)
 }
