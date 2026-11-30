@@ -49,6 +49,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "mixid_mbb",
+    "copyright": "© 2026 mixid_mbb",
+    "homepage": "https://hindsight.mixidthesilly.dev",
     "shortDescription": "Attention-based time tracker for hand coding and AI-assisted work",
     "windows": {
       "nsis": {

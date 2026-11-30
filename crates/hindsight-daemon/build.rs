@@ -15,7 +15,11 @@ fn main() {
         let mut res = tauri_winres::WindowsResource::new();
         res.set_icon(ICON)
             .set("FileDescription", "Hindsight background tracker")
-            .set("ProductName", "Hindsight");
+            .set("ProductName", "Hindsight")
+            // The same as `bundle.publisher` and `bundle.copyright` in tauri.conf.json, which
+            // the app's exe and the installer get theirs from.
+            .set("CompanyName", "mixid_mbb")
+            .set("LegalCopyright", "© 2026 mixid_mbb");
         res.compile().expect("embedding the daemon's icon");
         if std::env::var("PROFILE").as_deref() == Ok("release") {
             static_vcruntime::metabuild();

@@ -60,3 +60,70 @@ jobs:
             target/release/bundle/dmg/*.dmg
             target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
+
+  # A `v*` tag: put the three installers in a draft GitHub Release with their SHA-256 sums,
+  # send them to VirusTotal (when the VT_API_KEY secret is set) and write the winget
+  # manifests. Check the scans, then publish the draft by hand (RELEASING.md).
+  release:
+    name: draft release
+    needs: installer
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hindsight-installer-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Release notes
+        run: |
+          {
+            echo "## Checksums (SHA-256)"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+            echo
+            echo 'On Windows: `Get-FileHash .\<file>` prints the same hash.'
+          } > notes.md
+      # The free API takes 4 requests a minute; each file is 2 (an upload address, the upload).
+      # The upload address takes files of any size, past the plain endpoint's 32 MB.
+      - name: VirusTotal
+        if: env.VT_API_KEY != ''
+        run: |
+          {
+            echo
+            echo "## VirusTotal"
+            echo
+          } >> notes.md
+          first=1
+          while read -r sum file; do
+            [ "$first" = 1 ] || sleep 40
+            first=0
+            upload=$(curl -fsS -H "x-apikey: $VT_API_KEY" https://www.virustotal.com/api/v3/files/upload_url | jq -r .data)
+            curl -fsS -H "x-apikey: $VT_API_KEY" -F "file=@dist/$file" "$upload" > /dev/null
+            echo "- [$file](https://www.virustotal.com/gui/file/$sum)" >> notes.md
+            echo "sent $file"
+          done < <(grep -v SHA256SUMS dist/SHA256SUMS.txt)
+      - name: winget manifests
+        run: node scripts/winget-manifests.mjs "$TAG" dist/*-setup.exe target/winget
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winget-manifests
+          path: target/winget
+      - name: Draft release
+        run: |
+          gh release create "$TAG" dist/* --draft --verify-tag \
+            --title "Hindsight ${TAG#v}" --notes-file notes.md
