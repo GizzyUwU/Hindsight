@@ -4,8 +4,8 @@
 //
 //   node scripts/update-manifest.mjs <tag> <dir>
 //
-// <dir> holds the release's files as build-installer.mjs names them, each update with the .sig
-// made next to it. latest.json is written into <dir>, to go up with the rest. The apps read it
+// <dir> holds the release's files as release-names.mjs names them, each update with the .sig
+// made next to it. latest.json carries the signatures, so the .sig files needn't go up. latest.json is written into <dir>, to go up with the rest. The apps read it
 // from the newest published release, so a draft reaches nobody until it's published.
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -21,12 +21,12 @@ const REPO = 'https://github.com/MIXIDtheSilly/Hindsight';
 
 /** The updater's name for each platform, by the end of the file it installs from. */
 const PLATFORMS = [
-  [/_x64-setup\.exe$/, 'windows-x86_64'],
-  [/_arm64-setup\.exe$/, 'windows-aarch64'],
-  [/_aarch64\.app\.tar\.gz$/, 'darwin-aarch64'],
-  [/_x64\.app\.tar\.gz$/, 'darwin-x86_64'],
-  [/_amd64\.AppImage$/, 'linux-x86_64'],
-  [/_aarch64\.AppImage$/, 'linux-aarch64']
+  [/-Windows-Setup\.exe$/, 'windows-x86_64'],
+  [/-Windows-ARM64-Setup\.exe$/, 'windows-aarch64'],
+  [/-macOS-Apple-Silicon-update\.tar\.gz$/, 'darwin-aarch64'],
+  [/-macOS-Intel-update\.tar\.gz$/, 'darwin-x86_64'],
+  [/-Linux-x64\.AppImage$/, 'linux-x86_64'],
+  [/-Linux-ARM64\.AppImage$/, 'linux-aarch64']
 ];
 
 const platforms = {};

@@ -40,7 +40,7 @@ jobs:
           path: dist
           merge-multiple: true
       # The artifacts keep the bundler's folders (nsis/, dmg/, macos/, appimage/); the release
-      # wants the files side by side. build-installer.mjs gives each a name of its own, and if two
+      # wants the files side by side. The bundler gives each a name of its own, and if two
       # ever clash, the second stays put and deleting its folder fails the job.
       - name: Flatten
         working-directory: dist
@@ -48,21 +48,50 @@ jobs:
           find . -mindepth 2 -type f -exec mv --no-clobber -t . {} +
           find . -mindepth 1 -type d -delete
           ls -l
+      # Hindsight-0.1.0-Windows-Setup.exe and so on, instead of the bundler's names.
+      - name: Name the files
+        run: node scripts/release-names.mjs "$TAG" dist
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum -- * > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name '*.sig' -printf '%P\n' | sort | xargs sha256sum -- > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      # latest.json carries each update's signature, so the .sig files stay off the release page.
+      - name: Update manifest (latest.json)
+        run: |
+          node scripts/update-manifest.mjs "$TAG" dist
+          rm dist/*.sig
+      # A starting point: write what's new at the top before publishing (RELEASING.md).
       - name: Release notes
         run: |
+          v=${TAG#v}
+          dl="https://github.com/${{ github.repository }}/releases/download/$TAG"
           {
-            echo "## Checksums (SHA-256)"
+            echo "<!-- What's new in this release: write it here before publishing. -->"
+            echo
+            echo "## Which file do I need?"
+            echo
+            echo "| Your computer | Download |"
+            echo "| --- | --- |"
+            echo "| Windows | [Hindsight-$v-Windows-Setup.exe]($dl/Hindsight-$v-Windows-Setup.exe) |"
+            echo "| Mac with an M chip | [Hindsight-$v-macOS-Apple-Silicon.dmg]($dl/Hindsight-$v-macOS-Apple-Silicon.dmg) |"
+            echo "| Mac with an Intel chip | [Hindsight-$v-macOS-Intel.dmg]($dl/Hindsight-$v-macOS-Intel.dmg) |"
+            echo "| Linux | [Hindsight-$v-Linux-x64.AppImage]($dl/Hindsight-$v-Linux-x64.AppImage) |"
+            echo "| Linux on ARM | [Hindsight-$v-Linux-ARM64.AppImage]($dl/Hindsight-$v-Linux-ARM64.AppImage) |"
+            echo
+            echo 'Not sure which Mac you have? Apple menu → **About This Mac**: "Chip: Apple M…" means Apple Silicon.'
+            echo
+            echo 'The `-update.tar.gz` files and `latest.json` are for the app updating itself. You can ignore them.'
+            echo
+            echo "<details><summary>Checksums (SHA-256)</summary>"
             echo
             echo '```'
             cat dist/SHA256SUMS.txt
             echo '```'
             echo
-            echo 'On Windows: `Get-FileHash .\<file>` prints the same hash.'
+            echo 'On Windows, `Get-FileHash .\<file>` prints the same hash.'
+            echo
+            echo "</details>"
           } > notes.md
       # The free API takes 4 requests a minute; each file is 2 (an upload address, the upload).
       # The upload address takes files of any size, past the plain endpoint's 32 MB.
@@ -71,7 +100,7 @@ jobs:
         run: |
           {
             echo
-            echo "## VirusTotal"
+            echo "<details><summary>VirusTotal scans</summary>"
             echo
           } >> notes.md
           first=1
@@ -83,10 +112,9 @@ jobs:
             echo "- [$file](https://www.virustotal.com/gui/file/$sum)" >> notes.md
             echo "sent $file"
           done < <(grep -E '\.(exe|dmg|AppImage)$' dist/SHA256SUMS.txt)
-      - name: Update manifest (latest.json)
-        run: node scripts/update-manifest.mjs "$TAG" dist
+          printf '\n</details>\n' >> notes.md
       - name: winget manifests
-        run: node scripts/winget-manifests.mjs "$TAG" dist/*-setup.exe target/winget
+        run: node scripts/winget-manifests.mjs "$TAG" dist/*-Windows-Setup.exe target/winget
       - uses: actions/upload-artifact@v4
         with:
           name: winget-manifests

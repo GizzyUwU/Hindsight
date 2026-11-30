@@ -5,14 +5,16 @@ connecting your tools and picking a few settings.
 
 ## Install
 
-**Windows**: run `Hindsight_<version>_x64-setup.exe`. It installs for your user only (no
+**Windows**: run `Hindsight-<version>-Windows-Setup.exe`. It installs for your user only (no
 admin needed) into `%LOCALAPPDATA%\Hindsight`. The installer isn't signed yet, so Windows
 SmartScreen may warn you: click **More info**, then **Run anyway**.
 
-**macOS**: open the `.dmg` and drag Hindsight into Applications. The app isn't notarized
+**macOS**: open `Hindsight-<version>-macOS-Apple-Silicon.dmg` (a Mac with an M chip) or
+`Hindsight-<version>-macOS-Intel.dmg` and drag Hindsight into Applications. The app isn't notarized
 yet: the first time, right-click it in Applications and choose **Open**.
 
-**Linux** (any distribution): put `Hindsight_<version>_amd64.AppImage` where it will stay,
+**Linux** (any distribution): put `Hindsight-<version>-Linux-x64.AppImage` (or `-Linux-ARM64`)
+where it will stay,
 for example `~/Applications`, make it executable (`chmod +x`) and run it. No root needed.
 Hindsight starts from that file at every login, so move it before the first run, not after.
 The tray icon needs your desktop's AppIndicator support: KDE has it; on GNOME, add the
