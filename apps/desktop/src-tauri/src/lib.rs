@@ -340,8 +340,22 @@ fn hide_byte(app: &AppHandle) {
     }
 }
 
+/// macOS: while the dashboard is open the app is a regular one (Dock icon, Cmd-Tab, menu bar);
+/// with only the tray and Byte it keeps out of the Dock.
+#[cfg(target_os = "macos")]
+fn set_in_dock(app: &AppHandle, on: bool) {
+    let policy = if on {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
+    let _ = app.set_activation_policy(policy);
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        #[cfg(target_os = "macos")]
+        set_in_dock(app, true);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
@@ -1095,6 +1109,10 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                #[cfg(target_os = "macos")]
+                if window.label() == "main" {
+                    set_in_dock(window.app_handle(), false);
+                }
                 if window.label() == "byte" {
                     window.app_handle().state::<AppState>().set_prompt(None);
                 }
@@ -1118,6 +1136,7 @@ pub fn run() {
             if let Some(byte) = app.get_webview_window("byte") {
                 BYTE_ANCHORED.store(anchor_byte(&byte), Ordering::Relaxed);
             }
+            // Out of the Dock until the dashboard shows (`show_main` puts it back).
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             // The dashboard draws its own title bar. On macOS keep the native traffic lights
@@ -1147,8 +1166,15 @@ pub fn run() {
             spawn_poller(app.handle().clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the Hindsight desktop app");
+        .build(tauri::generate_context!())
+        .expect("error while building the Hindsight desktop app")
+        .run(|_app, _event| {
+            // Clicking the Dock icon (or opening the app from Finder again) shows the dashboard.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                show_main(_app);
+            }
+        });
 }
 
 #[cfg(test)]
