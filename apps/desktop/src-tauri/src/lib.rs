@@ -342,10 +342,19 @@ fn hide_byte(app: &AppHandle) {
     }
 }
 
+/// macOS: whether the app is in the Dock now. It launches as a regular app, so it starts in.
+#[cfg(target_os = "macos")]
+static IN_DOCK: AtomicBool = AtomicBool::new(true);
+
 /// macOS: while the dashboard is open the app is a regular one (Dock icon, Cmd-Tab, menu bar);
-/// with only the tray and Byte it keeps out of the Dock.
+/// with only the tray and Byte it keeps out of the Dock. Only real changes go through: taking
+/// the app out and putting it straight back (as an ordinary launch would) leaves the Dock with
+/// a tile of no width, so the app looks missing from it.
 #[cfg(target_os = "macos")]
 fn set_in_dock(app: &AppHandle, on: bool) {
+    if IN_DOCK.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
     let policy = if on {
         tauri::ActivationPolicy::Regular
     } else {
@@ -1174,9 +1183,17 @@ pub fn run() {
             if let Some(byte) = app.get_webview_window("byte") {
                 BYTE_ANCHORED.store(anchor_byte(&byte), Ordering::Relaxed);
             }
-            // Out of the Dock until the dashboard shows (`show_main` puts it back).
+            // Started at login, or again after updating itself: stay in the tray. Opened by
+            // hand: show the dashboard. (`just_updated` counts once, so ask it only here.)
+            let quiet = std::env::args().any(|a| a == AUTOSTART_ARG)
+                || data_dir().is_some_and(|d| updates::just_updated(&d));
+            // A quiet start is out of the Dock until the dashboard shows (`show_main` puts it
+            // back). Opened by hand it stays in, as it launched.
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            if quiet {
+                IN_DOCK.store(false, Ordering::Relaxed);
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             // The dashboard draws its own title bar. On macOS keep the native traffic lights
             // by bringing the frame back as a transparent overlay instead of going frameless.
             #[cfg(target_os = "macos")]
@@ -1185,10 +1202,6 @@ pub fn run() {
                 let _ = w.set_title_bar_style(tauri::TitleBarStyle::Overlay);
                 let _ = w.set_title("");
             }
-            // Started at login, or again after updating itself: stay in the tray. Opened by
-            // hand: show the dashboard.
-            let quiet = std::env::args().any(|a| a == AUTOSTART_ARG)
-                || data_dir().is_some_and(|d| updates::just_updated(&d));
             if !quiet {
                 show_main(app.handle());
             }
