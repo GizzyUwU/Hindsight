@@ -51,11 +51,12 @@ jobs:
             os: macos-latest
           - name: macOS Intel
             os: macos-15-intel
-          # The oldest supported Ubuntu, so the AppImage runs on older glibc too.
+          # The AppImage runs on this Ubuntu's glibc (2.39) or newer. Not 22.04: xcap's PipeWire
+          # bindings need newer PipeWire headers than its 0.3.48.
           - name: Linux x64
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - name: Linux ARM
-            os: ubuntu-22.04-arm
+            os: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
