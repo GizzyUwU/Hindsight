@@ -13,13 +13,17 @@
 //   node scripts/build-installer.mjs --bundles msi   # anything else is passed to `tauri build`
 //   node scripts/build-installer.mjs --server http://localhost:8080   # sign in somewhere else
 //
+// With TAURI_SIGNING_PRIVATE_KEY set (release builds in CI), it also makes the signed files the
+// app updates itself from (src/updates.rs): the installer's .sig on Windows and Linux, and
+// Hindsight_<version>_<arch>.app.tar.gz with its .sig on macOS. Without it, no update files.
+//
 // The daemon in the installer signs people in at the hosted server (SERVER below), so the
 // installer works on anyone's computer; a plain `cargo build` keeps using a local one.
 //
 // Needs Rust, Node 20+ and, on Linux, Tauri's system libraries (see .github/workflows/ci.yml).
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -107,7 +111,26 @@ run(
 if (!existsSync(join(desktop, 'node_modules'))) run('npm', ['ci'], desktop);
 const extra = args;
 const bundles = extra.includes('--bundles') || extra.includes('-b') ? [] : ['--bundles', defaultBundles];
-run('npx', ['tauri', 'build', '--config', join('src-tauri', 'tauri.installer.conf.json'), ...bundles, ...extra], desktop);
+const configs = ['--config', join('src-tauri', 'tauri.installer.conf.json')];
+const signed = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY);
+if (signed) {
+  const updater = join(binaries, 'updater.conf.json');
+  writeFileSync(updater, JSON.stringify({ bundle: { createUpdaterArtifacts: true } }));
+  configs.push('--config', updater);
+  console.log('\nSigning the update files (TAURI_SIGNING_PRIVATE_KEY is set)');
+}
+run('npx', ['tauri', 'build', ...configs, ...bundles, ...extra], desktop);
+
+// macOS names its update Hindsight.app.tar.gz on both processors; name it like the .dmg, so
+// the Apple Silicon and Intel ones can sit side by side in a release.
+const macos = join(root, 'target', 'release', 'bundle', 'macos');
+if (signed && existsSync(join(macos, 'Hindsight.app.tar.gz'))) {
+  const { version } = JSON.parse(readFileSync(join(desktop, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  const arch = { arm64: 'aarch64', x64: 'x64' }[process.arch] ?? process.arch;
+  for (const ext of ['', '.sig']) {
+    renameSync(join(macos, `Hindsight.app.tar.gz${ext}`), join(macos, `Hindsight_${version}_${arch}.app.tar.gz${ext}`));
+  }
+}
 
 // The page and its scripts must come from the same frontend build (see `root` above), or
 // the installed app shows a blank window.

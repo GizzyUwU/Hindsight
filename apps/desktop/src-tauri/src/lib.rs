@@ -2,10 +2,12 @@
 //!
 //! The app is a thin client of the local daemon (`hindsight-daemon run`). It reads the
 //! daemon's token file and talks to `127.0.0.1` itself, so the webview never sees the token.
-//! An installed app also keeps the daemon running and starts at login (see `supervisor`).
+//! An installed app also keeps the daemon running and starts at login (see `supervisor`),
+//! and updates itself in the background (see `updates`).
 
 mod pictures;
 mod supervisor;
+mod updates;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1034,6 +1036,41 @@ fn spawn_poller(app: AppHandle) {
     });
 }
 
+/// After an update the old version's daemon can still be running: macOS and Linux leave it
+/// be (the Windows installer stops it). Stop it and start this version's when it is older.
+/// Never touches a newer one, such as a developer's own build.
+async fn restart_old_daemon(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.supervisor.manages() {
+        return;
+    }
+    let Ok(status) = get_json::<DaemonStatus>(&state.client, "/v1/status").await else {
+        return;
+    };
+    let ours = env!("CARGO_PKG_VERSION");
+    if !updates::is_older(&status.version, ours) {
+        return;
+    }
+    eprintln!(
+        "hindsight-desktop: replacing daemon {} with {ours}",
+        status.version
+    );
+    if let Err(e) = post_json(&state.client, "/v1/shutdown", None::<&()>).await {
+        eprintln!("hindsight-desktop: the old daemon wouldn't stop: {e}");
+        return;
+    }
+    // Wait for it to let go of its port, then start ours.
+    for _ in 0..50 {
+        if !supervisor::is_running(supervisor::port()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if let Err(e) = state.supervisor.start_now() {
+        eprintln!("hindsight-desktop: {e}");
+    }
+}
+
 // ---- entry point ----------------------------------------------------------------------------------
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1050,6 +1087,7 @@ pub fn run() {
                 .arg(AUTOSTART_ARG)
                 .build(),
         )
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::new())
         .register_uri_scheme_protocol("snapshot", |_ctx, request| {
             pictures::serve(request.uri().path())
@@ -1128,8 +1166,11 @@ pub fn run() {
                 let _ = w.set_title_bar_style(tauri::TitleBarStyle::Overlay);
                 let _ = w.set_title("");
             }
-            // Started at login: stay in the tray. Opened by hand: show the dashboard.
-            if !std::env::args().any(|a| a == AUTOSTART_ARG) {
+            // Started at login, or again after updating itself: stay in the tray. Opened by
+            // hand: show the dashboard.
+            let quiet = std::env::args().any(|a| a == AUTOSTART_ARG)
+                || data_dir().is_some_and(|d| updates::just_updated(&d));
+            if !quiet {
                 show_main(app.handle());
             }
             ensure_start_at_login(app.handle());
@@ -1145,6 +1186,8 @@ pub fn run() {
             state.supervisor.connect_tools(vsix);
             build_tray(app.handle())?;
             spawn_poller(app.handle().clone());
+            tauri::async_runtime::spawn(restart_old_daemon(app.handle().clone()));
+            updates::spawn(app.handle().clone(), data_dir());
             Ok(())
         })
         .run(tauri::generate_context!())

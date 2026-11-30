@@ -14,10 +14,13 @@ permissions:
 jobs:
   installer:
     uses: ./.github/workflows/build.yml
+    # TAURI_SIGNING_PRIVATE_KEY, to sign the updates.
+    secrets: inherit
 
-  # A `v*` tag: put the installers in a draft GitHub Release with their SHA-256 sums,
-  # send them to VirusTotal (when the VT_API_KEY secret is set) and write the winget
-  # manifests. Check the scans, then publish the draft by hand (RELEASING.md).
+  # A `v*` tag: put the installers in a draft GitHub Release with their SHA-256 sums and the
+  # updates' latest.json, send the installers to VirusTotal (when the VT_API_KEY secret is set)
+  # and write the winget manifests. Check the scans, then publish the draft by hand
+  # (RELEASING.md): installed apps update once it's published.
   release:
     name: draft release
     needs: installer
@@ -70,7 +73,9 @@ jobs:
             curl -fsS -H "x-apikey: $VT_API_KEY" -F "file=@dist/$file" "$upload" > /dev/null
             echo "- [$file](https://www.virustotal.com/gui/file/$sum)" >> notes.md
             echo "sent $file"
-          done < <(grep -v SHA256SUMS dist/SHA256SUMS.txt)
+          done < <(grep -E '\.(exe|dmg|AppImage)$' dist/SHA256SUMS.txt)
+      - name: Update manifest (latest.json)
+        run: node scripts/update-manifest.mjs "$TAG" dist
       - name: winget manifests
         run: node scripts/winget-manifests.mjs "$TAG" dist/*-setup.exe target/winget
       - uses: actions/upload-artifact@v4

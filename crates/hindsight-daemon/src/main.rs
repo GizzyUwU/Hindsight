@@ -634,7 +634,9 @@ async fn run(cfg: Config) -> Result<()> {
         today: Arc::new(recap::Today::new()?),
         history: Arc::new(history::History::new()?),
         account: Arc::new(account::Account::new()?),
+        shutdown: Default::default(),
     };
+    let shutdown = state.shutdown.clone();
     tokio::spawn(sync::run_loop(db.clone(), cfg.clone()));
     tokio::spawn(history::run_loop(
         db.clone(),
@@ -645,8 +647,12 @@ async fn run(cfg: Config) -> Result<()> {
     tokio::spawn(zed_agent::run_loop(db.clone()));
 
     axum::serve(listener, api::router(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                // The app, replacing this daemon with its own newer one.
+                _ = shutdown.notified() => {}
+            }
         })
         .await?;
 
