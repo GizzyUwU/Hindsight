@@ -81,6 +81,9 @@
   .shot {
     position: relative;
     display: block;
+    /* Everything inside is absolutely positioned, so the drawing has no width of its own.
+       Older WebKit (macOS 12) doesn't stretch an aspect-ratio flex item and shrinks it to a dot. */
+    width: 100%;
     aspect-ratio: 16 / 10;
     border-radius: 12px;
     overflow: hidden;
