@@ -38,6 +38,8 @@ pub struct AppState {
     pub today: Arc<recap::Today>,
     pub history: Arc<history::History>,
     pub account: Arc<account::Account>,
+    /// Told by `POST /v1/shutdown`; `run` then stops the daemon as Ctrl+C would.
+    pub shutdown: Arc<tokio::sync::Notify>,
 }
 
 /// Errors surfaced to API clients. Internal details are logged, not returned.
@@ -90,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/login/cancel", post(post_login_cancel))
         .route("/v1/logout", post(post_logout))
         .route("/v1/sync", post(post_sync))
+        .route("/v1/shutdown", post(post_shutdown))
         .merge(wakatime::routes())
         .merge(crate::profile::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth))
@@ -319,6 +322,14 @@ async fn post_reveal(
             ))
         }
     }
+}
+
+/// Stop the daemon cleanly, as Ctrl+C does. The app asks after it updated itself, when the
+/// daemon still running is an older version, then starts its own.
+async fn post_shutdown(State(s): State<AppState>) -> StatusCode {
+    tracing::info!("asked to shut down");
+    s.shutdown.notify_one();
+    StatusCode::NO_CONTENT
 }
 
 async fn post_snooze(
@@ -936,6 +947,7 @@ mod tests {
             today: Arc::new(recap::Today::new().unwrap()),
             history: Arc::new(history::History::new().unwrap()),
             account: Arc::new(account::Account::new().unwrap()),
+            shutdown: Default::default(),
         });
         (router, db)
     }
@@ -1001,6 +1013,7 @@ mod tests {
             today: Arc::new(recap::Today::new().unwrap()),
             history: Arc::new(history::History::new().unwrap()),
             account: Arc::new(account::Account::new().unwrap()),
+            shutdown: Default::default(),
         });
         let bearer = format!("Bearer {TOKEN}");
         let call =
@@ -1163,6 +1176,7 @@ mod project_attribution_tests {
             today: Arc::new(recap::Today::new().unwrap()),
             history: Arc::new(history::History::new().unwrap()),
             account: Arc::new(account::Account::new().unwrap()),
+            shutdown: Default::default(),
         }
     }
 
@@ -1175,6 +1189,16 @@ mod project_attribution_tests {
             .body(Body::from(body.to_string()))
             .unwrap();
         router(state.clone()).oneshot(req).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn shutdown_tells_run_to_stop() {
+        let s = state();
+        assert_eq!(post(&s, "/v1/shutdown", "{}").await, StatusCode::NO_CONTENT);
+        // The request is kept for `run` even though nothing was waiting for it yet.
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.shutdown.notified())
+            .await
+            .expect("run is told to stop");
     }
 
     fn checkin_projects(db: &Db) -> Vec<Option<String>> {
