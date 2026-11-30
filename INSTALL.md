@@ -1,7 +1,7 @@
 # Installing Hindsight
 
-Hindsight is in beta. The installer sets up everything on your computer; signing in to the
-server is still a manual step (below).
+Hindsight is in beta. Run the installer, then the app walks you through the rest: signing in,
+connecting your tools and picking a few settings.
 
 ## Install
 
@@ -18,10 +18,24 @@ Hindsight starts from that file at every login, so move it before the first run,
 The tray icon needs your desktop's AppIndicator support: KDE has it; on GNOME, add the
 *AppIndicator and KStatusNotifierItem Support* extension.
 
-When it's done, Hindsight opens its dashboard and puts Byte the cat in your tray (the menu
-bar on macOS). Closing the window keeps it running in the tray.
+When it's done, Hindsight puts Byte the cat in your tray (the menu bar on macOS) and opens
+setup. Closing the window keeps it running in the tray.
 
-## What the installer sets up
+## Setup
+
+The first time you open Hindsight, Byte takes you through a few quick screens:
+
+1. **Sign in with Hack Club.** Your browser opens; sign in there and approve the computer.
+   Until you do, time is only counted on your computer and never synced.
+2. **Your tools.** Byte connects every agent and editor he finds (the list is below) and
+   ticks each one off. If one shows a "!", hover it to see what went wrong.
+3. **About you, look and tracking, privacy.** A few settings, all of which you can change
+   later in Settings.
+
+Setup comes back if this computer is ever signed out, and you can run it again any time from
+**Settings → Setup**.
+
+## What gets set up
 
 - **The tracker runs in the background.** The app starts the Hindsight daemon (the part that
   records and syncs) with no window, and starts it again if it stops. Quitting from the tray
@@ -48,21 +62,21 @@ bar on macOS). Closing the window keeps it running in the tray.
 The installer doesn't add Hindsight to your `PATH`. The dashboard's Settings page shows the
 full command for the daemon when you need it.
 
-## Sign in
+## Signing in from a terminal
 
-Until you sign in, time is counted on your computer only. To sync it, open a terminal and
-run the daemon's `login` with the server address you were given:
+You don't need this if you signed in during setup. It's for signing in without the app, or to
+a different server than the default (`--server https://<server>`):
 
 ```powershell
 # Windows (PowerShell)
-& "$env:LOCALAPPDATA\Hindsight\hindsight-daemon.exe" login --server https://<server>
+& "$env:LOCALAPPDATA\Hindsight\hindsight-daemon.exe" login
 ```
 
 ```sh
 # macOS
-/Applications/Hindsight.app/Contents/MacOS/hindsight-daemon login --server https://<server>
+/Applications/Hindsight.app/Contents/MacOS/hindsight-daemon login
 # Linux
-~/.local/share/hindsight/bin/hindsight-daemon login --server https://<server>
+~/.local/share/hindsight/bin/hindsight-daemon login
 ```
 
 A browser opens to approve the device. After that the daemon syncs every minute.

@@ -26,8 +26,9 @@ whichever of these you already have.
 ## Install
 
 Grab the installer for Windows, macOS or Linux from
-[Releases](https://github.com/MIXIDtheSilly/Hindsight/releases). [INSTALL.md](INSTALL.md)
-covers what it sets up and how to sign in.
+[Releases](https://github.com/MIXIDtheSilly/Hindsight/releases) and run it. Byte handles the
+rest: you sign in with Hack Club, he connects your tools, and you're done. If you want the
+details, they're in [INSTALL.md](INSTALL.md).
 
 ## Privacy
 
