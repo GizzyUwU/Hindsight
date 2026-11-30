@@ -15,7 +15,7 @@ use std::fs::{File, OpenOptions};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 5292;
@@ -132,6 +132,8 @@ pub struct Supervisor {
     exe: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     last_start: Mutex<Option<Instant>>,
+    /// Why the daemon last failed to start or stopped, in words, for setup and the dashboard.
+    problem: Arc<Mutex<Option<String>>>,
 }
 
 impl Supervisor {
@@ -140,6 +142,7 @@ impl Supervisor {
             exe: installed_daemon(data_dir.as_deref()),
             data_dir,
             last_start: Mutex::new(None),
+            problem: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -175,8 +178,28 @@ impl Supervisor {
             *last = Some(Instant::now());
         }
         let dir = self.data_dir.as_deref().ok_or("no home directory")?;
-        spawn_daemon(exe, dir).map_err(|e| format!("could not start the daemon: {e}"))?;
+        let problem = self.problem.clone();
+        if let Err(e) = spawn_daemon(exe, dir, problem.clone()) {
+            let why = format!("Windows wouldn't start the tracker: {e}");
+            *problem.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
+            return Err(why);
+        }
         Ok(true)
+    }
+
+    /// Start the daemon now, even if it was started moments ago (setup's "Try again").
+    pub fn start_now(&self) -> Result<bool, String> {
+        *self.last_start.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.ensure_running()
+    }
+
+    /// Why the daemon last failed to start or stopped, if it did. Kept after a later start,
+    /// so it doesn't flicker away between retries; only shown while the daemon is down.
+    pub fn problem(&self) -> Option<String> {
+        self.problem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// `hindsight-daemon connect`, in the background; what it did goes to `connect.log`.
@@ -244,8 +267,13 @@ impl Supervisor {
     }
 }
 
-/// `hindsight-daemon run`, detached, logging to `daemon.log` in the data directory.
-fn spawn_daemon(exe: &Path, data_dir: &Path) -> std::io::Result<()> {
+/// `hindsight-daemon run`, detached, logging to `daemon.log` in the data directory. If it
+/// stops while the app runs, why goes into `problem` and the log.
+fn spawn_daemon(
+    exe: &Path,
+    data_dir: &Path,
+    problem: Arc<Mutex<Option<String>>>,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
     let log_path = data_dir.join("daemon.log");
     if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > LOG_LIMIT) {
@@ -259,17 +287,45 @@ fn spawn_daemon(exe: &Path, data_dir: &Path) -> std::io::Result<()> {
     cmd.arg("run")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log)
+        .stderr(log.try_clone()?)
         // Plain text in the log file, no colour codes.
         .env("NO_COLOR", "1");
     in_background(&mut cmd);
     let mut child = cmd.spawn()?;
-    // Collect its exit status if it stops while the app runs; it keeps running after the
-    // app quits.
+    // Collect its exit status if it stops while the app runs (it keeps running after the
+    // app quits), and say why: a daemon that can't start prints nothing itself.
     std::thread::spawn(move || {
-        let _ = child.wait();
+        let Ok(status) = child.wait() else { return };
+        let why = exit_reason(status.code());
+        let mut log = log;
+        let _ = std::io::Write::write_all(
+            &mut log,
+            format!(
+                "hindsight-desktop: {why}
+"
+            )
+            .as_bytes(),
+        );
+        *problem.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
     });
     Ok(())
+}
+
+/// Why a daemon that stopped stopped, in words.
+fn exit_reason(code: Option<i32>) -> String {
+    // Windows reports a process that couldn't load as an NTSTATUS exit code.
+    match code.map(|c| c as u32) {
+        Some(0xC000_0135) => {
+            "The tracker couldn't start: a file it needs is missing from Windows.".into()
+        }
+        Some(0xC000_007B) | Some(0xC000_0142) => {
+            "The tracker couldn't start: Windows couldn't load it.".into()
+        }
+        Some(0xC000_0005) => "The tracker crashed.".into(),
+        Some(0) => "The tracker stopped.".into(),
+        Some(c) => format!("The tracker stopped with code {c:#x}."),
+        None => "The tracker was stopped.".into(),
+    }
 }
 
 /// No console window, and out of the app's process group so nothing meant for the app
@@ -328,6 +384,15 @@ pub fn login_registered(_name: &str, enabled: impl FnOnce() -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_daemon_that_cannot_load_says_so() {
+        // STATUS_DLL_NOT_FOUND, as a daemon missing VCRUNTIME140.dll exits.
+        assert!(exit_reason(Some(0xC000_0135_u32 as i32)).contains("file it needs is missing"));
+        assert_eq!(exit_reason(Some(0)), "The tracker stopped.");
+        assert_eq!(exit_reason(Some(3)), "The tracker stopped with code 0x3.");
+        assert_eq!(exit_reason(None), "The tracker was stopped.");
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

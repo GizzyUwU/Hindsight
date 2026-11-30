@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { loginCancel, loginOpen, loginStart, loginState, type LoginState } from '$lib/api';
+  import { daemonInfo, loginCancel, loginOpen, loginStart, loginState, startDaemon, type LoginState } from '$lib/api';
   import { displayName, live, refresh } from '$lib/live.svelte';
   import { account, preview, profile, reachable, signedIn } from '$lib/settings/account.svelte';
   import { next, say } from './flow.svelte';
@@ -15,9 +15,44 @@
   let error = $state<string | null>(null);
   let pollId: ReturnType<typeof setInterval> | null = null;
 
+  // The tracker gets 12 s to answer. After that setup says it didn't start, why if the app
+  // knows, and offers to try again, instead of waiting on "Starting the tracker…" forever.
+  let stalled = $state(false);
+  let problem = $state<string | null>(null);
+  let retrying = $state(false);
+  const onWindows = /Windows/i.test(navigator.userAgent);
+
+  const why = async () => (await daemonInfo().catch(() => null))?.problem ?? null;
+
+  $effect(() => {
+    if (canAct || !live.inApp || preview) {
+      stalled = false;
+      return;
+    }
+    const t = setTimeout(async () => {
+      problem = await why();
+      stalled = true;
+    }, 12_000);
+    return () => clearTimeout(t);
+  });
+
+  async function retryTracker() {
+    retrying = true;
+    try {
+      await startDaemon().catch(() => false);
+      // Give it a moment to open its port.
+      await new Promise((r) => setTimeout(r, 2500));
+      await refresh();
+      if (!reachable()) problem = await why();
+    } finally {
+      retrying = false;
+    }
+  }
+
   // What Byte says follows where the sign in stands.
   $effect(() => {
     if (isIn) say('happy', name ? `Nice to meet you, ${name}! You’re signed in.` : 'Nice to meet you! You’re signed in.');
+    else if (!canAct && stalled) say('dumb', 'Uh oh, the tracker won’t start. Try again, and if it still won’t, send the log to whoever gave you Hindsight.');
     else if (!canAct) say('dumb', 'Give me a second, the tracker is still waking up.');
     else if (error) say('dumb', 'Hmm, that didn’t work. Want to try again?');
     else if (login.state === 'waiting') say('nerd', 'Your browser should be open now. Make sure it shows the same code as here, then hit approve.');
@@ -131,7 +166,19 @@
     {/if}
 
     {#if error && !isIn}<p class="st-status st-status--error" role="alert">{error}</p>{/if}
-    {#if !isIn && !canAct && live.inApp}<p class="st-status" role="status">Starting the tracker…</p>{/if}
+    {#if !isIn && !canAct && live.inApp}
+      {#if stalled}
+        <div class="stalled" role="alert">
+          <p class="st-status st-status--error">{problem ?? 'The tracker didn’t start.'}</p>
+          {#if onWindows}
+            <p class="st-hint">Its log is in <code class="mono">%LOCALAPPDATA%\hackclub\hindsight\data\daemon.log</code></p>
+          {/if}
+          <button class="btn btn--sm" type="button" disabled={retrying} onclick={retryTracker}>{retrying ? 'Starting…' : 'Try again'}</button>
+        </div>
+      {:else}
+        <p class="st-status" role="status">Starting the tracker…</p>
+      {/if}
+    {/if}
   </div>
 
   <!-- Signing in is the one step nobody can skip: nothing counts without an account. -->
@@ -146,6 +193,19 @@
   .center {
     display: flex;
     justify-content: center;
+  }
+
+  .stalled {
+    display: grid;
+    justify-items: center;
+    gap: var(--s-2);
+    text-align: center;
+  }
+
+  .stalled code {
+    font-size: 12px;
+    user-select: all;
+    overflow-wrap: anywhere;
   }
 
   .btn--big {

@@ -206,6 +206,8 @@ export interface DaemonInfo {
   managed: boolean;
   /** How to run the daemon in a terminal: the installed one's full path, or `hindsight-daemon`. */
   command: string;
+  /** Why the daemon last failed to start or stopped, if it did. */
+  problem: string | null;
 }
 
 /** Your account as the server keeps it (`Profile` in crates/hindsight-server/src/profile.rs). */

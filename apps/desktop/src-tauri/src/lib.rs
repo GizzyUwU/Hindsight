@@ -585,6 +585,8 @@ pub struct DaemonInfo {
     pub managed: bool,
     /// How to run the daemon in a terminal, e.g. for `login`.
     pub command: String,
+    /// Why the daemon last failed to start or stopped, if it did.
+    pub problem: Option<String>,
 }
 
 #[tauri::command]
@@ -592,13 +594,15 @@ fn daemon_info(state: State<'_, AppState>) -> DaemonInfo {
     DaemonInfo {
         managed: state.supervisor.manages(),
         command: state.supervisor.cli_command(),
+        problem: state.supervisor.problem(),
     }
 }
 
-/// Start the daemon now if the app manages it and it isn't running. True if it was started.
+/// Start the daemon now if the app manages it and it isn't running, even if it was started
+/// moments ago. True if it was started.
 #[tauri::command]
 fn start_daemon(state: State<'_, AppState>) -> Result<bool, String> {
-    state.supervisor.ensure_running()
+    state.supervisor.start_now()
 }
 
 /// Open Byte in note mode (the dashboard's "Write a note").
