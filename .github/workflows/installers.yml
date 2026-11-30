@@ -39,6 +39,15 @@ jobs:
           pattern: hindsight-installer-*
           path: dist
           merge-multiple: true
+      # The artifacts keep the bundler's folders (nsis/, dmg/, macos/, appimage/); the release
+      # wants the files side by side. build-installer.mjs gives each a name of its own, and if two
+      # ever clash, the second stays put and deleting its folder fails the job.
+      - name: Flatten
+        working-directory: dist
+        run: |
+          find . -mindepth 2 -type f -exec mv --no-clobber -t . {} +
+          find . -mindepth 1 -type d -delete
+          ls -l
       - name: Checksums
         working-directory: dist
         run: |
