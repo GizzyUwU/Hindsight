@@ -8,7 +8,9 @@ Every *human signal* (a prompt, editor activity, a diff review, answering Byte, 
 research, a commit, stopping the agent, or keyboard/mouse input while your agent's app is the
 focused window)
 opens or extends an **attention window** of 35 seconds. Switching to another app or
-minimizing the agent closes the window immediately.
+minimizing the agent closes the window immediately, unless it was a quick look: back in your
+agent's app within 15 seconds (checking the browser or a message) still counts. Answering
+Byte is never leaving.
 
 - **Hands-on**: you were typing, clicking or prompting. It is the time between consecutive
   human signals, as long as the gap is within the window and you didn't switch away. While
@@ -19,8 +21,10 @@ minimizing the agent closes the window immediately.
   within 20 seconds** afterwards (answer the agent, scroll its output, review the diff).
   Someone watching reacts quickly; someone on their phone comes back minutes later.
 - **Unattended**: the agent was working and nobody was there. It is shown, never counted.
-- **One agent at a time**: nobody reviews two agents at once. When runs overlap, only the
-  session you prompted most recently is credited; the other one's overlap is Unattended.
+- **Several agents at once**: keeping an eye on two agents and switching between them counts
+  in full, but once: two agents never add up to more than the clock. When runs overlap, the
+  time goes to the session you prompted most recently, and the other one isn't Unattended,
+  since you were there.
 - **Contribution**: being there isn't the same as working. Keyboard and mouse input proves
   you're at the computer, but time only counts **within 5 minutes of a contribution**, before
   or after it: a prompt, an edit in your editor, a diff review, an answer to Byte, browser
