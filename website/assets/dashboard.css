@@ -1237,6 +1237,12 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 [data-app-creds], [data-app-secret] code { white-space: pre-wrap; }
 
 /* The OAuth consent page (/oauth/authorize). */
+/* Ships on a project's page. */
+.ds-st-accesslist { margin: 0; padding: 0; list-style: none; }
+.ds-st-access { display: flex; flex-direction: column; gap: 2px; padding: 12px 0; border-top: 1px solid var(--d-line); }
+.ds-st-access:first-child { border-top: 0; }
+.ds-st-access__what { font-size: 15px; }
+
 .ds-oauth-body { min-height: 100vh; background: var(--d-bg, var(--p-bg, #fff)); }
 .ds-oauth { display: flex; flex-direction: column; gap: 24px; max-width: 480px; margin: 0 auto; padding: 48px 16px; }
 .ds-oauth-card { display: flex; flex-direction: column; gap: 16px; }

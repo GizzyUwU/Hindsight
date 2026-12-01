@@ -15,6 +15,7 @@ blake3 = "1.8.7"
 chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = "0.10.4"
 dotenvy = "0.15.7"
+ed25519-dalek = "2.1.1"
 futures-util = "0.3.34"
 hex = "0.4.3"
 hindsight-core = { version = "0.1.0", path = "../hindsight-core" }

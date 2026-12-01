@@ -42,6 +42,8 @@ services:
       # The admin panel (the hindsight-secrets stack, on this stack's network), served at
       # /admin on this server's own address: http://secrets:8090. Unset, /admin is a 404.
       ADMIN_UPSTREAM: ${ADMIN_UPSTREAM:-}
+      # Signs claims, the frozen records of a ship's time; derived from SESSION_SECRET if unset.
+      CLAIM_SIGNING_KEY: ${CLAIM_SIGNING_KEY:-}
     ports:
       - "127.0.0.1:${HINDSIGHT_PORT:-8080}:8080"
     # If your reverse proxy runs in Docker (Nginx Proxy Manager, Traefik, Caddy), also join

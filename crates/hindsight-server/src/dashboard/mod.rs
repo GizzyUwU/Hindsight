@@ -501,6 +501,10 @@ pub async fn project(
     Query(q): Query<PageQuery>,
 ) -> AppResult<Response> {
     let range = Range::parse(q.range.as_deref()).unwrap_or(Range::Month);
+    let shipped = match signed_in(&s, session).await? {
+        Some(user) => crate::claims::shipped(&s.pool, user, &name).await?,
+        None => Vec::new(),
+    };
     let page = page(
         &s,
         session,
@@ -508,10 +512,37 @@ pub async fn project(
         Tab::Projects,
         Some(&name),
         settings::SettingsTab::Profile,
-        |m, _| views::project(m, &name, range),
+        |m, _| {
+            format!(
+                "{}{}",
+                views::project(m, &name, range),
+                shipped_html(&shipped)
+            )
+        },
     )
     .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+/// "Shipped to Summer of Making with 12h 30m", for each claim on this project.
+fn shipped_html(ships: &[crate::claims::Shipped]) -> String {
+    if ships.is_empty() {
+        return String::new();
+    }
+    let rows: String = ships
+        .iter()
+        .map(|c| {
+            format!(
+                r#"<li class="ds-st-access"><span class="ds-st-access__what">Shipped to {} with {}</span><span class="ds-sub">{}</span></li>"#,
+                esc(&c.program),
+                text::dur(c.effort_s.max(0) as f64),
+                c.created_at.format("%-d %B %Y"),
+            )
+        })
+        .collect();
+    format!(
+        r#"<section class="ds-section" aria-labelledby="ships"><h2 id="ships" class="ds-st-group__title">Ships</h2><div class="ds-card ds-card--rows"><ul class="ds-st-accesslist">{rows}</ul></div></section>"#
+    )
 }
 
 /// `GET /usage`: agent tokens and what they'd cost, by model, agent, project and day.

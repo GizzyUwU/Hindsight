@@ -34,6 +34,11 @@ What Hindsight records, what it uploads, and what never leaves your computer.
   Only blake3 hashes of app secrets, codes and tokens are kept. An app a Hindsight admin
   verified can also be allowed to review other people's time (`admin`), with the same
   limits as a promoted key.
+- **Claims.** When a program records a ship with a promoted key, the server keeps a frozen
+  copy of the time it read then (the same figures as above, for the projects and window of
+  the ship), each of your devices' newest batch number and hash, the hours you claimed and
+  the program's own id for the ship, signed with the server's key so nobody can change it
+  later. You see each one on the project's page ("Shipped to … with 12h 30m").
 - **API keys.** Keys you make in Settings → Developer read only your own data. Only a
   blake3 hash of each is kept (and a short preview); the key is shown to you once. The
   server records when each key was last used (at most once a minute), and every change to a

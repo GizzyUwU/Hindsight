@@ -53,10 +53,10 @@ pub enum Shared<T> {
 }
 
 impl<T> Shared<T> {
-    fn off() -> Self {
+    pub fn off() -> Self {
         Shared::Off { sharing: false }
     }
-    fn on(t: Target, data: T) -> Self {
+    pub fn on(t: Target, data: T) -> Self {
         Shared::On {
             sharing: true,
             user_id: t.id,

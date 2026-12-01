@@ -3009,3 +3009,163 @@ async fn admin_scope_is_only_for_confidential_verified_apps() {
     assert_eq!(st, StatusCode::FORBIDDEN);
     db.drop().await;
 }
+
+#[tokio::test]
+async fn a_claim_is_signed_frozen_and_checked_again() {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let reviewer = user(pool, "ident!rev", "reviewer").await;
+    let alice = user(pool, "ident!alice", "alice").await;
+    let t = |h: u32, m: u32| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-11-10T{h:02}:{m:02}:00Z"))
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    credit(
+        pool,
+        alice,
+        "Hindsight",
+        &[t(10, 0), t(10, 1), t(10, 2)],
+        60,
+        0,
+    )
+    .await;
+    let pc = device_key(pool, alice, "hsd_alice").await;
+    store_events(pool, alice, pc, 1, &[]).await;
+
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &session(&state, reviewer),
+        Some(json!({"name": "Summer of Making"})),
+    )
+    .await;
+    let key = made["token"].as_str().unwrap().to_string();
+    let body = json!({
+        "user": "alice", "external_ref": "ship-42", "projects": ["hindsight"],
+        "start": "2026-11-10", "end": "2026-11-10", "hours_claimed": 0.05
+    });
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/review/v1/claims",
+        Some(&key),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "needs review:claims");
+    sqlx::query("UPDATE api_keys SET scopes = '{review:claims}', promoted_at = now()")
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let (st, claim) = call(
+        &app,
+        "POST",
+        "/api/review/v1/claims",
+        Some(&key),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{claim}");
+    let payload = claim["payload"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(payload).unwrap(),
+        claim["claim"]
+    );
+    assert_eq!(claim["claim"]["totals"]["total"]["effort_s"], 180);
+    assert_eq!(claim["claim"]["projects"], json!(["hindsight"]));
+    assert_eq!(claim["claim"]["chain_heads"][pc.to_string()]["seq"], 1);
+    assert_eq!(claim["claim"]["created_by"]["name"], "Summer of Making");
+
+    // It verifies with the published key, and a changed payload doesn't.
+    let req = Request::builder()
+        .uri("/.well-known/hindsight-claims.pub")
+        .body(Body::empty())
+        .unwrap();
+    let pem = app
+        .clone()
+        .oneshot(req)
+        .await
+        .unwrap()
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let pem = String::from_utf8(pem.to_vec()).unwrap();
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).unwrap();
+    let public = VerifyingKey::from_bytes(&der[der.len() - 32..].try_into().unwrap()).unwrap();
+    let sig = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        claim["signature"].as_str().unwrap(),
+    )
+    .unwrap();
+    let sig = Signature::from_bytes(&sig.try_into().unwrap());
+    assert!(public.verify(payload.as_bytes(), &sig).is_ok());
+    assert!(public
+        .verify(payload.replace("180", "999").as_bytes(), &sig)
+        .is_err());
+
+    // One claim per ship.
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/review/v1/claims",
+        Some(&key),
+        Some(body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Read back, it still matches; once more time lands in the window, it doesn't, and the
+    // frozen totals stay as they were.
+    let id = claim["id"].as_str().unwrap();
+    let (st, read) = call(
+        &app,
+        "GET",
+        &format!("/api/review/v1/claims/{id}"),
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{read}");
+    assert_eq!(read["still_matches"], true);
+    assert_eq!(read["payload"], claim["payload"]);
+    credit(pool, alice, "Hindsight", &[t(12, 0)], 60, 0).await;
+    let (_, read) = call(
+        &app,
+        "GET",
+        &format!("/api/review/v1/claims/{id}"),
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(read["still_matches"], false);
+    assert_eq!(read["claim"]["totals"]["total"]["effort_s"], 180);
+
+    // Alice sees it on the project's page.
+    let req = Request::builder()
+        .uri("/projects/Hindsight")
+        .header(header::COOKIE, session(&state, alice))
+        .body(Body::empty())
+        .unwrap();
+    let html = app
+        .clone()
+        .oneshot(req)
+        .await
+        .unwrap()
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let html = String::from_utf8_lossy(&html);
+    assert!(html.contains("Shipped to Summer of Making with"), "{html}");
+    db.drop().await;
+}

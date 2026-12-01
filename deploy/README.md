@@ -44,6 +44,7 @@ In your app at <https://auth.hackclub.com> (Developer Apps), add the redirect UR
 | `HCA_CLIENT_SECRET` | from step 2                                                        |
 | `HINDSIGHT_PORT`    | optional, the host port on 127.0.0.1 (default `8080`)              |
 | `ADMIN_HCA_IDS`     | optional, the admin panel's Hack Club Auth ids, comma-separated: they see an Admin link in the dashboard |
+| `CLAIM_SIGNING_KEY` | optional, `openssl rand -hex 32`: signs claims (records of a ship's time). Unset, it's derived from `SESSION_SECRET`; set it so you can change that secret without changing the key reviewers verify against |
 | `ADMIN_UPSTREAM`    | optional, with the admin panel's stack running: `http://secrets:8090`, which this server serves at `/admin` on its own address |
 
 **Deploy the stack.** The server applies its migrations on startup; its logs should end

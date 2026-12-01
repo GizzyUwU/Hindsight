@@ -5,6 +5,7 @@ pub mod apikeys;
 pub mod auth;
 pub mod batches;
 pub mod checkins;
+pub mod claims;
 pub mod config;
 pub mod credit;
 pub mod dashboard;
@@ -129,6 +130,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/review/v1/users/{id}/commits", get(review::commits))
         .route("/api/review/v1/users/{id}/flags", get(review::flags))
         .route("/api/review/v1/users/{id}/timeline", get(review::timeline))
+        .route("/api/review/v1/claims", post(claims::create))
+        .route("/api/review/v1/claims/{id}", get(claims::get))
+        .route("/.well-known/hindsight-claims.pub", get(claims::public_key))
         .route("/ws", get(ws::ws))
         // The dashboard, a page per tab; signed out, `/` is the landing page.
         .route("/", get(dashboard::home))
