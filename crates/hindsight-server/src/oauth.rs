@@ -1077,7 +1077,14 @@ pub struct NewApp {
     pub homepage_url: Option<String>,
     pub logo_url: Option<String>,
     pub redirect_uris: Vec<String>,
+    /// Keeps a client secret on its own server. Settings always makes these; a public app (in a
+    /// browser or on a phone, using PKCE instead) is asked for with `"confidential": false`.
+    #[serde(default = "yes")]
     pub confidential: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A redirect URI an app may register: https, or http on this computer for development; no

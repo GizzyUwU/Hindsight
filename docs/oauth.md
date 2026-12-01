@@ -15,8 +15,9 @@ Sign in on the Hindsight website and open **Settings → Developer → Your OAut
 - **Redirect URIs**, one per line: where people are sent back. They must be `https://`
   (or `http://localhost` / `127.0.0.1` while developing), and the `redirect_uri` you send
   must match one exactly.
-- **Confidential** or **public**. A confidential app runs on a server and keeps a client
-  secret. A public app (in a browser, on a phone, a CLI) has no secret and must use PKCE.
+- Apps made in Settings are **confidential**: they run on a server and keep a client
+  secret. A **public** app (in a browser, on a phone, a CLI) has no secret and must use
+  PKCE; make one with `POST /api/v1/oauth/apps` and `"confidential": false`.
 
 You get a `client_id` (`hsc_` and 32 hex characters) and, for a confidential app, a
 `client_secret` (`hss_` and 64 hex characters), shown once. "New secret" makes another and

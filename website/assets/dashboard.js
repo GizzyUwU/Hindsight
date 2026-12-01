@@ -7,7 +7,8 @@
  *   - the pills that jump between days in a project's work log,
  *   - the snapshot viewer, and keyboard shortcuts: "/" searches projects, left and right step
  *     through recaps,
- *   - Settings: saving the profile, renaming and signing out computers, the theme.
+ *   - Settings: saving the profile, renaming and signing out computers, the theme, and
+ *     dropdowns of our own (a native <select> opens the system's unstyled menu).
  * Nothing here animates: the app's motion is all in dashboard.css, keyed off the classes set here.
  */
 
@@ -506,6 +507,112 @@ document.querySelectorAll('[data-slack-refresh]').forEach((b) => b.addEventListe
   }
 }));
 
+// ---- dropdowns ----------------------------------------------------------------------------------
+// A <select data-pick> becomes a list of our own, like the desktop app's (SummaryPicker.svelte).
+// The <select> stays, hidden, holding the value, so forms read it as before.
+
+const CHECK = '<svg class="ds-pick__check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+document.querySelectorAll('select[data-pick]').forEach((select, n) => {
+  const box = select.closest('.ds-st-input');
+  const uid = `pick${n}`;
+  const label = document.querySelector(`label[for="${select.id}"]`);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = `${uid}-button`;
+  button.className = 'ds-pick__trigger';
+  button.setAttribute('aria-haspopup', 'listbox');
+  button.setAttribute('aria-expanded', 'false');
+  button.setAttribute('aria-controls', `${uid}-menu`);
+  button.innerHTML = `<span class="ds-pick__value" id="${uid}-value"></span>`;
+  const chev = box.querySelector('.ds-st-chev');
+  if (chev) button.append(chev);
+  if (label) {
+    label.id ||= `${uid}-label`;
+    label.htmlFor = button.id;
+    button.setAttribute('aria-labelledby', `${label.id} ${uid}-value`);
+  }
+  const menu = document.createElement('ul');
+  menu.id = `${uid}-menu`;
+  menu.className = 'ds-pick__menu';
+  menu.setAttribute('role', 'listbox');
+  menu.tabIndex = -1;
+  if (label) menu.setAttribute('aria-labelledby', label.id);
+  menu.hidden = true;
+  select.hidden = true;
+  select.tabIndex = -1;
+  box.classList.add('ds-pick');
+  box.prepend(button);
+  box.append(menu);
+
+  const opts = () => [...select.options];
+  let active = 0;
+  const sync = () => { button.firstElementChild.textContent = select.selectedOptions[0]?.textContent ?? ''; };
+  const mark = () => menu.querySelectorAll('[role=option]').forEach((li, i) => {
+    li.classList.toggle('is-active', i === active);
+    if (i === active) { menu.setAttribute('aria-activedescendant', li.id); li.scrollIntoView({ block: 'nearest' }); }
+  });
+  const away = (e) => { if (!box.contains(e.target)) hide(false); };
+  function show() {
+    active = Math.max(0, select.selectedIndex);
+    menu.innerHTML = opts().map((o, i) => `<li id="${uid}-opt-${i}" role="option" class="ds-pick__option" aria-selected="${i === select.selectedIndex}"><span>${esc(o.textContent)}</span>${i === select.selectedIndex ? CHECK : ''}</li>`).join('');
+    // Drops down unless the page ends first; then it opens upward.
+    const r = box.getBoundingClientRect();
+    const height = Math.min(opts().length * 40 + 10, 290);
+    box.classList.toggle('is-up', r.bottom + height > window.innerHeight - 12 && r.top > height);
+    menu.hidden = false;
+    box.classList.add('is-open');
+    button.setAttribute('aria-expanded', 'true');
+    mark();
+    menu.focus();
+    document.addEventListener('pointerdown', away, true);
+  }
+  function hide(refocus = true) {
+    menu.hidden = true;
+    box.classList.remove('is-open');
+    button.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', away, true);
+    if (refocus) button.focus();
+  }
+  function choose(i) {
+    hide();
+    if (i === select.selectedIndex) return;
+    select.selectedIndex = i;
+    sync();
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  button.addEventListener('click', () => (menu.hidden ? show() : hide()));
+  button.addEventListener('keydown', (e) => {
+    if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) { e.preventDefault(); show(); }
+  });
+  menu.addEventListener('keydown', (e) => {
+    const last = opts().length - 1;
+    if (e.key === 'ArrowDown') active = active >= last ? 0 : active + 1;
+    else if (e.key === 'ArrowUp') active = active <= 0 ? last : active - 1;
+    else if (e.key === 'Home') active = 0;
+    else if (e.key === 'End') active = last;
+    else if (e.key === 'Enter' || e.key === ' ') return e.preventDefault(), choose(active);
+    else if (e.key === 'Escape') return e.preventDefault(), hide();
+    else if (e.key === 'Tab') return hide(false);
+    else return;
+    e.preventDefault();
+    mark();
+  });
+  menu.addEventListener('pointermove', (e) => {
+    const li = e.target.closest('[role=option]');
+    if (!li) return;
+    const i = [...menu.children].indexOf(li);
+    if (i !== active) { active = i; mark(); }
+  });
+  menu.addEventListener('click', (e) => {
+    const li = e.target.closest('[role=option]');
+    if (li) choose([...menu.children].indexOf(li));
+  });
+  select.addEventListener('change', sync);
+  select.form?.addEventListener('reset', () => setTimeout(sync));
+  sync();
+});
+
 // ---- API keys (Settings → Developer) ------------------------------------------------------------
 
 function keyRow(row) {
@@ -617,8 +724,7 @@ if (appForm) {
     const body = {
       name: f.namedItem('name').value.trim(),
       homepage_url: f.namedItem('homepage_url').value.trim() || null,
-      redirect_uris: f.namedItem('redirect_uris').value.split('\n').map((s) => s.trim()).filter(Boolean),
-      confidential: f.namedItem('confidential').checked
+      redirect_uris: f.namedItem('redirect_uris').value.split('\n').map((s) => s.trim()).filter(Boolean)
     };
     const submit = appForm.querySelector('[type=submit]');
     submit.disabled = true;

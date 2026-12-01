@@ -975,6 +975,8 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-st-field > label { font-size: 14px; font-weight: 500; }
 .ds-st-input { display: flex; align-items: center; gap: 2px; min-height: 46px; padding: 0 14px; border: 1px solid var(--d-line-strong); border-radius: var(--d-r-control); background: var(--d-raised); color: var(--d-ink); }
 .ds-st-input:focus-within { border-color: var(--d-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--d-accent) 18%, transparent); }
+/* The box's ring is the focus mark; no second outline on the field inside it. */
+.dash .ds-st-input :focus-visible { outline: none; }
 .ds-st-input[data-invalid="true"] { border-color: #c4352b; }
 .ds-st-input[data-disabled="true"] { background: transparent; color: var(--d-muted); }
 .ds-st-input input, .ds-st-input select { flex: 1; width: 100%; min-width: 0; height: 44px; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-size: 15px; }
@@ -1220,6 +1222,23 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
   html:has(.ds-rdays) { scroll-behavior: auto; }
 }
 
+/* Dropdowns of our own (select[data-pick], dashboard.js), like the desktop app's. */
+.ds-pick { position: relative; padding: 0; }
+.dash .ds-pick__trigger { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 44px; padding: 0 14px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.ds-pick__value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-pick .ds-st-chev { transition: transform 160ms var(--d-ease); }
+.ds-pick.is-open .ds-st-chev { transform: rotate(180deg); }
+.ds-pick__menu { position: absolute; top: calc(100% + 6px); left: -1px; right: -1px; z-index: 50; max-height: 290px; margin: 0; padding: 4px; overflow-y: auto; list-style: none; border: 1px solid var(--d-line-strong); border-radius: 12px; background: var(--d-raised); box-shadow: 0 12px 32px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.08); outline: 0; transform-origin: 50% 0; animation: ds-pick-in 140ms var(--d-ease-enter) both; }
+.ds-pick__menu[hidden] { display: none; }
+.ds-pick.is-up .ds-pick__menu { top: auto; bottom: calc(100% + 6px); transform-origin: 50% 100%; animation-name: ds-pick-in-up; }
+.ds-pick__option { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 6px 10px; border-radius: 8px; font-size: 14px; font-weight: 500; color: var(--d-ink); cursor: pointer; user-select: none; }
+.ds-pick__option > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ds-pick__option.is-active { background: color-mix(in srgb, var(--d-ink) 7%, transparent); }
+.ds-pick__check { width: 16px; height: 16px; flex: none; color: var(--d-accent); }
+@keyframes ds-pick-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } }
+@keyframes ds-pick-in-up { from { opacity: 0; transform: translateY(4px) scale(0.97); } }
+@media (prefers-reduced-motion: reduce) { .ds-pick__menu, .ds-pick .ds-st-chev { animation: none; transition: none; } }
+
 /* Settings → Developer: API keys. */
 .ds-st-scopes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .ds-st-scopes .ds-st-pill { font-size: 12px; }
@@ -1229,8 +1248,6 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 /* Settings → Developer: OAuth apps. */
 .ds-st-input--area { min-height: auto; padding-block: 8px; }
 .ds-st-input textarea { flex: 1; width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-family: var(--font-mono); font-size: 13px; resize: vertical; }
-.ds-st-check { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; font-weight: 400; line-height: 1.45; }
-.ds-st-check input { margin-top: 3px; }
 [data-app-creds], [data-app-secret] code { white-space: pre-wrap; }
 
 /* The OAuth consent page (/oauth/authorize). */

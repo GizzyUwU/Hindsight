@@ -336,11 +336,6 @@ fn dev_apps(apps: &[AppRow]) -> String {
     let mut rows = String::new();
     for a in apps {
         let name = esc(&a.name);
-        let kind = if a.confidential {
-            "Confidential"
-        } else {
-            "Public (PKCE)"
-        };
         let badge = if a.verified {
             r#" <span class="ds-st-pill ds-st-pill--accent">Verified</span>"#
         } else {
@@ -359,7 +354,7 @@ fn dev_apps(apps: &[AppRow]) -> String {
         let _ = write!(
             rows,
             r#"<li class="ds-st-device" data-app="{id}">
-  <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{badge}</span><span class="ds-sub"><span class="mono">{client}</span> · {kind}</span><span class="ds-st-scopes">{uris}</span></div>
+  <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{badge}</span><span class="ds-sub mono">{client}</span><span class="ds-st-scopes">{uris}</span></div>
   <div class="ds-st-device__actions">{rotate}<button type="button" class="btn btn--secondary btn--sm" data-app-delete aria-label="Delete {name}">Delete</button></div>
   <div class="ds-st-secret" data-app-secret hidden><code class="mono"></code></div>
   <p class="ds-st-error" data-row-error role="alert" hidden></p>
@@ -371,14 +366,12 @@ fn dev_apps(apps: &[AppRow]) -> String {
     format!(
         r#"<section class="ds-st-group" aria-labelledby="st-devapps"><h2 id="st-devapps" class="ds-st-group__title">Your OAuth apps</h2>
   <div class="ds-card ds-card--rows">
-  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-sub ds-sub--body">Let people sign in with Hindsight on your site and share their projects and time. A new app is unverified until a Hindsight admin checks it. See <a href="https://github.com/MIXIDtheSilly/Hindsight/blob/main/docs/oauth.md">docs/oauth.md</a>.</span></div></div>
   <ul class="ds-st-devices">{rows}</ul>
   <form class="ds-st-newkey" data-app-form novalidate>
     <div class="ds-st-fields">
       <div class="ds-st-field"><label for="st-app-name">Name</label><span class="ds-st-input"><input id="st-app-name" name="name" maxlength="64" autocomplete="off" required></span></div>
       <div class="ds-st-field"><label for="st-app-home">Homepage</label><span class="ds-st-input"><input id="st-app-home" name="homepage_url" type="url" placeholder="https://"></span></div>
       <div class="ds-st-field ds-st-field--wide"><label for="st-app-uris">Redirect URIs, one per line</label><span class="ds-st-input ds-st-input--area"><textarea id="st-app-uris" name="redirect_uris" rows="2" placeholder="https://example.com/auth/hindsight/callback"></textarea></span></div>
-      <div class="ds-st-field ds-st-field--wide"><label class="ds-st-check"><input type="checkbox" name="confidential" checked> Confidential: it keeps a client secret on its own server (uncheck for an app in a browser or on a phone, which uses PKCE)</label></div>
     </div>
     <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary">Create app</button></div>
   </form>
@@ -446,12 +439,11 @@ fn developer(v: &Viewer, keys: &[KeyRow]) -> String {
     format!(
         r#"<section class="ds-st-group" aria-labelledby="st-keys"><h2 id="st-keys" class="ds-st-group__title">API keys</h2>
   <div class="ds-card ds-card--rows">
-  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-sub ds-sub--body">A key lets your own scripts read your projects and time from <span class="mono">/api/v1/my/*</span>, sent as <span class="mono">Authorization: Bearer hsk_…</span>. Hack Club reviewers’ keys are promoted by a Hindsight admin; you can’t give a key more than your own data.</span></div></div>
   {empty}<ul class="ds-st-devices" data-keys>{rows}</ul>
   <form class="ds-st-newkey" data-key-form novalidate>
     <div class="ds-st-fields">
       <div class="ds-st-field"><label for="st-key-name">Name</label><span class="ds-st-input"><input id="st-key-name" name="name" maxlength="64" autocomplete="off" placeholder="My stats script" required></span></div>
-      <div class="ds-st-field"><label for="st-key-exp">Expires</label><span class="ds-st-input"><select id="st-key-exp" name="expires_in_days"><option value="30">In 30 days</option><option value="90" selected>In 90 days</option><option value="365">In a year</option><option value="">Never</option></select>{CHEVRON_DOWN}</span></div>
+      <div class="ds-st-field"><label for="st-key-exp">Expires</label><span class="ds-st-input"><select id="st-key-exp" name="expires_in_days" data-pick><option value="30">In 30 days</option><option value="90" selected>In 90 days</option><option value="365">In a year</option><option value="">Never</option></select>{CHEVRON_DOWN}</span></div>
     </div>
     <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary">Create key</button></div>
   </form>
