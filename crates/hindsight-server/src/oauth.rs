@@ -40,33 +40,39 @@ pub const REFRESH_TTL: Duration = Duration::days(90);
 const MAX_APPS: i64 = 10;
 const MAX_REDIRECTS: usize = 10;
 
-/// A scope a person can grant an app, with the line the consent page shows for it.
+/// A scope a person can grant an app, as the consent page shows it: what, then in more words.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct OAuthScope {
     pub name: &'static str,
+    pub label: &'static str,
     pub consent: &'static str,
 }
 
 pub const OAUTH_SCOPES: &[OAuthScope] = &[
     OAuthScope {
         name: "profile",
-        consent: "See your username, display name and picture",
+        label: "Your profile",
+        consent: "Your username, display name and picture",
     },
     OAuthScope {
         name: "email",
-        consent: "See your email address",
+        label: "Your email address",
+        consent: "The one on your Hack Club account",
     },
     OAuthScope {
         name: "projects:read",
-        consent: "See your projects and the total time on each",
+        label: "Your projects",
+        consent: "Their names and the total time on each",
     },
     OAuthScope {
         name: "time:read",
-        consent: "See your tracked time, work sessions and time per day",
+        label: "Your tracked time",
+        consent: "Work sessions and time per day",
     },
     OAuthScope {
         name: "admin",
-        consent: "Review other people’s tracked time, as a Hack Club reviewer",
+        label: "Everyone’s tracked time",
+        consent: "As a Hack Club reviewer: anyone’s projects, time and commits",
     },
 ];
 
@@ -372,10 +378,19 @@ fn refused(r: Refusal) -> Response {
 }
 
 /// The signed-in person, if their account exists.
-async fn signed_in(pool: &PgPool, session: Option<Uuid>) -> AppResult<Option<(Uuid, String)>> {
+/// Who's signed in, as the consent page shows them.
+#[derive(Debug, sqlx::FromRow)]
+struct Who {
+    id: Uuid,
+    username: String,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+}
+
+async fn signed_in(pool: &PgPool, session: Option<Uuid>) -> AppResult<Option<Who>> {
     let Some(id) = session else { return Ok(None) };
     Ok(
-        sqlx::query_as("SELECT id, username FROM users WHERE id = $1")
+        sqlx::query_as("SELECT id, username, display_name, avatar_url FROM users WHERE id = $1")
             .bind(id)
             .fetch_optional(pool)
             .await?,
@@ -417,7 +432,7 @@ pub async fn authorize(
     Query(p): Query<AuthorizeParams>,
     uri: axum::http::Uri,
 ) -> AppResult<Response> {
-    let Some((user_id, username)) = signed_in(&s.pool, session).await? else {
+    let Some(who) = signed_in(&s.pool, session).await? else {
         let back = uri
             .path_and_query()
             .map_or("/oauth/authorize", |p| p.as_str());
@@ -435,13 +450,13 @@ pub async fn authorize(
     let granted: Option<Vec<String>> =
         sqlx::query_scalar("SELECT scopes FROM oauth_grants WHERE app_id = $1 AND user_id = $2")
             .bind(v.app.id)
-            .bind(user_id)
+            .bind(who.id)
             .fetch_optional(&s.pool)
             .await?;
     if granted.is_some_and(|g| v.scopes.iter().all(|s| g.contains(s))) {
-        return grant_code(&s.pool, user_id, &v).await;
+        return grant_code(&s.pool, who.id, &v).await;
     }
-    Ok(page(&consent_body(&v, &p, &username)).into_response())
+    Ok(page(&consent_body(&v, &p, &who)).into_response())
 }
 
 /// A form post from one of this site's own pages (as the review panel checks its own).
@@ -471,7 +486,7 @@ pub async fn decide(
             "This form must be sent from Hindsight’s own page.",
         ));
     }
-    let Some((user_id, _)) = signed_in(&s.pool, session).await? else {
+    let Some(Who { id: user_id, .. }) = signed_in(&s.pool, session).await? else {
         return Err(AppError::unauthorized("sign in first"));
     };
     let v = match validate(&s.pool, &f.params).await? {
@@ -506,52 +521,68 @@ fn esc(s: &str) -> String {
 }
 
 fn page(body: &str) -> Html<String> {
-    let system_css = crate::site::versioned("assets/system.css");
-    let dashboard_css = crate::site::versioned("assets/dashboard.css");
-    Html(format!(
-        r#"<!doctype html>
-<html lang="en" data-type="software" data-radius="soft" data-buttons="solid">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Connect an app · Hindsight</title>
-<link rel="icon" href="/img/byte-wave.png" type="image/png">
-<script>{theme}</script>
-<link rel="stylesheet" href="{system_css}">
-<link rel="stylesheet" href="{dashboard_css}">
-</head>
-<body class="ds-oauth-body"><main class="ds-oauth">
-<a class="ds-brand" href="/"><img src="/img/byte-wave.png" alt="" width="38" height="36"><span>Hindsight</span></a>
-{body}
-</main></body></html>"#,
-        theme = crate::dashboard::THEME_SCRIPT,
-    ))
+    Html(crate::dashboard::solo_page("Connect an app", body))
 }
 
 fn error_body(why: &str) -> String {
     format!(
-        r#"<section class="ds-card ds-oauth-card"><h1 class="ds-oauth-title">This link doesn’t work</h1><p class="ds-sub ds-sub--body">{}</p><a class="btn btn--secondary" href="/">Go to Hindsight</a></section>"#,
+        r#"<section class="ds-oauth ds-oauth--error" aria-labelledby="oauth-title">
+<img class="ds-oauth-byte" src="/img/byte-dumb.png" alt="" width="120" height="115">
+<header class="ds-oauth-head"><h1 id="oauth-title" class="ds-oauth-title">This link doesn’t work</h1><p class="ds-oauth-lede">{}</p></header>
+<div class="ds-oauth-foot"><a class="btn btn--primary" href="/">Go to Hindsight</a></div>
+</section>"#,
         esc(why)
     )
 }
 
-fn consent_body(v: &Valid, p: &AuthorizeParams, username: &str) -> String {
-    let logo = v
-        .app
-        .logo_url
-        .as_deref()
-        .map(|u| {
-            format!(
-                r#"<img class="ds-oauth-logo" src="{}" alt="" width="56" height="56">"#,
-                esc(u)
-            )
+// What each scope looks like on the consent page: Lucide's user-round, mail, shield-check,
+// shield-alert and triangle-alert (lucide.dev, ISC licence); projects and time take the
+// dashboard's own tab icons.
+const ICON_USER: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>"#;
+const ICON_MAIL: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>"#;
+const ICON_SHIELD: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>"#;
+const ICON_REVIEW: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>"#;
+const ICON_WARN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>"#;
+
+fn scope_icon(name: &str) -> &'static str {
+    match name {
+        "profile" => ICON_USER,
+        "email" => ICON_MAIL,
+        "projects:read" => crate::dashboard::ICON_PROJECTS,
+        "time:read" => crate::dashboard::ICON_TODAY,
+        _ => ICON_REVIEW,
+    }
+}
+
+/// "localhost:3000" from "http://localhost:3000/callback": where Allow sends you.
+fn host_of(uri: &str) -> String {
+    reqwest::Url::parse(uri)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| u.port().map_or(h.to_string(), |p| format!("{h}:{p}")))
         })
-        .unwrap_or_default();
-    let badge = if v.app.verified {
+        .unwrap_or_else(|| uri.to_string())
+}
+
+fn consent_body(v: &Valid, p: &AuthorizeParams, who: &Who) -> String {
+    let app = esc(&v.app.name);
+    let initial = v
+        .app
+        .name
+        .trim()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
+    let tile = match v.app.logo_url.as_deref() {
+        Some(u) => format!(r#"<img src="{}" alt="" width="64" height="64">"#, esc(u)),
+        None => format!(r#"<span>{}</span>"#, esc(&initial)),
+    };
+    let verified = if v.app.verified {
         r#"<span class="ds-st-pill ds-st-pill--accent">Verified</span>"#
     } else {
-        r#"<span class="ds-st-pill ds-oauth-unverified">Unverified app</span>"#
+        ""
     };
     let home = v
         .app
@@ -559,21 +590,55 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, username: &str) -> String {
         .as_deref()
         .map(|u| {
             format!(
-                r#"<a class="ds-sub" href="{0}" rel="noopener noreferrer">{0}</a>"#,
-                esc(u)
+                r#"<a href="{}" rel="noopener noreferrer" target="_blank">{}</a>"#,
+                esc(u),
+                esc(&host_of(u))
             )
         })
         .unwrap_or_default();
-    let lines: String = v
+    let lede = match (home.is_empty(), verified.is_empty()) {
+        (true, true) => String::new(),
+        _ => format!(r#"<p class="ds-oauth-lede">{home}{verified}</p>"#),
+    };
+    let warn = if v.app.verified {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="ds-oauth-warn" role="note">{ICON_WARN}<p><strong>Unverified app.</strong> Hindsight hasn’t checked who runs {app}. Only allow it if you trust it.</p></div>"#
+        )
+    };
+    let scopes: String = v
         .scopes
         .iter()
         .filter_map(|s| oauth_scope(s))
-        .map(|s| format!("<li>{}</li>", esc(s.consent)))
+        .map(|s| {
+            format!(
+                r#"<li><span class="ds-st-glyph">{}</span><span class="ds-oauth-scope"><span class="ds-oauth-scope__name">{}</span><span class="ds-sub">{}</span></span></li>"#,
+                scope_icon(s.name),
+                esc(s.label),
+                esc(s.consent)
+            )
+        })
         .collect();
-    let warn = if v.app.verified {
-        ""
+    let never = if v.scopes.iter().any(|s| s == "admin") {
+        "It never sees anyone’s answers to Byte, notes, snapshot pictures or day summaries."
     } else {
-        r#"<p class="ds-sub ds-sub--body">Hindsight hasn’t checked who runs this app. Only continue if you trust it.</p>"#
+        "It can’t change anything, or see your answers to Byte, notes, snapshot pictures or day summaries."
+    };
+    let name = who.display_name.as_deref().unwrap_or(&who.username);
+    let avatar = match who.avatar_url.as_deref() {
+        Some(u) => format!(
+            r#"<span class="ds-avatar" aria-hidden="true"><img src="{}" alt="" width="32" height="32" referrerpolicy="no-referrer"></span>"#,
+            esc(u)
+        ),
+        None => format!(
+            r#"<span class="ds-avatar" aria-hidden="true">{}</span>"#,
+            esc(&name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default())
+        ),
     };
     let hidden = |name: &str, value: Option<&str>| {
         value
@@ -591,19 +656,27 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, username: &str) -> String {
     ]
     .concat();
     format!(
-        r#"<section class="ds-card ds-oauth-card" aria-labelledby="oauth-title">
-<div class="ds-oauth-app">{logo}<div><h1 id="oauth-title" class="ds-oauth-title">{name} {badge}</h1>{home}</div></div>
-<p>{name} wants to:</p>
-<ul class="ds-oauth-scopes">{lines}</ul>
+        r#"<section class="ds-oauth" aria-labelledby="oauth-title">
+<div class="ds-oauth-link" aria-hidden="true"><span class="ds-oauth-tile ds-oauth-tile--app">{tile}</span><span class="ds-oauth-dots"><i></i><i></i><i></i></span><span class="ds-oauth-tile"><img src="/img/byte-wave.png" alt="" width="44" height="42"></span></div>
+<header class="ds-oauth-head">
+  <h1 id="oauth-title" class="ds-oauth-title">{app} wants to see your Hindsight</h1>
+  {lede}
+</header>
 {warn}
-<p class="ds-sub ds-sub--body">Signed in as <span class="mono">@{user}</span>. You can disconnect it any time in Settings → Connections.</p>
-<form method="post" action="/oauth/authorize" class="btn-row">{fields}
+<div class="ds-card ds-oauth-card">
+  <div class="ds-oauth-who">{avatar}<span>Allowing as <strong>{name}</strong> <span class="mono">@{user}</span></span></div>
+  <ul class="ds-oauth-scopes">{scopes}</ul>
+  <p class="ds-oauth-never">{ICON_SHIELD}<span>{never}</span></p>
+</div>
+<form method="post" action="/oauth/authorize" class="ds-oauth-foot">{fields}
 <button type="submit" name="decision" value="approve" class="btn btn--primary">Allow</button>
-<button type="submit" name="decision" value="deny" class="btn btn--secondary">Cancel</button>
+<button type="submit" name="decision" value="deny" class="btn ds-oauth-cancel">Cancel</button>
 </form>
+<p class="ds-oauth-fine">Allowing takes you back to <span class="mono">{back}</span>. You can disconnect {app} any time in <a href="/settings?tab=connections">Settings</a>.</p>
 </section>"#,
-        name = esc(&v.app.name),
-        user = esc(username),
+        name = esc(name),
+        user = esc(&who.username),
+        back = esc(&host_of(&v.redirect_uri)),
     )
 }
 

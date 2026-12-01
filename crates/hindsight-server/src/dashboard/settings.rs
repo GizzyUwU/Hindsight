@@ -312,8 +312,9 @@ fn connected(v: &Viewer, grants: &[GrantRow]) -> String {
         let _ = write!(
             rows,
             r#"<li class="ds-st-device ds-st-device--plain" data-grant="{id}">
-  <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{badge}</span><span class="ds-sub">{used}</span><span class="ds-st-scopes">{scopes}</span></div>
-  <div class="ds-st-device__actions"><button type="button" class="btn btn--secondary btn--sm" data-grant-revoke aria-label="Disconnect {name}">Disconnect</button></div>
+  <div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>{name}</span>{badge}</span><span class="ds-sub">{used}</span><span class="ds-st-scopes">{scopes}</span></div>
+  <div class="ds-st-device__actions" data-row-actions><button type="button" class="btn btn--secondary btn--sm" data-ask="disconnect" aria-label="Disconnect {name}">Disconnect</button></div>
+  <div class="ds-st-panel" data-confirm hidden><p class="ds-st-panel__title" data-confirm-title></p><p class="ds-sub ds-sub--body" data-confirm-body></p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-confirm-yes></button><button type="button" class="btn btn--secondary btn--sm" data-confirm-no>Cancel</button></div></div>
   <p class="ds-st-error" data-row-error role="alert" hidden></p>
 </li>"#,
             id = g.app_id,
@@ -347,16 +348,16 @@ fn dev_apps(apps: &[AppRow]) -> String {
             .map(|u| format!(r#"<span class="ds-st-pill mono">{}</span>"#, esc(u)))
             .collect();
         let rotate = if a.confidential {
-            r#"<button type="button" class="btn btn--secondary btn--sm" data-app-rotate>New secret</button>"#
+            r#"<button type="button" class="btn btn--secondary btn--sm" data-ask="rotate">New secret</button>"#
         } else {
             ""
         };
         let _ = write!(
             rows,
             r#"<li class="ds-st-device ds-st-device--plain" data-app="{id}">
-  <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{badge}</span><span class="ds-sub mono">{client}</span><span class="ds-st-scopes">{uris}</span></div>
-  <div class="ds-st-device__actions">{rotate}<button type="button" class="btn btn--secondary btn--sm" data-app-delete aria-label="Delete {name}">Delete</button></div>
-  <div class="ds-st-secret" data-app-secret hidden><code class="mono"></code></div>
+  <div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>{name}</span>{badge}</span><span class="ds-sub mono">{client}</span><span class="ds-st-scopes">{uris}</span></div>
+  <div class="ds-st-device__actions" data-row-actions>{rotate}<button type="button" class="btn btn--secondary btn--sm" data-ask="delete" aria-label="Delete {name}">Delete</button></div>
+  <div class="ds-st-panel" data-confirm hidden><p class="ds-st-panel__title" data-confirm-title></p><p class="ds-sub ds-sub--body" data-confirm-body></p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-confirm-yes></button><button type="button" class="btn btn--secondary btn--sm" data-confirm-no>Cancel</button></div></div>
   <p class="ds-st-error" data-row-error role="alert" hidden></p>
 </li>"#,
             id = a.id,
@@ -375,7 +376,6 @@ fn dev_apps(apps: &[AppRow]) -> String {
     </div>
     <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary">Create app</button></div>
   </form>
-  <div class="ds-st-panel" data-app-new hidden><p class="ds-st-panel__title">Your new app</p><p class="ds-sub ds-sub--body">Copy the secret now: it won’t be shown again.</p><div class="ds-st-secret"><code class="mono" data-app-creds></code><button type="button" class="btn btn--secondary btn--sm" data-copy>Copy</button></div></div>
   </div>
 </section>"#
     )
@@ -421,9 +421,9 @@ fn developer(v: &Viewer, keys: &[KeyRow]) -> String {
         let _ = write!(
             rows,
             r#"<li class="ds-st-device ds-st-device--plain" data-key="{id}">
-  <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{promoted}</span><span class="ds-sub"><span class="mono">{preview}</span> · {used} · {expires}</span><span class="ds-st-scopes">{scopes}</span></div>
-  <div class="ds-st-device__actions" data-key-actions><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-open aria-label="Revoke {name}">Revoke</button></div>
-  <div class="ds-st-panel" data-key-revoke hidden><p class="ds-st-panel__title">Revoke {name}?</p><p class="ds-sub ds-sub--body">Anything using it stops working straight away.</p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-key-revoke-yes>Revoke it</button><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-no>Cancel</button></div></div>
+  <div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>{name}</span>{promoted}</span><span class="ds-sub"><span class="mono">{preview}</span> · {used} · {expires}</span><span class="ds-st-scopes">{scopes}</span></div>
+  <div class="ds-st-device__actions" data-row-actions><button type="button" class="btn btn--secondary btn--sm" data-ask="revoke" aria-label="Revoke {name}">Revoke</button></div>
+  <div class="ds-st-panel" data-confirm hidden><p class="ds-st-panel__title" data-confirm-title></p><p class="ds-sub ds-sub--body" data-confirm-body></p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-confirm-yes></button><button type="button" class="btn btn--secondary btn--sm" data-confirm-no>Cancel</button></div></div>
   <p class="ds-st-error" data-row-error role="alert" hidden></p>
 </li>"#,
             preview = esc(&k.token_preview),
@@ -447,7 +447,6 @@ fn developer(v: &Viewer, keys: &[KeyRow]) -> String {
     </div>
     <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary">Create key</button></div>
   </form>
-  <div class="ds-st-panel" data-key-new hidden><p class="ds-st-panel__title">Your new key</p><p class="ds-sub ds-sub--body">Copy it now: it won’t be shown again.</p><div class="ds-st-secret"><code class="mono" data-key-token></code><button type="button" class="btn btn--secondary btn--sm" data-copy>Copy</button></div></div>
   </div>
 </section>"#
     )

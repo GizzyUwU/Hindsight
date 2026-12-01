@@ -613,27 +613,85 @@ document.querySelectorAll('select[data-pick]').forEach((select, n) => {
   sync();
 });
 
-// ---- API keys (Settings → Developer) ------------------------------------------------------------
+// ---- API keys and OAuth apps (Settings → Developer, Connections) --------------------------------
+// Rows the server draws and rows made just now share these. Confirming, and a secret shown once,
+// open as a panel inside the row, as signing out a computer does: no browser dialogs.
 
-function keyRow(row) {
-  const actions = row.querySelector('[data-key-actions]');
-  const panel = row.querySelector('[data-key-revoke]');
+/** A labelled secret with its Copy button. */
+const credField = (label, value) => `<div class="ds-st-cred"><span class="ds-st-cred__label">${esc(label)}</span><div class="ds-st-secret"><code class="mono">${esc(value)}</code><button type="button" class="btn btn--secondary btn--sm" data-copy>Copy</button></div></div>`;
+
+/** The panel under a row with something to copy now, because it won't be shown again. */
+function showOnce(row, title, fields) {
+  row.querySelector('[data-once]')?.remove();
+  const panel = document.createElement('div');
+  panel.className = 'ds-st-panel';
+  panel.dataset.once = '';
+  panel.innerHTML = `<p class="ds-st-panel__title">${esc(title)}</p><p class="ds-sub ds-sub--body">Copy it now: it won’t be shown again.</p>${fields.join('')}`;
+  row.querySelector('[data-row-error]').before(panel);
+  panel.querySelector('[data-copy]')?.focus();
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-copy]');
+  if (!b) return;
+  try {
+    await navigator.clipboard.writeText(b.parentElement.querySelector('code').textContent);
+    b.textContent = 'Copied';
+    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+  } catch { /* it stays selectable by hand */ }
+});
+
+/**
+ * A row's actions, each asking first in a panel: `asks` maps an action button's
+ * `data-ask` to its question, answer and what to do on yes (which throws to show an error).
+ */
+function rowActions(row, asks) {
+  const actions = row.querySelector('[data-row-actions]');
+  const panel = row.querySelector('[data-confirm]');
   const error = row.querySelector('[data-row-error]');
+  const title = panel.querySelector('[data-confirm-title]');
+  const body = panel.querySelector('[data-confirm-body]');
+  const yes = panel.querySelector('[data-confirm-yes]');
+  let ask = null;
   const showError = (text) => { error.textContent = text; error.hidden = !text; };
-  row.querySelector('[data-key-revoke-open]').addEventListener('click', () => { showError(''); actions.hidden = true; panel.hidden = false; panel.querySelector('[data-key-revoke-yes]').focus(); });
-  row.querySelector('[data-key-revoke-no]').addEventListener('click', () => { panel.hidden = true; actions.hidden = false; });
-  panel.querySelector('[data-key-revoke-yes]').addEventListener('click', async (e) => {
-    const b = e.currentTarget;
-    b.disabled = true;
-    b.textContent = 'Revoking…';
+  const close = () => { panel.hidden = true; actions.hidden = false; ask = null; };
+  actions.querySelectorAll('[data-ask]').forEach((b) => b.addEventListener('click', () => {
+    ask = asks[b.dataset.ask];
+    showError('');
+    title.textContent = ask.title;
+    body.textContent = ask.body;
+    yes.textContent = ask.yes;
+    actions.hidden = true;
+    panel.hidden = false;
+    yes.focus();
+  }));
+  panel.querySelector('[data-confirm-no]').addEventListener('click', () => { close(); actions.querySelector('[data-ask]')?.focus(); });
+  yes.addEventListener('click', async () => {
+    if (!ask) return;
+    const label = yes.textContent;
+    yes.disabled = true;
+    yes.textContent = ask.busy;
     try {
-      await api('DELETE', `/api/v1/api-keys/${row.dataset.key}`);
-      row.remove();
+      await ask.run();
+      close();
     } catch (err) {
       showError(err.message);
-      b.disabled = false;
-      b.textContent = 'Revoke it';
+    } finally {
+      yes.disabled = false;
+      yes.textContent = label;
     }
+  });
+}
+
+const confirmPanel = '<div class="ds-st-panel" data-confirm hidden><p class="ds-st-panel__title" data-confirm-title></p><p class="ds-sub ds-sub--body" data-confirm-body></p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-confirm-yes></button><button type="button" class="btn btn--secondary btn--sm" data-confirm-no>Cancel</button></div></div><p class="ds-st-error" data-row-error role="alert" hidden></p>';
+
+function keyRow(row) {
+  const name = row.querySelector('[data-row-name]').textContent;
+  rowActions(row, {
+    revoke: {
+      title: `Revoke ${name}?`, body: 'Anything using it stops working straight away.', yes: 'Revoke it', busy: 'Revoking…',
+      run: async () => { await api('DELETE', `/api/v1/api-keys/${row.dataset.key}`); row.remove(); },
+    },
   });
 }
 document.querySelectorAll('[data-key]').forEach(keyRow);
@@ -642,14 +700,11 @@ document.querySelectorAll('[data-key]').forEach(keyRow);
 function newKeyRow(k) {
   const days = k.expires_at ? Math.round((new Date(k.expires_at) - Date.now()) / 86400000) : null;
   const expires = days === null ? 'Never expires' : days <= 1 ? 'Expires tomorrow' : `Expires in ${days} days`;
-  const name = esc(k.name);
   const li = document.createElement('li');
   li.className = 'ds-st-device ds-st-device--plain';
   li.dataset.key = k.id;
-  li.innerHTML = `<div class="ds-st-device__text"><span class="ds-st-device__name">${name}</span><span class="ds-sub"><span class="mono">${esc(k.token_preview)}</span> · Never used · ${expires}</span><span class="ds-st-scopes">${k.scopes.map((sc) => `<span class="ds-st-pill mono">${esc(sc)}</span>`).join('')}</span></div>
-  <div class="ds-st-device__actions" data-key-actions><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-open aria-label="Revoke ${name}">Revoke</button></div>
-  <div class="ds-st-panel" data-key-revoke hidden><p class="ds-st-panel__title">Revoke ${name}?</p><p class="ds-sub ds-sub--body">Anything using it stops working straight away.</p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-key-revoke-yes>Revoke it</button><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-no>Cancel</button></div></div>
-  <p class="ds-st-error" data-row-error role="alert" hidden></p>`;
+  li.innerHTML = `<div class="ds-st-device__text"><span class="ds-st-device__name" data-row-name>${esc(k.name)}</span><span class="ds-sub"><span class="mono">${esc(k.token_preview)}</span> · Never used · ${expires}</span><span class="ds-st-scopes">${k.scopes.map((sc) => `<span class="ds-st-pill mono">${esc(sc)}</span>`).join('')}</span></div>
+  <div class="ds-st-device__actions" data-row-actions><button type="button" class="btn btn--secondary btn--sm" data-ask="revoke">Revoke</button></div>${confirmPanel}`;
   keyRow(li);
   return li;
 }
@@ -657,23 +712,21 @@ function newKeyRow(k) {
 const keyForm = document.querySelector('[data-key-form]');
 if (keyForm) {
   const status = keyForm.querySelector('[data-status]');
-  const fresh = document.querySelector('[data-key-new]');
   keyForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = keyForm.elements.namedItem('name').value.trim();
     const days = keyForm.elements.namedItem('expires_in_days').value;
-    if (!name) { say(status, 'Give the key a name.', 'error'); return; }
+    if (!name) { say(status, 'Give the key a name.', 'error'); keyForm.elements.namedItem('name').focus(); return; }
     const submit = keyForm.querySelector('[type=submit]');
     submit.disabled = true;
     say(status, '');
     try {
       const made = await api('POST', '/api/v1/api-keys', { name, expires_in_days: days ? Number(days) : null });
-      fresh.querySelector('[data-key-token]').textContent = made.token;
-      fresh.querySelector('[data-copy]').textContent = 'Copy';
-      fresh.hidden = false;
       keyForm.reset();
       document.querySelector('[data-keys-empty]')?.remove();
-      document.querySelector('[data-keys]')?.prepend(newKeyRow(made.key));
+      const row = newKeyRow(made.key);
+      document.querySelector('[data-keys]').prepend(row);
+      showOnce(row, 'Your new key', [credField('Key', made.token)]);
     } catch (err) {
       say(status, err.message, 'error');
     } finally {
@@ -682,69 +735,42 @@ if (keyForm) {
   });
 }
 
-// "Copy" beside a key or secret that's shown once.
-document.querySelectorAll('.ds-st-secret [data-copy]').forEach((b) => b.addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(b.parentElement.querySelector('code').textContent);
-    b.textContent = 'Copied';
-    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
-  } catch { /* it stays selectable by hand */ }
-}));
-// ---- OAuth apps (Settings → Connections and Developer) ---------------------------------------
-
 document.querySelectorAll('[data-grant]').forEach((row) => {
-  const error = row.querySelector('[data-row-error]');
-  row.querySelector('[data-grant-revoke]').addEventListener('click', async (e) => {
-    const b = e.currentTarget;
-    b.disabled = true;
-    try {
-      await api('DELETE', `/api/v1/oauth/grants/${row.dataset.grant}`);
-      row.remove();
-    } catch (err) {
-      error.textContent = err.message;
-      error.hidden = false;
-      b.disabled = false;
-    }
+  const name = row.querySelector('[data-row-name]').textContent;
+  rowActions(row, {
+    disconnect: {
+      title: `Disconnect ${name}?`, body: 'It’s signed out and can’t read anything until you allow it again.', yes: 'Disconnect', busy: 'Disconnecting…',
+      run: async () => { await api('DELETE', `/api/v1/oauth/grants/${row.dataset.grant}`); row.remove(); },
+    },
   });
 });
 
 function appRow(row) {
-  const error = row.querySelector('[data-row-error]');
-  const fail = (err, b) => { error.textContent = err.message; error.hidden = false; b.disabled = false; };
-  row.querySelector('[data-app-rotate]')?.addEventListener('click', async (e) => {
-    const b = e.currentTarget;
-    if (!confirm('Make a new client secret? The old one stops working straight away.')) return;
-    b.disabled = true;
-    try {
-      const r = await api('POST', `/api/v1/oauth/apps/${row.dataset.app}/secret`);
-      const box = row.querySelector('[data-app-secret]');
-      box.querySelector('code').textContent = r.client_secret;
-      box.hidden = false;
-      b.disabled = false;
-    } catch (err) { fail(err, b); }
-  });
-  row.querySelector('[data-app-delete]').addEventListener('click', async (e) => {
-    const b = e.currentTarget;
-    if (!confirm('Delete this app? Everyone signed in through it is signed out.')) return;
-    b.disabled = true;
-    try {
-      await api('DELETE', `/api/v1/oauth/apps/${row.dataset.app}`);
-      row.remove();
-    } catch (err) { fail(err, b); }
+  const name = row.querySelector('[data-row-name]').textContent;
+  rowActions(row, {
+    rotate: {
+      title: `Make a new secret for ${name}?`, body: 'The old one stops working straight away.', yes: 'Make a new secret', busy: 'Making it…',
+      run: async () => {
+        const r = await api('POST', `/api/v1/oauth/apps/${row.dataset.app}/secret`);
+        // After close() has shown the actions again.
+        setTimeout(() => showOnce(row, 'Your new client secret', [credField('Client secret', r.client_secret)]));
+      },
+    },
+    delete: {
+      title: `Delete ${name}?`, body: 'Everyone signed in through it is signed out.', yes: 'Delete it', busy: 'Deleting…',
+      run: async () => { await api('DELETE', `/api/v1/oauth/apps/${row.dataset.app}`); row.remove(); },
+    },
   });
 }
 document.querySelectorAll('[data-app]').forEach(appRow);
 
 /** The row the server draws for an app (settings.rs, dev_apps), for one made just now. */
 function newAppRow(a) {
-  const name = esc(a.name);
   const li = document.createElement('li');
   li.className = 'ds-st-device ds-st-device--plain';
   li.dataset.app = a.id;
-  li.innerHTML = `<div class="ds-st-device__text"><span class="ds-st-device__name">${name} <span class="ds-st-pill">Unverified</span></span><span class="ds-sub mono">${esc(a.client_id)}</span><span class="ds-st-scopes">${a.redirect_uris.map((u) => `<span class="ds-st-pill mono">${esc(u)}</span>`).join('')}</span></div>
-  <div class="ds-st-device__actions">${a.confidential ? '<button type="button" class="btn btn--secondary btn--sm" data-app-rotate>New secret</button>' : ''}<button type="button" class="btn btn--secondary btn--sm" data-app-delete aria-label="Delete ${name}">Delete</button></div>
-  <div class="ds-st-secret" data-app-secret hidden><code class="mono"></code></div>
-  <p class="ds-st-error" data-row-error role="alert" hidden></p>`;
+  li.innerHTML = `<div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>${esc(a.name)}</span> <span class="ds-st-pill">Unverified</span></span><span class="ds-sub mono">${esc(a.client_id)}</span><span class="ds-st-scopes">${a.redirect_uris.map((u) => `<span class="ds-st-pill mono">${esc(u)}</span>`).join('')}</span></div>
+  <div class="ds-st-device__actions" data-row-actions>${a.confidential ? '<button type="button" class="btn btn--secondary btn--sm" data-ask="rotate">New secret</button>' : ''}<button type="button" class="btn btn--secondary btn--sm" data-ask="delete">Delete</button></div>${confirmPanel}`;
   appRow(li);
   return li;
 }
@@ -752,7 +778,6 @@ function newAppRow(a) {
 const appForm = document.querySelector('[data-app-form]');
 if (appForm) {
   const status = appForm.querySelector('[data-status]');
-  const fresh = document.querySelector('[data-app-new]');
   appForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = appForm.elements;
@@ -766,13 +791,12 @@ if (appForm) {
     say(status, '');
     try {
       const made = await api('POST', '/api/v1/oauth/apps', body);
-      fresh.querySelector('[data-app-creds]').textContent = made.client_secret
-        ? `client_id ${made.app.client_id}\nclient_secret ${made.client_secret}`
-        : `client_id ${made.app.client_id}`;
-      fresh.querySelector('[data-copy]').textContent = 'Copy';
-      fresh.hidden = false;
       appForm.reset();
-      document.querySelector('[data-apps]')?.prepend(newAppRow(made.app));
+      const row = newAppRow(made.app);
+      document.querySelector('[data-apps]').prepend(row);
+      const fields = [credField('Client id', made.app.client_id)];
+      if (made.client_secret) fields.push(credField('Client secret', made.client_secret));
+      showOnce(row, `${made.app.name} is ready`, fields);
     } catch (err) {
       say(status, err.message, 'error');
     } finally {

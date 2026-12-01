@@ -2521,7 +2521,9 @@ async fn oauth_code_flow_with_pkce_refresh_and_revocation() {
     assert_eq!(st, StatusCode::OK);
     assert!(html.contains("Program &lt;site&gt;") && !html.contains("Program <site>"));
     assert!(html.contains("Unverified app"));
-    assert!(html.contains("See your projects"));
+    assert!(
+        html.contains("Your projects") && html.contains("Their names and the total time on each")
+    );
 
     // A redirect it didn't register is refused here, never followed.
     let bad = url.replace("program.example", "evil.example");
