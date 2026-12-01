@@ -26,6 +26,14 @@ What Hindsight records, what it uploads, and what never leaves your computer.
   your event timeline: each event's kind, time, project, tool, app and counts, never any
   text, branch or hash. Every read about you is logged with which key made it, what it
   asked for (projects and window, never an email) and when, for Hindsight's admins.
+- **Apps you connect with "Sign in with Hindsight"** (OAuth) see only what you allowed on
+  the consent page: your username, display name and picture (`profile`), your email
+  (`email`), your projects with their totals (`projects:read`), and your time, work
+  sessions and time per day (`time:read`). The page says when Hindsight hasn't checked who
+  runs an app. Disconnect an app in Settings → Connections and its tokens stop working.
+  Only blake3 hashes of app secrets, codes and tokens are kept. An app a Hindsight admin
+  verified can also be allowed to review other people's time (`admin`), with the same
+  limits as a promoted key.
 - **API keys.** Keys you make in Settings → Developer read only your own data. Only a
   blake3 hash of each is kept (and a short preview); the key is shown to you once. The
   server records when each key was last used (at most once a minute), and every change to a

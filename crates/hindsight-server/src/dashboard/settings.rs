@@ -10,6 +10,7 @@ use chrono_tz::Tz;
 use super::text::esc;
 use super::views::{avatar, head, Viewer, DOWNLOAD};
 use crate::apikeys::KeyRow;
+use crate::oauth::{AppRow, GrantRow};
 use crate::profile::DeviceRow;
 
 /// What the Settings tabs show besides the profile, loaded for the tab being drawn.
@@ -17,6 +18,10 @@ use crate::profile::DeviceRow;
 pub struct SettingsData {
     pub devices: Vec<DeviceRow>,
     pub keys: Vec<KeyRow>,
+    /// Apps the user let in (Connections).
+    pub grants: Vec<GrantRow>,
+    /// OAuth apps the user made (Developer).
+    pub apps: Vec<AppRow>,
 }
 
 /// The tabs. The app has a Tracking tab too; its settings belong to each computer, so the
@@ -78,9 +83,9 @@ pub fn page(v: &Viewer, data: &SettingsData, tab: SettingsTab) -> String {
         SettingsTab::Profile => profile(v),
         SettingsTab::Appearance => appearance(),
         SettingsTab::Setup => setup(v, &data.devices),
-        SettingsTab::Connections => connections(v),
+        SettingsTab::Connections => format!("{}{}", connections(v), connected(v, &data.grants)),
         SettingsTab::Privacy => privacy(v),
-        SettingsTab::Developer => developer(v, &data.keys),
+        SettingsTab::Developer => format!("{}{}", developer(v, &data.keys), dev_apps(&data.apps)),
     };
     format!(
         r#"{}<div class="ds-st"><nav class="ds-st-tabs" aria-label="Settings">{tabs}</nav><div class="ds-st-stack">{body}</div></div>"#,
@@ -293,6 +298,99 @@ fn privacy(v: &Viewer) -> String {
     )
 }
 
+fn connected(v: &Viewer, grants: &[GrantRow]) -> String {
+    let mut rows = String::new();
+    for g in grants {
+        let name = esc(&g.name);
+        let badge = if g.verified {
+            r#" <span class="ds-st-pill ds-st-pill--accent">Verified</span>"#
+        } else {
+            ""
+        };
+        let scopes: String = g
+            .scopes
+            .iter()
+            .map(|s| format!(r#"<span class="ds-st-pill mono">{}</span>"#, esc(s)))
+            .collect();
+        let _ = write!(
+            rows,
+            r#"<li class="ds-st-device" data-grant="{id}">
+  <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{badge}</span><span class="ds-sub">{used}</span><span class="ds-st-scopes">{scopes}</span></div>
+  <div class="ds-st-device__actions"><button type="button" class="btn btn--secondary btn--sm" data-grant-revoke aria-label="Disconnect {name}">Disconnect</button></div>
+  <p class="ds-st-error" data-row-error role="alert" hidden></p>
+</li>"#,
+            id = g.app_id,
+            used = used(v.now, g.last_used_at),
+        );
+    }
+    let body = if grants.is_empty() {
+        r#"<p class="ds-st-empty">No apps connected. Program sites that offer “Sign in with Hindsight” show up here once you allow them.</p>"#.to_string()
+    } else {
+        format!(r#"<ul class="ds-st-devices">{rows}</ul>"#)
+    };
+    format!(
+        r#"<section class="ds-st-group" aria-labelledby="st-apps"><h2 id="st-apps" class="ds-st-group__title">Connected apps</h2>
+  <div class="ds-card ds-card--rows">{body}</div>
+</section>"#
+    )
+}
+
+fn dev_apps(apps: &[AppRow]) -> String {
+    let mut rows = String::new();
+    for a in apps {
+        let name = esc(&a.name);
+        let kind = if a.confidential {
+            "Confidential"
+        } else {
+            "Public (PKCE)"
+        };
+        let badge = if a.verified {
+            r#" <span class="ds-st-pill ds-st-pill--accent">Verified</span>"#
+        } else {
+            r#" <span class="ds-st-pill">Unverified</span>"#
+        };
+        let uris: String = a
+            .redirect_uris
+            .iter()
+            .map(|u| format!(r#"<span class="ds-st-pill mono">{}</span>"#, esc(u)))
+            .collect();
+        let rotate = if a.confidential {
+            r#"<button type="button" class="btn btn--secondary btn--sm" data-app-rotate>New secret</button>"#
+        } else {
+            ""
+        };
+        let _ = write!(
+            rows,
+            r#"<li class="ds-st-device" data-app="{id}">
+  <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{badge}</span><span class="ds-sub"><span class="mono">{client}</span> · {kind}</span><span class="ds-st-scopes">{uris}</span></div>
+  <div class="ds-st-device__actions">{rotate}<button type="button" class="btn btn--secondary btn--sm" data-app-delete aria-label="Delete {name}">Delete</button></div>
+  <div class="ds-st-secret" data-app-secret hidden><code class="mono"></code></div>
+  <p class="ds-st-error" data-row-error role="alert" hidden></p>
+</li>"#,
+            id = a.id,
+            client = esc(&a.client_id),
+        );
+    }
+    format!(
+        r#"<section class="ds-st-group" aria-labelledby="st-devapps"><h2 id="st-devapps" class="ds-st-group__title">Your OAuth apps</h2>
+  <div class="ds-card ds-card--rows">
+  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-sub ds-sub--body">Let people sign in with Hindsight on your site and share their projects and time. A new app is unverified until a Hindsight admin checks it. See <a href="https://github.com/MIXIDtheSilly/Hindsight/blob/main/docs/oauth.md">docs/oauth.md</a>.</span></div></div>
+  <ul class="ds-st-devices">{rows}</ul>
+  <form class="ds-st-newkey" data-app-form novalidate>
+    <div class="ds-st-fields">
+      <div class="ds-st-field"><label for="st-app-name">Name</label><span class="ds-st-input"><input id="st-app-name" name="name" maxlength="64" autocomplete="off" required></span></div>
+      <div class="ds-st-field"><label for="st-app-home">Homepage</label><span class="ds-st-input"><input id="st-app-home" name="homepage_url" type="url" placeholder="https://"></span></div>
+      <div class="ds-st-field ds-st-field--wide"><label for="st-app-uris">Redirect URIs, one per line</label><span class="ds-st-input ds-st-input--area"><textarea id="st-app-uris" name="redirect_uris" rows="2" placeholder="https://example.com/auth/hindsight/callback"></textarea></span></div>
+      <div class="ds-st-field ds-st-field--wide"><label class="ds-st-check"><input type="checkbox" name="confidential" checked> Confidential: it keeps a client secret on its own server (uncheck for an app in a browser or on a phone, which uses PKCE)</label></div>
+    </div>
+    <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary">Create app</button></div>
+  </form>
+  <div class="ds-st-panel" data-app-new hidden><p class="ds-st-panel__title">Your new app</p><p class="ds-sub ds-sub--body">Copy the secret now: it won’t be shown again.</p><div class="ds-st-secret"><code class="mono" data-app-creds></code></div></div>
+  </div>
+</section>"#
+    )
+}
+
 /// "Expires in 12 days", "Never expires".
 fn expiry(now: DateTime<Tz>, at: Option<DateTime<Utc>>) -> String {
     let Some(at) = at else {
@@ -384,6 +482,26 @@ mod tests {
         v.profile.display_name = Some("<b>Orpheus</b>".into());
         v.profile.slack_id = Some("U062UG485EE".into());
         let data = SettingsData {
+            grants: vec![GrantRow {
+                app_id: uuid::Uuid::nil(),
+                name: "<em>evil</em>".into(),
+                homepage_url: None,
+                verified: false,
+                scopes: vec!["profile".into()],
+                granted_at: Utc::now(),
+                last_used_at: None,
+            }],
+            apps: vec![AppRow {
+                id: uuid::Uuid::nil(),
+                client_id: "hsc_x".into(),
+                name: "<em>mine</em>".into(),
+                homepage_url: None,
+                redirect_uris: vec!["https://x.dev/<cb>".into()],
+                allowed_scopes: vec![],
+                confidential: true,
+                verified: false,
+                created_at: Utc::now(),
+            }],
             devices: vec![DeviceRow {
                 id: uuid::Uuid::nil(),
                 name: "my <pc>".into(),
@@ -422,6 +540,10 @@ mod tests {
             );
             assert!(!html.contains("my <pc>"), "{label}: device not escaped");
             assert!(!html.contains("<script>"), "{label}: key not escaped");
+            assert!(
+                !html.contains("<em>") && !html.contains("<cb>"),
+                "{label}: app not escaped"
+            );
         }
         assert!(page(&v, &data, SettingsTab::Setup).contains("Never synced"));
     }

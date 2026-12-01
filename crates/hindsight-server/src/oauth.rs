@@ -1,0 +1,1360 @@
+//! Hindsight as an OAuth 2.0 provider ("Sign in with Hindsight"), so program sites can let
+//! someone connect their account and pick projects, like Hackatime's authenticated API.
+//! See docs/oauth.md.
+//!
+//! - `GET /oauth/authorize`: asks the signed-in person to approve the app (skipped when they
+//!   already granted the same scopes); `POST /oauth/authorize` is their answer.
+//! - `POST /oauth/token`: `authorization_code` (PKCE S256, required for public apps) and
+//!   `refresh_token` (rotated on every use; a refresh token used twice revokes the family).
+//! - `POST /oauth/revoke` (RFC 7009), `GET /oauth/userinfo`,
+//!   `GET /.well-known/oauth-authorization-server` (RFC 8414).
+//! - Settings: `/api/v1/oauth/apps` (apps you made) and `/api/v1/oauth/grants` (apps you let
+//!   in), with the website's session.
+//!
+//! Only blake3 hashes of client secrets, codes and tokens are kept.
+
+use axum::extract::{Form, Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::Json;
+use base64::Engine;
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::Digest;
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+use crate::auth::{hash_token, random_hex, ApiAuth, Credential, OptionalSession, UserAuth};
+use crate::error::{AppError, AppResult};
+use crate::state::AppState;
+
+pub const CLIENT_PREFIX: &str = "hsc_";
+pub const SECRET_PREFIX: &str = "hss_";
+pub const ACCESS_PREFIX: &str = "hso_";
+pub const REFRESH_PREFIX: &str = "hsr_";
+
+const CODE_TTL: Duration = Duration::seconds(60);
+pub const ACCESS_TTL: Duration = Duration::hours(1);
+pub const REFRESH_TTL: Duration = Duration::days(90);
+const MAX_APPS: i64 = 10;
+const MAX_REDIRECTS: usize = 10;
+
+/// A scope a person can grant an app, with the line the consent page shows for it.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct OAuthScope {
+    pub name: &'static str,
+    pub consent: &'static str,
+}
+
+pub const OAUTH_SCOPES: &[OAuthScope] = &[
+    OAuthScope {
+        name: "profile",
+        consent: "See your username, display name and picture",
+    },
+    OAuthScope {
+        name: "email",
+        consent: "See your email address",
+    },
+    OAuthScope {
+        name: "projects:read",
+        consent: "See your projects and the total time on each",
+    },
+    OAuthScope {
+        name: "time:read",
+        consent: "See your tracked time, work sessions and time per day",
+    },
+    OAuthScope {
+        name: "admin",
+        consent: "Review other people’s tracked time, as a Hack Club reviewer",
+    },
+];
+
+/// What an app someone makes in Settings may ask for: everything but `admin`, which only an
+/// admin adds, to a confidential app they verified.
+pub const USER_APP_SCOPES: &[&str] = &["profile", "email", "projects:read", "time:read"];
+
+fn oauth_scope(name: &str) -> Option<&'static OAuthScope> {
+    OAUTH_SCOPES.iter().find(|s| s.name == name)
+}
+
+/// A registered app.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct App {
+    pub id: Uuid,
+    pub client_id: String,
+    pub client_secret_hash: Option<Vec<u8>>,
+    pub name: String,
+    pub homepage_url: Option<String>,
+    pub logo_url: Option<String>,
+    pub redirect_uris: Vec<String>,
+    pub allowed_scopes: Vec<String>,
+    pub confidential: bool,
+    pub verified: bool,
+    pub admin_scopes: Vec<String>,
+}
+
+const APP_COLUMNS: &str = "id, client_id, client_secret_hash, name, homepage_url, logo_url,
+    redirect_uris, allowed_scopes, confidential, verified, admin_scopes";
+
+async fn app_by_client(pool: &PgPool, client_id: &str) -> AppResult<Option<App>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {APP_COLUMNS} FROM oauth_apps WHERE client_id = $1 AND revoked_at IS NULL"
+    ))
+    .bind(client_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+impl App {
+    fn may_be_admin(&self) -> bool {
+        self.confidential && self.verified
+    }
+
+    /// Why this app can't be granted `scopes`, if it can't.
+    fn scope_problem(&self, scopes: &[String]) -> Option<String> {
+        for s in scopes {
+            if oauth_scope(s).is_none() {
+                return Some(format!("unknown scope `{s}`"));
+            }
+            if !self.allowed_scopes.iter().any(|a| a == s) {
+                return Some(format!("this app may not ask for `{s}`"));
+            }
+            if s == "admin" && !self.may_be_admin() {
+                return Some(
+                    "`admin` is only for confidential apps a Hindsight admin verified".into(),
+                );
+            }
+        }
+        None
+    }
+
+    /// Checks a presented secret against this app's.
+    fn secret_matches(&self, secret: &str) -> bool {
+        let Some(stored) = self.client_secret_hash.as_deref() else {
+            return false;
+        };
+        let (Ok(a), Ok(b)) = (
+            <[u8; 32]>::try_from(stored),
+            <[u8; 32]>::try_from(hash_token(secret).as_slice()),
+        ) else {
+            return false;
+        };
+        // blake3::Hash compares in constant time.
+        blake3::Hash::from(a) == blake3::Hash::from(b)
+    }
+}
+
+/// `profile email` → `["profile", "email"]`, without repeats; `profile` when empty.
+pub fn parse_scopes(raw: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in raw.unwrap_or_default().split_whitespace() {
+        if !out.iter().any(|o| o == s) {
+            out.push(s.to_string());
+        }
+    }
+    if out.is_empty() {
+        out.push("profile".into());
+    }
+    out
+}
+
+/// What a token can do: its granted scopes, with `admin` turned into the review scopes an
+/// admin set on the app (only while the app stays confidential and verified).
+pub fn effective_scopes(
+    granted: &[String],
+    app_confidential: bool,
+    app_verified: bool,
+    admin: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = granted.iter().filter(|s| *s != "admin").cloned().collect();
+    if granted.iter().any(|s| s == "admin") && app_confidential && app_verified {
+        for s in admin {
+            let review = s.starts_with("review:") || s == "users:lookup";
+            if review && crate::apikeys::scope(s).is_some() && !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+    }
+    out
+}
+
+/// base64url(sha256(verifier)), as PKCE's S256.
+pub fn s256(verifier: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(sha2::Sha256::digest(verifier.as_bytes()))
+}
+
+fn valid_verifier(v: &str) -> bool {
+    (43..=128).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+}
+
+/// The working access token `token`, marking it used, for [`ApiAuth`].
+pub async fn access_token(pool: &PgPool, token: &str) -> AppResult<Option<ApiAuth>> {
+    type Row = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Vec<String>,
+        bool,
+        bool,
+        bool,
+        Vec<String>,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT t.id, t.user_id, u.username, a.name, t.scopes, u.held_at IS NOT NULL,
+                a.confidential, a.verified, a.admin_scopes, t.access_expires_at, t.last_used_at
+         FROM oauth_tokens t
+         JOIN oauth_apps a ON a.id = t.app_id
+         JOIN users u ON u.id = t.user_id
+         WHERE t.access_hash = $1 AND t.revoked_at IS NULL AND t.access_expires_at > now()
+           AND a.revoked_at IS NULL",
+    )
+    .bind(hash_token(token))
+    .fetch_optional(pool)
+    .await?;
+    let Some((id, user_id, username, name, scopes, held, conf, verified, admin, expires, last)) =
+        row
+    else {
+        return Ok(None);
+    };
+    if last.is_none_or(|t| Utc::now() - t >= Duration::minutes(1)) {
+        sqlx::query("UPDATE oauth_tokens SET last_used_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(Some(ApiAuth {
+        credential: Credential::OAuth(id),
+        user_id,
+        username,
+        name,
+        scopes: effective_scopes(&scopes, conf, verified, &admin),
+        held,
+        expires_at: Some(expires),
+    }))
+}
+
+// ---- authorize ------------------------------------------------------------------------------
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct AuthorizeParams {
+    pub client_id: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub response_type: Option<String>,
+    pub scope: Option<String>,
+    pub state: Option<String>,
+    pub code_challenge: Option<String>,
+    pub code_challenge_method: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ConsentForm {
+    #[serde(flatten)]
+    pub params: AuthorizeParams,
+    /// `approve` or `deny`.
+    pub decision: Option<String>,
+}
+
+/// A request that checked out.
+struct Valid {
+    app: App,
+    redirect_uri: String,
+    scopes: Vec<String>,
+    state: Option<String>,
+    challenge: Option<String>,
+}
+
+enum Refusal {
+    /// The app or its redirect can't be trusted: say so here, never redirect.
+    Page(String),
+    /// Tell the app, at its redirect.
+    Redirect(String, &'static str, String, Option<String>),
+}
+
+/// `redirect_uri` with `pairs` added to its query.
+fn with_query(uri: &str, pairs: &[(&str, &str)]) -> String {
+    match reqwest::Url::parse(uri) {
+        Ok(mut u) => {
+            {
+                let mut q = u.query_pairs_mut();
+                for (k, v) in pairs {
+                    q.append_pair(k, v);
+                }
+            }
+            u.to_string()
+        }
+        Err(_) => uri.to_string(),
+    }
+}
+
+async fn validate(pool: &PgPool, p: &AuthorizeParams) -> AppResult<Result<Valid, Refusal>> {
+    let Some(client_id) = p.client_id.as_deref() else {
+        return Ok(Err(Refusal::Page(
+            "The app didn’t say who it is (no client_id).".into(),
+        )));
+    };
+    let Some(app) = app_by_client(pool, client_id).await? else {
+        return Ok(Err(Refusal::Page(
+            "This app isn’t registered with Hindsight, or was removed.".into(),
+        )));
+    };
+    let Some(redirect_uri) = p
+        .redirect_uri
+        .clone()
+        .filter(|r| app.redirect_uris.contains(r))
+    else {
+        return Ok(Err(Refusal::Page(
+            "This app asked to send you somewhere it didn’t register (redirect_uri).".into(),
+        )));
+    };
+    let state = p.state.clone();
+    let refuse = |error: &'static str, why: String| {
+        Ok(Err(Refusal::Redirect(
+            redirect_uri.clone(),
+            error,
+            why,
+            state.clone(),
+        )))
+    };
+    if p.response_type.as_deref() != Some("code") {
+        return refuse(
+            "unsupported_response_type",
+            "response_type must be code".into(),
+        );
+    }
+    let scopes = parse_scopes(p.scope.as_deref());
+    if let Some(why) = app.scope_problem(&scopes) {
+        return refuse("invalid_scope", why);
+    }
+    let challenge = p.code_challenge.clone().filter(|c| !c.is_empty());
+    match (&challenge, p.code_challenge_method.as_deref()) {
+        (None, _) if !app.confidential => {
+            return refuse(
+                "invalid_request",
+                "public apps must use PKCE (code_challenge, S256)".into(),
+            );
+        }
+        (Some(c), Some("S256")) if c.len() == 43 => {}
+        (Some(_), _) => {
+            return refuse(
+                "invalid_request",
+                "code_challenge must be S256 (43 characters, code_challenge_method=S256)".into(),
+            );
+        }
+        (None, _) => {}
+    }
+    Ok(Ok(Valid {
+        redirect_uri: redirect_uri.clone(),
+        app,
+        scopes,
+        state,
+        challenge,
+    }))
+}
+
+fn refused(r: Refusal) -> Response {
+    match r {
+        Refusal::Page(why) => (StatusCode::BAD_REQUEST, page(&error_body(&why))).into_response(),
+        Refusal::Redirect(uri, error, why, state) => {
+            let mut pairs = vec![("error", error), ("error_description", why.as_str())];
+            if let Some(s) = state.as_deref() {
+                pairs.push(("state", s));
+            }
+            Redirect::to(&with_query(&uri, &pairs)).into_response()
+        }
+    }
+}
+
+/// The signed-in person, if their account exists.
+async fn signed_in(pool: &PgPool, session: Option<Uuid>) -> AppResult<Option<(Uuid, String)>> {
+    let Some(id) = session else { return Ok(None) };
+    Ok(
+        sqlx::query_as("SELECT id, username FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// Makes a one-use code for `v` and sends the browser back to the app with it.
+async fn grant_code(pool: &PgPool, user_id: Uuid, v: &Valid) -> AppResult<Response> {
+    // Codes last a minute; a day later nothing needs them, not even to spot a reused one.
+    sqlx::query("DELETE FROM oauth_codes WHERE expires_at < now() - interval '1 day'")
+        .execute(pool)
+        .await?;
+    let code = random_hex(32);
+    sqlx::query(
+        "INSERT INTO oauth_codes (code_hash, app_id, user_id, scopes, redirect_uri, code_challenge,
+                                  expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(hash_token(&code))
+    .bind(v.app.id)
+    .bind(user_id)
+    .bind(&v.scopes)
+    .bind(&v.redirect_uri)
+    .bind(&v.challenge)
+    .bind(Utc::now() + CODE_TTL)
+    .execute(pool)
+    .await?;
+    let mut pairs = vec![("code", code.as_str())];
+    if let Some(s) = v.state.as_deref() {
+        pairs.push(("state", s));
+    }
+    Ok(Redirect::to(&with_query(&v.redirect_uri, &pairs)).into_response())
+}
+
+/// `GET /oauth/authorize`
+pub async fn authorize(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    Query(p): Query<AuthorizeParams>,
+    uri: axum::http::Uri,
+) -> AppResult<Response> {
+    let Some((user_id, username)) = signed_in(&s.pool, session).await? else {
+        let back = uri
+            .path_and_query()
+            .map_or("/oauth/authorize", |p| p.as_str());
+        let url = reqwest::Url::parse_with_params("http://x/auth/login", &[("return_to", back)])
+            .map_err(AppError::internal)?;
+        return Ok(
+            Redirect::to(&format!("/auth/login?{}", url.query().unwrap_or_default()))
+                .into_response(),
+        );
+    };
+    let v = match validate(&s.pool, &p).await? {
+        Ok(v) => v,
+        Err(r) => return Ok(refused(r)),
+    };
+    let granted: Option<Vec<String>> =
+        sqlx::query_scalar("SELECT scopes FROM oauth_grants WHERE app_id = $1 AND user_id = $2")
+            .bind(v.app.id)
+            .bind(user_id)
+            .fetch_optional(&s.pool)
+            .await?;
+    if granted.is_some_and(|g| v.scopes.iter().all(|s| g.contains(s))) {
+        return grant_code(&s.pool, user_id, &v).await;
+    }
+    Ok(page(&consent_body(&v, &p, &username)).into_response())
+}
+
+/// A form post from one of this site's own pages (as the review panel checks its own).
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    let get = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    let (Some(origin), Some(host)) = (get(header::ORIGIN), get(header::HOST)) else {
+        return false;
+    };
+    origin
+        .split_once("://")
+        .is_some_and(|(_, authority)| authority.eq_ignore_ascii_case(host))
+}
+
+/// `POST /oauth/authorize`: the person's answer.
+pub async fn decide(
+    State(s): State<AppState>,
+    OptionalSession(session): OptionalSession,
+    headers: HeaderMap,
+    Form(f): Form<ConsentForm>,
+) -> AppResult<Response> {
+    if !same_origin(&headers) {
+        return Err(AppError::forbidden(
+            "This form must be sent from Hindsight’s own page.",
+        ));
+    }
+    let Some((user_id, _)) = signed_in(&s.pool, session).await? else {
+        return Err(AppError::unauthorized("sign in first"));
+    };
+    let v = match validate(&s.pool, &f.params).await? {
+        Ok(v) => v,
+        Err(r) => return Ok(refused(r)),
+    };
+    if f.decision.as_deref() != Some("approve") {
+        let mut pairs = vec![("error", "access_denied")];
+        if let Some(st) = v.state.as_deref() {
+            pairs.push(("state", st));
+        }
+        return Ok(Redirect::to(&with_query(&v.redirect_uri, &pairs)).into_response());
+    }
+    sqlx::query(
+        "INSERT INTO oauth_grants (app_id, user_id, scopes) VALUES ($1, $2, $3)
+         ON CONFLICT (app_id, user_id) DO UPDATE
+         SET scopes = ARRAY(SELECT DISTINCT unnest(oauth_grants.scopes || EXCLUDED.scopes)),
+             granted_at = now()",
+    )
+    .bind(v.app.id)
+    .bind(user_id)
+    .bind(&v.scopes)
+    .execute(&s.pool)
+    .await?;
+    grant_code(&s.pool, user_id, &v).await
+}
+
+// ---- pages ----------------------------------------------------------------------------------
+
+fn esc(s: &str) -> String {
+    crate::dashboard::esc(s)
+}
+
+fn page(body: &str) -> Html<String> {
+    let system_css = crate::site::versioned("assets/system.css");
+    let dashboard_css = crate::site::versioned("assets/dashboard.css");
+    Html(format!(
+        r#"<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-buttons="solid">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Connect an app · Hindsight</title>
+<link rel="icon" href="/img/byte-wave.png" type="image/png">
+<script>{theme}</script>
+<link rel="stylesheet" href="{system_css}">
+<link rel="stylesheet" href="{dashboard_css}">
+</head>
+<body class="ds-oauth-body"><main class="ds-oauth">
+<a class="ds-brand" href="/"><img src="/img/byte-wave.png" alt="" width="38" height="36"><span>Hindsight</span></a>
+{body}
+</main></body></html>"#,
+        theme = crate::dashboard::THEME_SCRIPT,
+    ))
+}
+
+fn error_body(why: &str) -> String {
+    format!(
+        r#"<section class="ds-card ds-oauth-card"><h1 class="ds-oauth-title">This link doesn’t work</h1><p class="ds-sub ds-sub--body">{}</p><a class="btn btn--secondary" href="/">Go to Hindsight</a></section>"#,
+        esc(why)
+    )
+}
+
+fn consent_body(v: &Valid, p: &AuthorizeParams, username: &str) -> String {
+    let logo = v
+        .app
+        .logo_url
+        .as_deref()
+        .map(|u| {
+            format!(
+                r#"<img class="ds-oauth-logo" src="{}" alt="" width="56" height="56">"#,
+                esc(u)
+            )
+        })
+        .unwrap_or_default();
+    let badge = if v.app.verified {
+        r#"<span class="ds-st-pill ds-st-pill--accent">Verified</span>"#
+    } else {
+        r#"<span class="ds-st-pill ds-oauth-unverified">Unverified app</span>"#
+    };
+    let home = v
+        .app
+        .homepage_url
+        .as_deref()
+        .map(|u| {
+            format!(
+                r#"<a class="ds-sub" href="{0}" rel="noopener noreferrer">{0}</a>"#,
+                esc(u)
+            )
+        })
+        .unwrap_or_default();
+    let lines: String = v
+        .scopes
+        .iter()
+        .filter_map(|s| oauth_scope(s))
+        .map(|s| format!("<li>{}</li>", esc(s.consent)))
+        .collect();
+    let warn = if v.app.verified {
+        ""
+    } else {
+        r#"<p class="ds-sub ds-sub--body">Hindsight hasn’t checked who runs this app. Only continue if you trust it.</p>"#
+    };
+    let hidden = |name: &str, value: Option<&str>| {
+        value
+            .map(|v| format!(r#"<input type="hidden" name="{name}" value="{}">"#, esc(v)))
+            .unwrap_or_default()
+    };
+    let fields = [
+        hidden("client_id", p.client_id.as_deref()),
+        hidden("redirect_uri", p.redirect_uri.as_deref()),
+        hidden("response_type", p.response_type.as_deref()),
+        hidden("scope", Some(&v.scopes.join(" "))),
+        hidden("state", p.state.as_deref()),
+        hidden("code_challenge", p.code_challenge.as_deref()),
+        hidden("code_challenge_method", p.code_challenge_method.as_deref()),
+    ]
+    .concat();
+    format!(
+        r#"<section class="ds-card ds-oauth-card" aria-labelledby="oauth-title">
+<div class="ds-oauth-app">{logo}<div><h1 id="oauth-title" class="ds-oauth-title">{name} {badge}</h1>{home}</div></div>
+<p>{name} wants to:</p>
+<ul class="ds-oauth-scopes">{lines}</ul>
+{warn}
+<p class="ds-sub ds-sub--body">Signed in as <span class="mono">@{user}</span>. You can disconnect it any time in Settings → Connections.</p>
+<form method="post" action="/oauth/authorize" class="btn-row">{fields}
+<button type="submit" name="decision" value="approve" class="btn btn--primary">Allow</button>
+<button type="submit" name="decision" value="deny" class="btn btn--secondary">Cancel</button>
+</form>
+</section>"#,
+        name = esc(&v.app.name),
+        user = esc(username),
+    )
+}
+
+// ---- token ----------------------------------------------------------------------------------
+
+/// An RFC 6749 error.
+#[derive(Debug)]
+pub struct OAuthError {
+    status: StatusCode,
+    error: &'static str,
+    description: String,
+}
+
+impl OAuthError {
+    fn new(error: &'static str, description: impl Into<String>) -> Self {
+        let status = if error == "invalid_client" {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        OAuthError {
+            status,
+            error,
+            description: description.into(),
+        }
+    }
+}
+
+impl From<AppError> for OAuthError {
+    fn from(e: AppError) -> Self {
+        OAuthError {
+            status: e.status,
+            error: "server_error",
+            description: e.message,
+        }
+    }
+}
+
+impl From<sqlx::Error> for OAuthError {
+    fn from(e: sqlx::Error) -> Self {
+        AppError::from(e).into()
+    }
+}
+
+impl IntoResponse for OAuthError {
+    fn into_response(self) -> Response {
+        let mut res = (
+            self.status,
+            Json(json!({ "error": self.error, "error_description": self.description })),
+        )
+            .into_response();
+        let h = res.headers_mut();
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if self.status == StatusCode::UNAUTHORIZED {
+            h.insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"hindsight\""),
+            );
+        }
+        res
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TokenRequest {
+    pub grant_type: Option<String>,
+    pub code: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub code_verifier: Option<String>,
+    pub refresh_token: Option<String>,
+    pub scope: Option<String>,
+    /// For `/oauth/revoke`.
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TokenResponse {
+    pub access_token: String,
+    pub token_type: String,
+    pub expires_in: i64,
+    pub refresh_token: String,
+    pub scope: String,
+}
+
+/// The app calling, authenticated: by `client_secret_basic` or `client_secret_post` for a
+/// confidential app; a public app names itself (it has no secret, and proves itself with
+/// PKCE or its refresh token).
+async fn client(pool: &PgPool, headers: &HeaderMap, r: &TokenRequest) -> Result<App, OAuthError> {
+    let basic = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+        .and_then(|b| {
+            base64::engine::general_purpose::STANDARD
+                .decode(b.trim())
+                .ok()
+        })
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|s| {
+            s.split_once(':')
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+        });
+    let (id, secret) = match basic {
+        Some((id, secret)) => (Some(id), Some(secret)),
+        None => (r.client_id.clone(), r.client_secret.clone()),
+    };
+    let id = id.ok_or_else(|| OAuthError::new("invalid_client", "name the client"))?;
+    let app = app_by_client(pool, &id)
+        .await?
+        .ok_or_else(|| OAuthError::new("invalid_client", "unknown client"))?;
+    if app.confidential {
+        let ok = secret.as_deref().is_some_and(|s| app.secret_matches(s));
+        if !ok {
+            return Err(OAuthError::new(
+                "invalid_client",
+                "wrong or missing client secret",
+            ));
+        }
+    }
+    Ok(app)
+}
+
+async fn revoke_family(conn: &mut PgConnection, family: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE family_id = $1",
+    )
+    .bind(family)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn issue(
+    conn: &mut PgConnection,
+    app_id: Uuid,
+    user_id: Uuid,
+    scopes: &[String],
+    family: Uuid,
+    code_hash: Option<&[u8]>,
+) -> sqlx::Result<TokenResponse> {
+    let access = format!("{ACCESS_PREFIX}{}", random_hex(32));
+    let refresh = format!("{REFRESH_PREFIX}{}", random_hex(32));
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO oauth_tokens (family_id, app_id, user_id, code_hash, access_hash, refresh_hash,
+                                   scopes, access_expires_at, refresh_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(family)
+    .bind(app_id)
+    .bind(user_id)
+    .bind(code_hash)
+    .bind(hash_token(&access))
+    .bind(hash_token(&refresh))
+    .bind(scopes)
+    .bind(now + ACCESS_TTL)
+    .bind(now + REFRESH_TTL)
+    .execute(conn)
+    .await?;
+    Ok(TokenResponse {
+        access_token: access,
+        token_type: "Bearer".into(),
+        expires_in: ACCESS_TTL.num_seconds(),
+        refresh_token: refresh,
+        scope: scopes.join(" "),
+    })
+}
+
+/// `POST /oauth/token`
+pub async fn token(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Form(r): Form<TokenRequest>,
+) -> Result<Response, OAuthError> {
+    let app = client(&s.pool, &headers, &r).await?;
+    let issued = match r.grant_type.as_deref() {
+        Some("authorization_code") => by_code(&s.pool, &app, &r).await?,
+        Some("refresh_token") => by_refresh(&s.pool, &app, &r).await?,
+        _ => {
+            return Err(OAuthError::new(
+                "unsupported_grant_type",
+                "grant_type is authorization_code or refresh_token",
+            ))
+        }
+    };
+    let mut res = Json(issued).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(res)
+}
+
+async fn by_code(pool: &PgPool, app: &App, r: &TokenRequest) -> Result<TokenResponse, OAuthError> {
+    let code = r
+        .code
+        .as_deref()
+        .ok_or_else(|| OAuthError::new("invalid_request", "code is missing"))?;
+    let code_hash = hash_token(code);
+    let mut tx = pool.begin().await?;
+    type Row = (
+        Uuid,
+        Uuid,
+        Vec<String>,
+        String,
+        Option<String>,
+        DateTime<Utc>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "UPDATE oauth_codes SET used_at = now()
+         WHERE code_hash = $1 AND used_at IS NULL
+         RETURNING app_id, user_id, scopes, redirect_uri, code_challenge, expires_at",
+    )
+    .bind(&code_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((app_id, user_id, scopes, redirect_uri, challenge, expires_at)) = row else {
+        // Used before: whatever it was exchanged for is revoked too (RFC 6749 4.1.2).
+        let families: Vec<Uuid> =
+            sqlx::query_scalar("SELECT DISTINCT family_id FROM oauth_tokens WHERE code_hash = $1")
+                .bind(&code_hash)
+                .fetch_all(&mut *tx)
+                .await?;
+        for f in families {
+            revoke_family(&mut tx, f).await?;
+        }
+        tx.commit().await?;
+        return Err(OAuthError::new(
+            "invalid_grant",
+            "the code is unknown or was already used",
+        ));
+    };
+    if app_id != app.id || expires_at <= Utc::now() {
+        tx.commit().await?;
+        return Err(OAuthError::new(
+            "invalid_grant",
+            "the code expired or is for another client",
+        ));
+    }
+    if r.redirect_uri.as_deref() != Some(redirect_uri.as_str()) {
+        tx.commit().await?;
+        return Err(OAuthError::new(
+            "invalid_grant",
+            "redirect_uri doesn’t match the authorization",
+        ));
+    }
+    match (challenge.as_deref(), r.code_verifier.as_deref()) {
+        (Some(c), Some(v)) if valid_verifier(v) && s256(v) == c => {}
+        (Some(_), _) => {
+            tx.commit().await?;
+            return Err(OAuthError::new(
+                "invalid_grant",
+                "code_verifier doesn’t match",
+            ));
+        }
+        (None, _) if !app.confidential => {
+            tx.commit().await?;
+            return Err(OAuthError::new(
+                "invalid_grant",
+                "public clients must use PKCE",
+            ));
+        }
+        (None, _) => {}
+    }
+    let issued = issue(
+        &mut tx,
+        app.id,
+        user_id,
+        &scopes,
+        Uuid::new_v4(),
+        Some(&code_hash),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(issued)
+}
+
+async fn by_refresh(
+    pool: &PgPool,
+    app: &App,
+    r: &TokenRequest,
+) -> Result<TokenResponse, OAuthError> {
+    let token = r
+        .refresh_token
+        .as_deref()
+        .ok_or_else(|| OAuthError::new("invalid_request", "refresh_token is missing"))?;
+    let mut tx = pool.begin().await?;
+    type Row = (
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+        Vec<String>,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT id, family_id, app_id, user_id, scopes, refresh_expires_at, refreshed_at, revoked_at
+         FROM oauth_tokens WHERE refresh_hash = $1 FOR UPDATE",
+    )
+    .bind(hash_token(token))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, family, app_id, user_id, scopes, expires, refreshed, revoked)) = row else {
+        return Err(OAuthError::new("invalid_grant", "unknown refresh token"));
+    };
+    if app_id != app.id {
+        return Err(OAuthError::new(
+            "invalid_grant",
+            "the refresh token is for another client",
+        ));
+    }
+    if refreshed.is_some() {
+        // Used twice: someone else may hold a copy. Revoke everything it led to.
+        revoke_family(&mut tx, family).await?;
+        tx.commit().await?;
+        return Err(OAuthError::new(
+            "invalid_grant",
+            "the refresh token was already used; sign in again",
+        ));
+    }
+    if revoked.is_some() || expires <= Utc::now() {
+        return Err(OAuthError::new(
+            "invalid_grant",
+            "the refresh token expired or was revoked",
+        ));
+    }
+    let scopes = match r.scope.as_deref() {
+        None => scopes,
+        Some(raw) => {
+            let asked = parse_scopes(Some(raw));
+            if !asked.iter().all(|s| scopes.contains(s)) {
+                return Err(OAuthError::new(
+                    "invalid_scope",
+                    "can only narrow the granted scopes",
+                ));
+            }
+            asked
+        }
+    };
+    sqlx::query(
+        "UPDATE oauth_tokens SET refreshed_at = now(), revoked_at = COALESCE(revoked_at, now())
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    let issued = issue(&mut tx, app.id, user_id, &scopes, family, None).await?;
+    tx.commit().await?;
+    Ok(issued)
+}
+
+/// `POST /oauth/revoke` (RFC 7009): always 200, whether or not the token was known.
+pub async fn revoke(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Form(r): Form<TokenRequest>,
+) -> Result<StatusCode, OAuthError> {
+    let app = client(&s.pool, &headers, &r).await?;
+    let Some(token) = r.token.as_deref() else {
+        return Err(OAuthError::new("invalid_request", "token is missing"));
+    };
+    let h = hash_token(token);
+    let family: Option<Uuid> = sqlx::query_scalar(
+        "SELECT family_id FROM oauth_tokens
+         WHERE app_id = $1 AND (access_hash = $2 OR refresh_hash = $2)",
+    )
+    .bind(app.id)
+    .bind(&h)
+    .fetch_optional(&s.pool)
+    .await?;
+    if let Some(f) = family {
+        let mut conn = s.pool.acquire().await?;
+        revoke_family(&mut conn, f).await?;
+    }
+    Ok(StatusCode::OK)
+}
+
+/// `GET /oauth/userinfo` (`profile` and/or `email`).
+pub async fn userinfo(
+    State(s): State<AppState>,
+    auth: ApiAuth,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_any(&["profile", "email"])?;
+    let (username, display, avatar, email): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as("SELECT username, display_name, avatar_url, email FROM users WHERE id = $1")
+        .bind(auth.user_id)
+        .fetch_one(&s.pool)
+        .await?;
+    let mut out = json!({ "sub": auth.user_id });
+    if auth.has_scope("profile") {
+        out["id"] = json!(auth.user_id);
+        out["username"] = json!(username);
+        out["preferred_username"] = json!(username);
+        out["name"] = json!(display.unwrap_or_else(|| username.clone()));
+        out["picture"] = json!(avatar);
+    }
+    if auth.has_scope("email") {
+        out["email"] = json!(email);
+    }
+    Ok(Json(out))
+}
+
+/// `GET /.well-known/oauth-authorization-server` (RFC 8414).
+pub async fn metadata(State(s): State<AppState>) -> Json<serde_json::Value> {
+    let base = &s.cfg.public_url;
+    Json(json!({
+        "issuer": base,
+        "authorization_endpoint": format!("{base}/oauth/authorize"),
+        "token_endpoint": format!("{base}/oauth/token"),
+        "revocation_endpoint": format!("{base}/oauth/revoke"),
+        "userinfo_endpoint": format!("{base}/oauth/userinfo"),
+        "scopes_supported": OAUTH_SCOPES.iter().map(|s| s.name).collect::<Vec<_>>(),
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+        "revocation_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+        "code_challenge_methods_supported": ["S256"],
+        "service_documentation": "https://github.com/MIXIDtheSilly/Hindsight/blob/main/docs/oauth.md",
+    }))
+}
+
+// ---- Settings: your apps, and the apps you let in -------------------------------------------
+
+fn website(auth: &UserAuth) -> AppResult<Uuid> {
+    match auth.device_id {
+        None => Ok(auth.user_id),
+        Some(_) => Err(AppError::forbidden(
+            "Apps are managed on the website, in Settings.",
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AppRow {
+    pub id: Uuid,
+    pub client_id: String,
+    pub name: String,
+    pub homepage_url: Option<String>,
+    pub redirect_uris: Vec<String>,
+    pub allowed_scopes: Vec<String>,
+    pub confidential: bool,
+    pub verified: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn apps_of(pool: &PgPool, user_id: Uuid) -> AppResult<Vec<AppRow>> {
+    Ok(sqlx::query_as(
+        "SELECT id, client_id, name, homepage_url, redirect_uris, allowed_scopes, confidential,
+                verified, created_at
+         FROM oauth_apps WHERE owner_user_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// `GET /api/v1/oauth/apps`
+pub async fn list_apps(State(s): State<AppState>, auth: UserAuth) -> AppResult<Json<Vec<AppRow>>> {
+    Ok(Json(apps_of(&s.pool, website(&auth)?).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NewApp {
+    pub name: String,
+    pub homepage_url: Option<String>,
+    pub logo_url: Option<String>,
+    pub redirect_uris: Vec<String>,
+    pub confidential: bool,
+}
+
+/// A redirect URI an app may register: https, or http on this computer for development; no
+/// fragment.
+pub fn redirect_problem(uri: &str) -> Option<&'static str> {
+    let Ok(u) = reqwest::Url::parse(uri) else {
+        return Some("Redirect URIs must be full URLs.");
+    };
+    if uri.len() > 512 {
+        return Some("Redirect URIs are at most 512 characters.");
+    }
+    if u.fragment().is_some() {
+        return Some("Redirect URIs can’t have a #fragment.");
+    }
+    let local = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    match u.scheme() {
+        "https" => None,
+        "http" if local => None,
+        _ => Some("Redirect URIs must use https (or http://localhost while developing)."),
+    }
+}
+
+fn optional_url(raw: Option<&str>, what: &str) -> AppResult<Option<String>> {
+    let Some(v) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let ok = v.len() <= 512
+        && reqwest::Url::parse(v).is_ok()
+        && (v.starts_with("https://") || (what == "homepage" && v.starts_with("http://localhost")));
+    if !ok {
+        return Err(AppError::bad_request(format!(
+            "The {what} URL must be an https URL."
+        )));
+    }
+    Ok(Some(v.to_string()))
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreatedApp {
+    pub app: AppRow,
+    /// Shown this once; none for a public app.
+    pub client_secret: Option<String>,
+}
+
+/// `POST /api/v1/oauth/apps`
+pub async fn create_app(
+    State(s): State<AppState>,
+    auth: UserAuth,
+    Json(req): Json<NewApp>,
+) -> AppResult<(StatusCode, Json<CreatedApp>)> {
+    let user = website(&auth)?;
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(AppError::bad_request(
+            "Give the app a name of up to 64 characters.",
+        ));
+    }
+    let mut uris: Vec<String> = req
+        .redirect_uris
+        .iter()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .collect();
+    uris.dedup();
+    if uris.is_empty() || uris.len() > MAX_REDIRECTS {
+        return Err(AppError::bad_request("Add 1 to 10 redirect URIs."));
+    }
+    if let Some(why) = uris.iter().find_map(|u| redirect_problem(u)) {
+        return Err(AppError::bad_request(why));
+    }
+    let homepage = optional_url(req.homepage_url.as_deref(), "homepage")?;
+    let logo = optional_url(req.logo_url.as_deref(), "logo")?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM oauth_apps WHERE owner_user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user)
+    .fetch_one(&s.pool)
+    .await?;
+    if count >= MAX_APPS {
+        return Err(AppError::conflict(
+            "You have 10 apps. Delete one to make another.",
+        ));
+    }
+    let client_id = format!("{CLIENT_PREFIX}{}", random_hex(16));
+    let secret = req
+        .confidential
+        .then(|| format!("{SECRET_PREFIX}{}", random_hex(32)));
+    let app: AppRow = sqlx::query_as(
+        "INSERT INTO oauth_apps (client_id, client_secret_hash, name, homepage_url, logo_url,
+                                 redirect_uris, allowed_scopes, confidential, owner_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, client_id, name, homepage_url, redirect_uris, allowed_scopes, confidential,
+                   verified, created_at",
+    )
+    .bind(&client_id)
+    .bind(secret.as_deref().map(hash_token))
+    .bind(name)
+    .bind(homepage)
+    .bind(logo)
+    .bind(&uris)
+    .bind(USER_APP_SCOPES)
+    .bind(req.confidential)
+    .bind(user)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedApp {
+            app,
+            client_secret: secret,
+        }),
+    ))
+}
+
+/// `POST /api/v1/oauth/apps/{id}/secret`: a new secret; the old one stops working.
+pub async fn rotate_secret(
+    State(s): State<AppState>,
+    auth: UserAuth,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let user = website(&auth)?;
+    let secret = format!("{SECRET_PREFIX}{}", random_hex(32));
+    let done = sqlx::query(
+        "UPDATE oauth_apps SET client_secret_hash = $3
+         WHERE id = $1 AND owner_user_id = $2 AND revoked_at IS NULL AND confidential",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(hash_token(&secret))
+    .execute(&s.pool)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::not_found(
+            "No confidential app of yours by that id.",
+        ));
+    }
+    Ok(Json(json!({ "client_secret": secret })))
+}
+
+/// `DELETE /api/v1/oauth/apps/{id}`: the app stops working and its tokens with it.
+pub async fn delete_app(
+    State(s): State<AppState>,
+    auth: UserAuth,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let user = website(&auth)?;
+    let mut tx = s.pool.begin().await?;
+    let done = sqlx::query(
+        "UPDATE oauth_apps SET revoked_at = now()
+         WHERE id = $1 AND owner_user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(user)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::not_found("No app of yours by that id."));
+    }
+    sqlx::query(
+        "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE app_id = $1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct GrantRow {
+    pub app_id: Uuid,
+    pub name: String,
+    pub homepage_url: Option<String>,
+    pub verified: bool,
+    pub scopes: Vec<String>,
+    pub granted_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+pub async fn grants_of(pool: &PgPool, user_id: Uuid) -> AppResult<Vec<GrantRow>> {
+    Ok(sqlx::query_as(
+        "SELECT g.app_id, a.name, a.homepage_url, a.verified, g.scopes, g.granted_at,
+                (SELECT max(t.last_used_at) FROM oauth_tokens t
+                 WHERE t.app_id = g.app_id AND t.user_id = g.user_id) AS last_used_at
+         FROM oauth_grants g JOIN oauth_apps a ON a.id = g.app_id
+         WHERE g.user_id = $1 AND a.revoked_at IS NULL
+         ORDER BY g.granted_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// `GET /api/v1/oauth/grants`
+pub async fn list_grants(
+    State(s): State<AppState>,
+    auth: UserAuth,
+) -> AppResult<Json<Vec<GrantRow>>> {
+    Ok(Json(grants_of(&s.pool, website(&auth)?).await?))
+}
+
+/// `DELETE /api/v1/oauth/grants/{app_id}`: disconnect an app; its tokens stop working.
+pub async fn revoke_grant(
+    State(s): State<AppState>,
+    auth: UserAuth,
+    Path(app_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let user = website(&auth)?;
+    let mut tx = s.pool.begin().await?;
+    let done = sqlx::query("DELETE FROM oauth_grants WHERE app_id = $1 AND user_id = $2")
+        .bind(app_id)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::not_found("That app isn’t connected."));
+    }
+    sqlx::query(
+        "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, now())
+         WHERE app_id = $1 AND user_id = $2",
+    )
+    .bind(app_id)
+    .bind(user)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_matches_the_rfc_example() {
+        // RFC 7636, appendix B.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            s256(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        assert!(valid_verifier(verifier));
+        assert!(!valid_verifier("short"));
+    }
+
+    #[test]
+    fn admin_becomes_review_scopes_only_for_verified_confidential_apps() {
+        let granted = vec!["profile".to_string(), "admin".to_string()];
+        let admin = vec![
+            "review:time".to_string(),
+            "self:read".to_string(),
+            "bogus".to_string(),
+        ];
+        assert_eq!(
+            effective_scopes(&granted, true, true, &admin),
+            ["profile", "review:time"]
+        );
+        assert_eq!(effective_scopes(&granted, true, false, &admin), ["profile"]);
+        assert_eq!(effective_scopes(&granted, false, true, &admin), ["profile"]);
+    }
+
+    #[test]
+    fn scopes_parse_once_and_default_to_profile() {
+        assert_eq!(
+            parse_scopes(Some("email  profile email")),
+            ["email", "profile"]
+        );
+        assert_eq!(parse_scopes(None), ["profile"]);
+    }
+
+    #[test]
+    fn redirect_uris_are_https_or_local() {
+        assert_eq!(redirect_problem("https://sidekick.hackclub.com/cb"), None);
+        assert_eq!(redirect_problem("http://localhost:3000/cb"), None);
+        assert!(redirect_problem("http://example.com/cb").is_some());
+        assert!(redirect_problem("https://x.dev/cb#frag").is_some());
+        assert!(redirect_problem("javascript:alert(1)").is_some());
+        assert!(redirect_problem("/relative").is_some());
+    }
+}

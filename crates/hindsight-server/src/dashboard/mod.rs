@@ -27,7 +27,8 @@ use crate::error::AppResult;
 use crate::profile::Profile;
 use crate::state::AppState;
 use model::{Model, Range, Unit, SPAN_DAYS};
-use text::{add_days, esc, midnight};
+pub use text::esc;
+use text::{add_days, midnight};
 use views::{Sort, Viewer};
 
 /// The cookie holding the viewer's IANA time zone.
@@ -248,6 +249,10 @@ async fn page(
         data.devices = crate::profile::device_list(&s.pool, user_id, None).await?;
         if settings_tab == settings::SettingsTab::Developer {
             data.keys = crate::apikeys::list_for(&s.pool, user_id).await?;
+            data.apps = crate::oauth::apps_of(&s.pool, user_id).await?;
+        }
+        if settings_tab == settings::SettingsTab::Connections {
+            data.grants = crate::oauth::grants_of(&s.pool, user_id).await?;
         }
     }
     let (status, viewer, body) = match load(s, user_id, profile.clone(), tz, tab).await {

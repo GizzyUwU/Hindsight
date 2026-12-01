@@ -57,9 +57,9 @@ fn cookie(
         .build()
 }
 
-/// Only allow same-site relative redirects.
+/// Only allow same-site relative redirects. Long enough for an OAuth authorize request.
 pub fn safe_return_to(s: &str) -> String {
-    if s.starts_with('/') && !s.starts_with("//") && !s.contains('\\') && s.len() < 512 {
+    if s.starts_with('/') && !s.starts_with("//") && !s.contains('\\') && s.len() < 2048 {
         s.to_string()
     } else {
         "/".to_string()
@@ -326,6 +326,8 @@ impl FromRequestParts<AppState> for ApiAuth {
             .ok_or_else(|| AppError::unauthorized("missing API key"))?;
         let auth = if token.starts_with(crate::apikeys::KEY_PREFIX) {
             api_key(&state.pool, token).await?
+        } else if token.starts_with(crate::oauth::ACCESS_PREFIX) {
+            crate::oauth::access_token(&state.pool, token).await?
         } else {
             None
         }

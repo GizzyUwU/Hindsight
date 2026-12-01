@@ -589,3 +589,78 @@ if (keyForm) {
     } catch { /* the key stays selectable by hand */ }
   });
 }
+// ---- OAuth apps (Settings → Connections and Developer) ---------------------------------------
+
+document.querySelectorAll('[data-grant]').forEach((row) => {
+  const error = row.querySelector('[data-row-error]');
+  row.querySelector('[data-grant-revoke]').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    try {
+      await api('DELETE', `/api/v1/oauth/grants/${row.dataset.grant}`);
+      row.remove();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      b.disabled = false;
+    }
+  });
+});
+
+document.querySelectorAll('[data-app]').forEach((row) => {
+  const error = row.querySelector('[data-row-error]');
+  const fail = (err, b) => { error.textContent = err.message; error.hidden = false; b.disabled = false; };
+  row.querySelector('[data-app-rotate]')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    if (!confirm('Make a new client secret? The old one stops working straight away.')) return;
+    b.disabled = true;
+    try {
+      const r = await api('POST', `/api/v1/oauth/apps/${row.dataset.app}/secret`);
+      const box = row.querySelector('[data-app-secret]');
+      box.querySelector('code').textContent = r.client_secret;
+      box.hidden = false;
+      b.disabled = false;
+    } catch (err) { fail(err, b); }
+  });
+  row.querySelector('[data-app-delete]').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    if (!confirm('Delete this app? Everyone signed in through it is signed out.')) return;
+    b.disabled = true;
+    try {
+      await api('DELETE', `/api/v1/oauth/apps/${row.dataset.app}`);
+      row.remove();
+    } catch (err) { fail(err, b); }
+  });
+});
+
+const appForm = document.querySelector('[data-app-form]');
+if (appForm) {
+  const status = appForm.querySelector('[data-status]');
+  const fresh = document.querySelector('[data-app-new]');
+  appForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = appForm.elements;
+    const body = {
+      name: f.namedItem('name').value.trim(),
+      homepage_url: f.namedItem('homepage_url').value.trim() || null,
+      redirect_uris: f.namedItem('redirect_uris').value.split('\n').map((s) => s.trim()).filter(Boolean),
+      confidential: f.namedItem('confidential').checked
+    };
+    const submit = appForm.querySelector('[type=submit]');
+    submit.disabled = true;
+    say(status, '');
+    try {
+      const made = await api('POST', '/api/v1/oauth/apps', body);
+      fresh.querySelector('[data-app-creds]').textContent = made.client_secret
+        ? `client_id ${made.app.client_id}\nclient_secret ${made.client_secret}`
+        : `client_id ${made.app.client_id}`;
+      fresh.hidden = false;
+      appForm.reset();
+      say(status, `Made “${made.app.name}”. It shows in the list next time you open this page.`, 'ok');
+    } catch (err) {
+      say(status, err.message, 'error');
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}

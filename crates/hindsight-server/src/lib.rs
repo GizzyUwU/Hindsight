@@ -14,6 +14,8 @@ pub mod evidence;
 pub mod extras;
 pub mod health;
 pub mod history;
+pub mod my;
+pub mod oauth;
 pub mod profile;
 pub mod ratelimit;
 pub mod receipts;
@@ -57,6 +59,31 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/devices", get(profile::devices))
         .route("/api/v1/api-keys", get(apikeys::list).post(apikeys::create))
         .route("/api/v1/api-keys/{id}", delete(apikeys::revoke))
+        // Your own data, for your API keys and the apps you connected.
+        .route("/api/v1/my/projects", get(my::projects))
+        .route("/api/v1/my/time", get(my::time))
+        .route("/api/v1/my/spans", get(my::spans))
+        .route("/api/v1/my/days", get(my::days))
+        // Hindsight as an OAuth provider (see docs/oauth.md).
+        .route(
+            "/oauth/authorize",
+            get(oauth::authorize).post(oauth::decide),
+        )
+        .route("/oauth/token", post(oauth::token))
+        .route("/oauth/revoke", post(oauth::revoke))
+        .route("/oauth/userinfo", get(oauth::userinfo))
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::metadata),
+        )
+        .route(
+            "/api/v1/oauth/apps",
+            get(oauth::list_apps).post(oauth::create_app),
+        )
+        .route("/api/v1/oauth/apps/{id}", delete(oauth::delete_app))
+        .route("/api/v1/oauth/apps/{id}/secret", post(oauth::rotate_secret))
+        .route("/api/v1/oauth/grants", get(oauth::list_grants))
+        .route("/api/v1/oauth/grants/{id}", delete(oauth::revoke_grant))
         .route(
             "/api/v1/devices/{id}",
             patch(profile::rename_device).delete(profile::revoke_device),

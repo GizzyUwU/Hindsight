@@ -2394,3 +2394,618 @@ async fn a_busy_key_is_told_when_to_come_back() {
     assert!((1..=61).contains(&wait));
     db.drop().await;
 }
+
+/// A request as a browser or an app server would send it, returning the status, the
+/// `Location` header and the body.
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    form: Option<&str>,
+) -> (StatusCode, Option<String>, String) {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let req = match form {
+        Some(f) => req
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(f.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let location = res
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        location,
+        String::from_utf8_lossy(&body).into_owned(),
+    )
+}
+
+/// Borrowed headers from owned ones.
+fn hdrs<'a>(b: &'a [(&'a str, String); 3]) -> Vec<(&'a str, &'a str)> {
+    b.iter().map(|(k, v)| (*k, v.as_str())).collect()
+}
+
+/// Approves an authorization with `form` and returns the code it redirects with.
+async fn approved_code(app: &Router, headers: &[(&str, &str)], form: &str) -> String {
+    let (_, loc, _) = send(app, "POST", "/oauth/authorize", headers, Some(form)).await;
+    query_param(&loc.unwrap(), "code").unwrap()
+}
+
+/// The value of `name` in the query of `url`.
+fn query_param(url: &str, name: &str) -> Option<String> {
+    reqwest::Url::parse(url)
+        .ok()?
+        .query_pairs()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}
+
+fn form(pairs: &[(&str, &str)]) -> String {
+    let mut s = reqwest::Url::parse("http://x/").unwrap();
+    s.query_pairs_mut().extend_pairs(pairs);
+    s.query().unwrap_or_default().to_string()
+}
+
+#[tokio::test]
+async fn oauth_code_flow_with_pkce_refresh_and_revocation() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let dev = user(pool, "ident!dev", "dev").await;
+    let me = user(pool, "ident!me", "orpheus").await;
+    credit(
+        pool,
+        me,
+        "hindsight",
+        &[Utc::now() - Duration::hours(2)],
+        60,
+        0,
+    )
+    .await;
+    let dev_web = session(&state, dev);
+    let my_web = session(&state, me);
+    let cb = "https://program.example/cb";
+
+    // The developer registers a confidential app and a public one.
+    let (st, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &dev_web,
+        Some(json!({"name": "Program <site>", "redirect_uris": [cb], "confidential": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let client_id = made["app"]["client_id"].as_str().unwrap().to_string();
+    let secret = made["client_secret"].as_str().unwrap().to_string();
+    assert!(client_id.starts_with("hsc_") && client_id.len() == 36);
+    assert!(secret.starts_with("hss_") && secret.len() == 68);
+    let (_, public) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &dev_web,
+        Some(json!({"name": "Phone", "redirect_uris": ["http://localhost:3000/cb"], "confidential": false})),
+    )
+    .await;
+    let public_id = public["app"]["client_id"].as_str().unwrap().to_string();
+    assert!(public["client_secret"].is_null());
+    let (st, _) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &dev_web,
+        Some(json!({"name": "Bad", "redirect_uris": ["http://evil.example/cb"], "confidential": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let authorize = |client: &str, scope: &str, extra: &[(&str, &str)]| {
+        let mut pairs = vec![
+            ("client_id", client),
+            ("redirect_uri", cb),
+            ("response_type", "code"),
+            ("scope", scope),
+            ("state", "xyz"),
+        ];
+        pairs.extend_from_slice(extra);
+        format!("/oauth/authorize?{}", form(&pairs))
+    };
+    let browser = |cookie: &str| {
+        [
+            ("cookie", cookie.to_string()),
+            ("host", "localhost:8080".to_string()),
+            ("origin", "http://localhost:8080".to_string()),
+        ]
+    };
+    let mine = browser(&my_web);
+
+    // Signed out: sign in first, then back here.
+    let url = authorize(&client_id, "profile projects:read", &[]);
+    let (st, loc, _) = send(&app, "GET", &url, &[], None).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let back = query_param(&format!("http://x{}", loc.unwrap()), "return_to").unwrap();
+    assert_eq!(back, url);
+
+    // Signed in: the consent page, escaped, saying the app is unverified.
+    let (st, _, html) = send(&app, "GET", &url, &hdrs(&mine), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains("Program &lt;site&gt;") && !html.contains("Program <site>"));
+    assert!(html.contains("Unverified app"));
+    assert!(html.contains("See your projects"));
+
+    // A redirect it didn't register is refused here, never followed.
+    let bad = url.replace("program.example", "evil.example");
+    let (st, loc, _) = send(&app, "GET", &bad, &hdrs(&mine), None).await;
+    assert_eq!((st, loc), (StatusCode::BAD_REQUEST, None));
+    // A scope a user-made app can't have goes back to the app as invalid_scope.
+    let (_, loc, _) = send(
+        &app,
+        "GET",
+        &authorize(&client_id, "admin", &[]),
+        &hdrs(&mine),
+        None,
+    )
+    .await;
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_scope")
+    );
+
+    // The answer: only from this site's own page.
+    let answer = |decision: &str| {
+        form(&[
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", cb),
+            ("response_type", "code"),
+            ("scope", "profile projects:read"),
+            ("state", "xyz"),
+            ("decision", decision),
+        ])
+    };
+    let (st, _, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &[
+            ("cookie", my_web.as_str()),
+            ("host", "localhost:8080"),
+            ("origin", "https://evil.example"),
+        ],
+        Some(&answer("approve")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (_, loc, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&mine),
+        Some(&answer("deny")),
+    )
+    .await;
+    let loc = loc.unwrap();
+    assert_eq!(query_param(&loc, "error").as_deref(), Some("access_denied"));
+    assert_eq!(query_param(&loc, "state").as_deref(), Some("xyz"));
+    let (st, loc, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&mine),
+        Some(&answer("approve")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let loc = loc.unwrap();
+    assert!(loc.starts_with(cb));
+    let code = query_param(&loc, "code").unwrap();
+
+    // The app trades it, authenticating with client_secret_basic.
+    let basic = format!(
+        "Basic {}",
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            format!("{client_id}:{secret}")
+        )
+    );
+    let exchange = form(&[
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("redirect_uri", cb),
+    ]);
+    let (st, _, bad) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", "Basic eDp5")],
+        Some(&exchange),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{bad}");
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", &basic)],
+        Some(&exchange),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let tokens: Value = serde_json::from_str(&body).unwrap();
+    let access = tokens["access_token"].as_str().unwrap().to_string();
+    let refresh = tokens["refresh_token"].as_str().unwrap().to_string();
+    assert!(access.starts_with("hso_") && refresh.starts_with("hsr_"));
+    assert_eq!(tokens["expires_in"], 3600);
+    assert_eq!(tokens["scope"], "profile projects:read");
+
+    let (st, info) = call(&app, "GET", "/oauth/userinfo", Some(&access), None).await;
+    assert_eq!(st, StatusCode::OK, "{info}");
+    assert_eq!(info["username"], "orpheus");
+    assert!(info.get("email").is_none(), "no email scope");
+    let (st, projects) = call(&app, "GET", "/api/v1/my/projects", Some(&access), None).await;
+    assert_eq!(st, StatusCode::OK, "{projects}");
+    assert_eq!(projects["projects"][0]["name"], "hindsight");
+    let (st, err) = call(&app, "GET", "/api/v1/my/time", Some(&access), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(err["error"].as_str().unwrap().contains("time:read"));
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/orpheus/time",
+        Some(&access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // The code works once; trading it again also revokes what it was traded for.
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", &basic)],
+        Some(&exchange),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(body.contains("invalid_grant"));
+    let (st, _) = call(&app, "GET", "/api/v1/my/projects", Some(&access), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Asking again for the same scopes skips the page.
+    let (st, loc, _) = send(&app, "GET", &url, &hdrs(&mine), None).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let code = query_param(&loc.unwrap(), "code").unwrap();
+    let post = form(&[
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("redirect_uri", cb),
+        ("client_id", &client_id),
+        ("client_secret", &secret),
+    ]);
+    let (st, _, body) = send(&app, "POST", "/oauth/token", &[], Some(&post)).await;
+    assert_eq!(st, StatusCode::OK, "client_secret_post: {body}");
+    let tokens: Value = serde_json::from_str(&body).unwrap();
+    let (access, refresh) = (
+        tokens["access_token"].as_str().unwrap().to_string(),
+        tokens["refresh_token"].as_str().unwrap().to_string(),
+    );
+
+    // Refreshing rotates both; the old refresh token used again revokes the whole family.
+    let renew = |token: &str| form(&[("grant_type", "refresh_token"), ("refresh_token", token)]);
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", &basic)],
+        Some(&renew(&refresh)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let rotated: Value = serde_json::from_str(&body).unwrap();
+    let new_access = rotated["access_token"].as_str().unwrap().to_string();
+    assert_ne!(new_access, access);
+    let (st, _) = call(&app, "GET", "/api/v1/my/projects", Some(&access), None).await;
+    assert_eq!(
+        st,
+        StatusCode::UNAUTHORIZED,
+        "the old access token is retired"
+    );
+    let (st, _) = call(&app, "GET", "/api/v1/my/projects", Some(&new_access), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", &basic)],
+        Some(&renew(&refresh)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(body.contains("already used"));
+    let (st, _) = call(&app, "GET", "/api/v1/my/projects", Some(&new_access), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "the whole family is revoked");
+
+    // A public app must use PKCE, and the verifier must match.
+    let public_url = |extra: &[(&str, &str)]| {
+        let mut pairs = vec![
+            ("client_id", public_id.as_str()),
+            ("redirect_uri", "http://localhost:3000/cb"),
+            ("response_type", "code"),
+            ("scope", "time:read"),
+        ];
+        pairs.extend_from_slice(extra);
+        format!("/oauth/authorize?{}", form(&pairs))
+    };
+    let (_, loc, _) = send(&app, "GET", &public_url(&[]), &hdrs(&mine), None).await;
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_request")
+    );
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let challenge = hindsight_server::oauth::s256(verifier);
+    let pkce = [
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+    ];
+    let (st, _, html) = send(&app, "GET", &public_url(&pkce), &hdrs(&mine), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains(&challenge), "the form carries the challenge");
+    let approve = form(&[
+        ("client_id", public_id.as_str()),
+        ("redirect_uri", "http://localhost:3000/cb"),
+        ("response_type", "code"),
+        ("scope", "time:read"),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("decision", "approve"),
+    ]);
+    let trade = |code: &str, v: &str| {
+        form(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", "http://localhost:3000/cb"),
+            ("client_id", public_id.as_str()),
+            ("code_verifier", v),
+        ])
+    };
+    let code = approved_code(&app, &hdrs(&mine), &approve).await;
+    let wrong = "x".repeat(43);
+    let (st, _, _) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[],
+        Some(&trade(&code, &wrong)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let code = approved_code(&app, &hdrs(&mine), &approve).await;
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[],
+        Some(&trade(&code, verifier)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let phone: Value = serde_json::from_str(&body).unwrap();
+    let phone_access = phone["access_token"].as_str().unwrap().to_string();
+    let (st, time) = call(&app, "GET", "/api/v1/my/time", Some(&phone_access), None).await;
+    assert_eq!(st, StatusCode::OK, "{time}");
+    assert_eq!(time["total"]["hands_on_s"], 60);
+
+    // RFC 7009 revocation, then Settings lists and disconnects apps.
+    let (st, _, _) = send(
+        &app,
+        "POST",
+        "/oauth/revoke",
+        &[],
+        Some(&form(&[
+            ("token", &phone_access),
+            ("client_id", &public_id),
+        ])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, "GET", "/api/v1/my/time", Some(&phone_access), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (_, grants) = call_web(&app, "GET", "/api/v1/oauth/grants", &my_web, None).await;
+    assert_eq!(grants.as_array().unwrap().len(), 2, "{grants}");
+    let app_id = grants[0]["app_id"].as_str().unwrap().to_string();
+    let (st, _) = call_web(
+        &app,
+        "DELETE",
+        &format!("/api/v1/oauth/grants/{app_id}"),
+        &my_web,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // An API key with self:read reads /my too.
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &my_web,
+        Some(json!({"name": "script"})),
+    )
+    .await;
+    let (st, _) = call(&app, "GET", "/api/v1/my/days", made["token"].as_str(), None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, meta) = call(
+        &app,
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(meta["code_challenge_methods_supported"], json!(["S256"]));
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn admin_scope_is_only_for_confidential_verified_apps() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let reviewer = user(pool, "ident!rev", "reviewer").await;
+    let web = session(&state, reviewer);
+    let cb = "https://review.example/cb";
+    let mut ids = Vec::new();
+    for confidential in [true, false] {
+        let (_, made) = call_web(
+            &app,
+            "POST",
+            "/api/v1/oauth/apps",
+            &web,
+            Some(
+                json!({"name": "Review tool", "redirect_uris": [cb], "confidential": confidential}),
+            ),
+        )
+        .await;
+        ids.push((
+            made["app"]["client_id"].as_str().unwrap().to_string(),
+            made["client_secret"].as_str().map(String::from),
+        ));
+    }
+    // The panel allows `admin` on both, with review:time, but verifies only... neither yet.
+    sqlx::query(
+        "UPDATE oauth_apps SET allowed_scopes = allowed_scopes || '{admin}',
+                admin_scopes = '{review:time,users:lookup}'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let ask = |client: &str| {
+        format!(
+            "/oauth/authorize?{}",
+            form(&[
+                ("client_id", client),
+                ("redirect_uri", cb),
+                ("response_type", "code"),
+                ("scope", "admin"),
+                (
+                    "code_challenge",
+                    &hindsight_server::oauth::s256(&"v".repeat(43))
+                ),
+                ("code_challenge_method", "S256"),
+            ])
+        )
+    };
+    let hdrs = [("cookie", web.as_str()), ("host", "localhost:8080")];
+    let (_, loc, _) = send(&app, "GET", &ask(&ids[0].0), &hdrs, None).await;
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_scope"),
+        "unverified"
+    );
+    sqlx::query("UPDATE oauth_apps SET verified = true")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (_, loc, _) = send(&app, "GET", &ask(&ids[1].0), &hdrs, None).await;
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_scope"),
+        "public"
+    );
+    let (st, _, html) = send(&app, "GET", &ask(&ids[0].0), &hdrs, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains("Verified") && !html.contains("Unverified app"));
+
+    // Approved, its token carries the review scopes the panel set.
+    let approve = form(&[
+        ("client_id", ids[0].0.as_str()),
+        ("redirect_uri", cb),
+        ("response_type", "code"),
+        ("scope", "admin"),
+        (
+            "code_challenge",
+            &hindsight_server::oauth::s256(&"v".repeat(43)),
+        ),
+        ("code_challenge_method", "S256"),
+        ("decision", "approve"),
+    ]);
+    let (_, loc, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &[
+            ("cookie", web.as_str()),
+            ("host", "localhost:8080"),
+            ("origin", "http://localhost:8080"),
+        ],
+        Some(&approve),
+    )
+    .await;
+    let code = query_param(&loc.unwrap(), "code").unwrap();
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[],
+        Some(&form(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", cb),
+            ("client_id", &ids[0].0),
+            ("client_secret", ids[0].1.as_deref().unwrap()),
+            ("code_verifier", &"v".repeat(43)),
+        ])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let token: Value = serde_json::from_str(&body).unwrap();
+    let access = token["access_token"].as_str().unwrap().to_string();
+    let (_, check) = call(&app, "GET", "/api/review/v1/check", Some(&access), None).await;
+    assert_eq!(check["kind"], "oauth_token");
+    assert_eq!(check["scopes"], json!(["review:time", "users:lookup"]));
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/reviewer/projects",
+        Some(&access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let logged: Option<Uuid> = sqlx::query_scalar("SELECT oauth_token_id FROM review_access_log")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(logged.is_some(), "the read is logged against the token");
+
+    // Unverified again: the review scopes go with it.
+    sqlx::query("UPDATE oauth_apps SET verified = false")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/reviewer/projects",
+        Some(&access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    db.drop().await;
+}
