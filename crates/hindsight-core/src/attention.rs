@@ -4,14 +4,17 @@
 //! editor activity, diff review, check-in answer, browser research, commit, or keyboard and
 //! mouse input while an agent app is the focused window) opens or extends an attention
 //! window of `N` seconds (default 35). The window closes early at a `FocusLost` event,
-//! when the agent app is no longer the focused window (another app, or minimized).
+//! when the agent app is no longer the focused window (another app, or minimized), unless
+//! it was only a glance: back in the agent app within [`GLANCE_SECS`] (a quick look at the
+//! browser or a message) isn't leaving, and the focus loss is ignored.
 //!
 //! A prompt is only a human signal if its computer recorded keyboard or mouse input in the
 //! agent app within [`PROMPT_INPUT_SECS`] of it: a script typing into the agent's session
 //! while nobody is at the computer earns nothing.
 //!
 //! # Model
-//! * `W` – union of `[t, min(t + N, next FocusLost after t)]` for every human signal.
+//! * `W` – union of `[t, min(t + N, next FocusLost after t)]` for every human signal, where
+//!   glances don't count as focus losses.
 //! * `H` – **Hands-on time**: the span between two consecutive human signals when the gap is
 //!   at most `N` (a gap of exactly `N` still counts) and focus was not lost in between.
 //!   There is no trailing credit after the last signal. Each span is attributed to the
@@ -25,9 +28,10 @@
 //!   than [`RUN_PAUSE_SECS`] (the computer slept, or the agent sat waiting on a question)
 //!   pauses the same way: it ends at its last activity + [`RUN_IDLE_TIMEOUT_SECS`] and picks
 //!   up again at its next activity.
-//! * **One agent at a time**: nobody reviews two agents at once. Where runs overlap, the
-//!   time belongs to the run whose session was prompted most recently (ties go to the run
-//!   that started first). The other runs' overlapping time is never credited.
+//! * **Several agents at once**: you can keep an eye on two agents, switching between them,
+//!   and all that time counts, but only once: the clock never runs faster than real time.
+//!   Where runs overlap, the time is credited to the run whose session was prompted most
+//!   recently (ties go to the run that started first), so its project gets it.
 //! * **Watching** candidates = `(owned A ∩ W) − H`: an agent was working and you were
 //!   there, hands off.
 //! * **Confirmation**: a stretch of Watching only counts if you show you were there by
@@ -36,7 +40,8 @@
 //!   quickly; someone on their phone comes back minutes later. Unconfirmed Watching is
 //!   Unattended. Stretches still waiting for confirmation count as Unattended until the
 //!   confirming signal arrives.
-//! * **Unattended** = `A − confirmed Watching − H`: agent time nobody was watching.
+//! * **Unattended** = `A − confirmed Watching − H`: agent time nobody was watching. An agent
+//!   that runs while another one's time is being credited isn't Unattended: you were there.
 //! * **Contribution**: presence alone doesn't earn time for long. Keyboard and mouse input
 //!   proves you're at the computer, not that you're working: someone scrolling while the
 //!   agent builds the whole project is there, but isn't contributing. So every credited
@@ -132,11 +137,18 @@ pub const MIN_READ_SECS: i64 = 30;
 /// slack for the hook firing a moment after the key.
 pub const PROMPT_INPUT_SECS: i64 = 25;
 
+/// Leaving the agent app is only a glance if you're back within this long: checking the
+/// browser or a message for a few seconds and carrying on isn't leaving, so the focus loss
+/// is ignored. Measured from the `FocusLost` (recorded up to 5 seconds after you switched,
+/// see presence's sampling) to the first input back in the agent app, which presence
+/// records right away.
+pub const GLANCE_SECS: i64 = 15;
+
 /// Version of the crediting logic in this module. **Bump it whenever a change here can
 /// credit the same events differently.** The server stores the version (with its configured
 /// windows) and recomputes everyone's stored time when it changes, so no minute stays
 /// credited under rules that no longer apply.
-pub const RULES_VERSION: u32 = 8;
+pub const RULES_VERSION: u32 = 9;
 
 /// How far after `e` credit may count, if `e` is a contribution: `full` (the configured
 /// contribution window), or at most [`QUICK_REPLY_SECS`] for a quick reply. See
@@ -535,16 +547,34 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     tagged.sort_by_key(|(_, e)| (e.ts.timestamp_millis(), rank(e.kind)));
     let sorted: Vec<&Event> = tagged.iter().map(|&(_, e)| e).collect();
 
+    // Keyboard and mouse input in the agent app, per device, in time order.
+    let mut inputs: HashMap<Device, Vec<i64>> = HashMap::new();
+    for &(device, e) in tagged
+        .iter()
+        .filter(|(_, e)| e.kind == EventKind::UserActive)
+    {
+        inputs
+            .entry(device)
+            .or_default()
+            .push(e.ts.timestamp_millis());
+    }
+
     // --- focus loss closes attention early, on the device where it happened ------------
+    // Unless it was a glance: back in the agent app on that device within GLANCE_SECS.
+    let glance = GLANCE_SECS * 1000;
     let mut focus_lost: HashMap<Device, Vec<i64>> = HashMap::new();
     for &(device, e) in tagged
         .iter()
         .filter(|(_, e)| e.kind == EventKind::FocusLost)
     {
-        focus_lost
-            .entry(device)
-            .or_default()
-            .push(e.ts.timestamp_millis());
+        let t = e.ts.timestamp_millis();
+        let back = inputs.get(&device).and_then(|times| {
+            let i = times.partition_point(|&u| u <= t);
+            times.get(i).copied()
+        });
+        if back.is_none_or(|u| u - t > glance) {
+            focus_lost.entry(device).or_default().push(t);
+        }
     }
     // First focus loss on `device` strictly after `t`, or "never". Switching apps on your
     // laptop says nothing about whether you're still at your desktop.
@@ -560,16 +590,6 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     // A script can type into an agent's session (or a terminal multiplexer can) while
     // nobody is at the computer. Such a prompt is no human signal at all, like one handed
     // to a headless agent.
-    let mut inputs: HashMap<Device, Vec<i64>> = HashMap::new();
-    for &(device, e) in tagged
-        .iter()
-        .filter(|(_, e)| e.kind == EventKind::UserActive)
-    {
-        inputs
-            .entry(device)
-            .or_default()
-            .push(e.ts.timestamp_millis());
-    }
     let typed = |device: Device, e: &Event| {
         let Some(within) = cfg.prompt_input_within else {
             return true;
@@ -714,34 +734,36 @@ fn analyze(events: &[(Device, &Event)], cfg: &AttentionConfig, now: DateTime<Utc
     // above), and shows you were there up to that moment.
     let signal_times: Vec<i64> = signals.iter().map(|&(t, _, _, _)| t).collect();
     let mut candidates: Vec<(Span, usize)> = Vec::new();
-    let mut attended: Vec<Vec<Span>> = vec![Vec::new(); runs.len()];
     for (piece, i) in owned {
         let inside = intersect(&[piece], &window);
         for sp in subtract(&inside, &human_set) {
             candidates.extend(split_at(sp, &signal_times).into_iter().map(|sp| (sp, i)));
         }
-        attended[i].extend(inside);
     }
 
     // --- keep only the Watching you confirmed ------------------------------------------
     let keep = confirmed(&candidates, &signal_times, cfg.confirm_within);
-    let mut ai: Segs = Vec::new();
-    let mut dropped: Vec<Vec<Span>> = vec![Vec::new(); runs.len()];
-    for ((sp, i), ok) in candidates.into_iter().zip(keep) {
-        if ok {
-            ai.push((sp, runs[i].project.clone()));
-        } else {
-            dropped[i].push(sp);
-        }
-    }
+    let ai: Segs = candidates
+        .into_iter()
+        .zip(keep)
+        .filter(|&(_, ok)| ok)
+        .map(|((sp, i), _)| (sp, runs[i].project.clone()))
+        .collect();
 
-    // --- unattended = A − (attended − dropped) -----------------------------------------
+    // --- unattended = A − credited -----------------------------------------------------
+    // Agent time while nothing counted. An agent working while you're busy with another one
+    // (switching between the two) isn't unattended: you were right there.
+    let credited = merge(
+        human_set
+            .iter()
+            .chain(ai.iter().map(|(sp, _)| sp))
+            .copied()
+            .collect(),
+    );
     let unattended: Segs = runs
         .iter()
-        .zip(attended.into_iter().zip(dropped))
-        .flat_map(|(run, (att, drop))| {
-            let att = subtract(&merge(att), &merge(drop));
-            subtract(&[run.span], &att)
+        .flat_map(|run| {
+            subtract(&[run.span], &credited)
                 .into_iter()
                 .map(|sp| (sp, run.project.clone()))
         })
@@ -925,13 +947,12 @@ pub struct UnattendedRun {
     pub project: Option<String>,
 }
 
-/// Agent time nobody was watching: run time outside every attention window, Watching you
-/// never confirmed, plus time a run spent overlapping the agent you *were* watching.
+/// Agent time nobody was watching: run time while nothing was credited (outside every
+/// attention window, or Watching you never confirmed).
 ///
 /// Together with [`credit`] this splits all agent run time into counted and not counted,
-/// so people can see how much of the agent's work happened while they were away or
-/// looking at another agent. Spans from parallel sessions may overlap; callers that sum
-/// them should take the union.
+/// so people can see how much of the agent's work happened while they were away. Spans
+/// from parallel sessions may overlap; callers that sum them should take the union.
 pub fn unattended_runs(
     events: &[Event],
     cfg: &AttentionConfig,
@@ -1849,6 +1870,55 @@ mod tests {
         assert_eq!(run(&events), vec![(Ai, 0, 10), (Ai, 500, 600)]);
     }
 
+    #[test]
+    fn a_quick_look_at_another_app_is_not_leaving() {
+        // Checked the browser from 25 to 35 and carried on typing.
+        let events = [
+            ev(UserActive, 0),
+            ev(UserActive, 20),
+            ev(FocusLost, 25),
+            ev(UserActive, 35),
+            ev(UserActive, 50),
+        ];
+        assert_eq!(run(&events), vec![(H, 0, 50)]);
+    }
+
+    #[test]
+    fn a_quick_look_away_keeps_watching_the_agent() {
+        let events = [
+            ev(PromptSubmitted, 0),
+            ev(AgentRunStarted, 0),
+            ev(UserActive, 30),
+            ev(FocusLost, 40),
+            ev(UserActive, 50),
+            ev(ToolUsed, 600),
+            ev(AgentRunFinished, 1_000),
+        ];
+        // Unlike `losing_focus_closes_the_window_immediately`, W stays [0,350].
+        assert_eq!(run(&events), vec![(H, 0, 30), (Ai, 30, 350)]);
+        assert_eq!(unattended(&events), [(350, 1_000)]);
+    }
+
+    #[test]
+    fn a_glance_is_fifteen_seconds_at_most() {
+        let away = |back: i64| [ev(UserActive, 0), ev(FocusLost, 10), ev(UserActive, back)];
+        assert_eq!(run(&away(10 + GLANCE_SECS)), vec![(H, 0, 25)]);
+        assert!(run(&away(10 + GLANCE_SECS + 1)).is_empty());
+    }
+
+    #[test]
+    fn a_glance_needs_you_back_on_the_same_device() {
+        // Input on the laptop at 15 doesn't bring you back to the PC, which you left at 10
+        // until 30: 0..15 isn't counted, only the laptop-to-PC stretch after it.
+        let events = [
+            (PC, ev(UserActive, 0)),
+            (PC, ev(FocusLost, 10)),
+            (LAPTOP, ev(UserActive, 15)),
+            (PC, ev(UserActive, 30)),
+        ];
+        assert_eq!(run_devices(&events), vec![(H, 15, 30)]);
+    }
+
     // --- several devices ----------------------------------------------------------------
 
     const PC: Device = 1;
@@ -1889,10 +1959,11 @@ mod tests {
 
     #[test]
     fn switching_apps_on_the_device_you_use_still_closes_the_window() {
+        // Away for 19s: longer than a glance.
         let events = [
             (PC, ev(UserActive, 0)),
             (PC, ev(FocusLost, 15)),
-            (PC, ev(UserActive, 30)),
+            (PC, ev(UserActive, 34)),
         ];
         assert!(run_devices(&events).is_empty());
     }
@@ -2432,12 +2503,9 @@ mod tests {
         // Human 0..100 (the two prompts), then s2 was prompted last, so 100..250 is s2's.
         assert_eq!(got, vec![(H, Some("b"), 0, 100), (Ai, Some("b"), 100, 250)]);
 
-        // s1 kept running from 100 to 250 while you watched s2: nobody saw that.
-        let away: Vec<_> = unattended_runs(&events, &cfg(), ts(FAR))
-            .into_iter()
-            .map(|r| (r.project, r.start.timestamp(), r.end.timestamp()))
-            .collect();
-        assert_eq!(away, vec![(Some("a".into()), 100, 250)]);
+        // s1 kept running from 100 to 250 while you watched s2. You were there, so it isn't
+        // unattended, even though the time went to s2.
+        assert!(unattended_runs(&events, &cfg(), ts(FAR)).is_empty());
     }
 
     #[test]
@@ -2454,8 +2522,8 @@ mod tests {
         // H = [0,10] U [10,150]; s2 owns 10..100, then only s1 is left (100..200).
         let out = run(&events);
         assert_eq!(out, vec![(H, 0, 150), (Ai, 150, 200)]);
-        // s1's 10..100 overlapped s2, which you were watching.
-        assert_eq!(unattended(&events), [(10, 100)]);
+        // s1's 10..100 overlapped s2, which you were watching: you were there for both.
+        assert!(unattended(&events).is_empty());
     }
 
     #[test]
@@ -2471,6 +2539,25 @@ mod tests {
         events.extend((30..=600).step_by(30).map(|t| ev(UserActive, t)));
         let counted: i64 = run(&events).iter().map(|(_, s, e)| e - s).sum();
         assert_eq!(counted, 600);
+        // Switching between the two the whole time: neither was unattended.
+        assert!(unattended(&events).is_empty());
+    }
+
+    #[test]
+    fn an_agent_left_running_after_you_go_is_still_unattended() {
+        // Two agents; you watch until 100 and leave. Both keep going until 600.
+        let events = [
+            evs(PromptSubmitted, 0, "s1"),
+            evs(AgentRunStarted, 0, "s1"),
+            evs(PromptSubmitted, 5, "s2"),
+            evs(AgentRunStarted, 5, "s2"),
+            evs(UserActive, 100, "s2"),
+            evs(FocusLost, 110, "s2"),
+            evs(AgentRunFinished, 600, "s1"),
+            evs(AgentRunFinished, 600, "s2"),
+        ];
+        // Counted 0..110; both runs are unattended from there.
+        assert_eq!(unattended(&events), [(110, 600), (110, 600)]);
     }
 
     #[test]

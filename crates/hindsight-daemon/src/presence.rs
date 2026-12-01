@@ -11,8 +11,10 @@
 //!
 //! Input while an agent app is focused is recorded as `UserActive`, at most every
 //! [`RECORD_EVERY_SECS`] seconds. When the agent app stops being focused we record
-//! `FocusLost`, which closes the attention window right there. Input in other apps is
-//! ignored.
+//! `FocusLost`, which closes the attention window right there, unless you're back within
+//! a few seconds (see `hindsight_core::attention::GLANCE_SECS`). Input in other apps is
+//! ignored. Hindsight's own app (Byte) counts as an agent app: answering Byte isn't
+//! leaving.
 //!
 //! Each event says which agent app it was (`VS Code`, `Zed`, `Terminal`...), so the
 //! dashboard can say where the time went.
@@ -139,6 +141,12 @@ pub const DEFAULT_AGENT_APPS: &[&str] = &[
     "st-256color",
 ];
 
+/// Hindsight's own app: Byte's popup and the dashboard window. Answering Byte isn't leaving
+/// your work, so input there counts like input in an agent app, which isn't named (it's not
+/// an app you work in). Always on, whatever `HINDSIGHT_AGENT_APPS` says. On Linux its app
+/// id is `org.hackclub.hindsight`, which matches by its last part.
+const OWN_APP: &[&str] = &["hindsight", "hindsight-desktop"];
+
 fn normalize(name: &str) -> String {
     let name = name.trim().to_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
@@ -191,13 +199,18 @@ pub(crate) enum Window {
 /// Whether the focused window belongs to one of `apps`, given the names its app goes by.
 /// A reverse-DNS name (`org.gnome.Ptyxis`) also matches by its last part.
 fn classify<S: AsRef<str>>(names: &[S], apps: &[String]) -> Focus {
-    let matches = |name: &S| {
-        let name = normalize(name.as_ref());
-        let last = name.rsplit('.').next().unwrap_or_default();
-        !name.is_empty() && apps.iter().any(|a| *a == name || *a == last)
+    let any_of = |list: &[&str]| {
+        names.iter().any(|name| {
+            let name = normalize(name.as_ref());
+            let last = name.rsplit('.').next().unwrap_or_default();
+            !name.is_empty() && list.iter().any(|a| *a == name || *a == last)
+        })
     };
-    if names.iter().any(matches) {
+    let apps: Vec<&str> = apps.iter().map(String::as_str).collect();
+    if any_of(&apps) {
         Focus::Agent(app::from_names(names))
+    } else if any_of(OWN_APP) {
+        Focus::Agent(None)
     } else {
         Focus::Other
     }
@@ -604,6 +617,26 @@ mod tests {
             classify(&["Codex", "Codex"], &parse_agent_apps(None)),
             Focus::Agent(Some("Codex"))
         );
+    }
+
+    #[test]
+    fn answering_byte_is_not_leaving() {
+        let apps = parse_agent_apps(None);
+        assert_eq!(
+            classify(&["Hindsight", "Hindsight"], &apps),
+            Focus::Agent(None)
+        );
+        assert_eq!(
+            classify(&["hindsight-desktop", ""], &apps),
+            Focus::Agent(None)
+        );
+        assert_eq!(
+            classify(&["org.hackclub.hindsight"], &apps),
+            Focus::Agent(None)
+        );
+        // Even with a custom list.
+        let custom = parse_agent_apps(Some("foo"));
+        assert_eq!(classify(&["Hindsight", ""], &custom), Focus::Agent(None));
     }
 
     #[test]

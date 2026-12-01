@@ -249,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_you_are_not_watching_counts_as_unattended() {
+    fn the_other_agent_you_are_switching_with_is_not_unattended() {
         let with = |mut e: Event, s: &str| {
             e.meta.session_hash = Some(s.into());
             e
@@ -270,14 +270,10 @@ mod tests {
         let r = run(&events, &cfg(), 0);
         // 200s of wall clock, all of it effort, none of it double counted.
         assert_eq!(r.effort_seconds(), 200);
-        let a = r
-            .projects
-            .iter()
-            .find(|p| p.project.as_deref() == Some("a"))
-            .unwrap();
-        // Agent "a" ran 1010..1200 while you were watching "b".
-        assert_eq!(a.unattended_seconds, 190);
-        assert_eq!(a.ai_assisted_seconds, 0);
+        // Agent "a" ran 1010..1200 while "b" got the time. You were there all along, so
+        // none of it is unattended.
+        assert_eq!(r.unattended_seconds, 0);
+        assert!(r.projects.iter().all(|p| p.unattended_seconds == 0));
     }
 
     #[test]

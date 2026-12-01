@@ -159,7 +159,8 @@ made from inside an agent are marked as the agent's and don't count as you being
 - **Presence is a timer, not a keylogger.** Every 5 seconds the daemon asks the OS how long
   it has been since the last keyboard or mouse input, and whether the focused app is one of
   your agent apps: terminals, editors (VS Code, Cursor, Antigravity, Windsurf, Zed, JetBrains
-  IDEs...) and the Claude, Codex and OpenCode apps. The focused app's name is compared against
+  IDEs...), the Claude, Codex and OpenCode apps, and Hindsight itself (so answering Byte
+  isn't leaving). The focused app's name is compared against
   that list and thrown away. Only the yes/no answer, the idle duration and, for an agent app,
   its name from that fixed list are kept, so the dashboard can say where your time went.
   Never which keys, which window or what is on screen, and never the name of any other app.
