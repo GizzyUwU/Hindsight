@@ -63,6 +63,7 @@ impl Viewer {
             display_name: None,
             avatar_url: None,
             slack_id: None,
+            email: None,
             country: None,
             timezone: None,
             public_profile: false,

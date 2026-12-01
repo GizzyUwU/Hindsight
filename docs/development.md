@@ -33,7 +33,7 @@ Then install the [Claude Code adapter](../adapters/claude-code/README.md) (or th
 Create an app in the Hack Club Auth developer apps page, set its redirect URI to
 `http://localhost:8080/auth/callback`, and put the client id and secret in `.env`
 (`HCA_CLIENT_ID`, `HCA_CLIENT_SECRET`). Hindsight requests the scopes
-`openid profile slack_id verification_status`.
+`openid profile email slack_id verification_status`, so the app must be allowed `email`.
 
 Without an app you can still develop against the server by creating a user and approving a
 pending device code by hand:

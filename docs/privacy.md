@@ -2,6 +2,13 @@
 
 What Hindsight records, what it uploads, and what never leaves your computer.
 
+- **Your email is stored, never shown publicly.** When you sign in on the website, the server
+  copies the email on your Hack Club account (it asks Hack Club Auth for the `email` scope)
+  so Hack Club reviewers can find your account, the way they find it on Hackatime. It is
+  never in your public stats or profile; you can see it in Settings, under your profile.
+  Signing in from the app doesn't refresh it, so it updates at your next website sign-in. One
+  account holds an address at a time: if another account signs in with it, the newer
+  sign-in keeps it.
 
 - **Prompt text and code are never stored.** Events carry only lengths, a typed-vs-pasted
   ratio and keyed hashes. The event metadata type has no field that can hold content, and

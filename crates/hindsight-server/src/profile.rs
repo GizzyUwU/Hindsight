@@ -29,6 +29,9 @@ pub struct Profile {
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
     pub slack_id: Option<String>,
+    /// From the Hack Club account, at the last website sign-in. Only ever shown to its owner
+    /// (and, through the Review API, to Hack Club reviewers); never on a public page.
+    pub email: Option<String>,
     /// ISO 3166-1 alpha-2, like `PL`.
     pub country: Option<String>,
     /// An IANA zone, like `Europe/Warsaw`. None: each computer uses its own clock.
@@ -44,6 +47,7 @@ struct Row {
     display_name: Option<String>,
     avatar_url: Option<String>,
     slack_id: Option<String>,
+    email: Option<String>,
     country: Option<String>,
     timezone: Option<String>,
     public_profile: bool,
@@ -58,6 +62,7 @@ impl Row {
             display_name: self.display_name,
             avatar_url: self.avatar_url,
             slack_id: self.slack_id,
+            email: self.email,
             country: self.country,
             timezone: self.timezone,
             public_profile: self.public_profile,
@@ -71,7 +76,7 @@ impl Row {
 
 async fn row(pool: &PgPool, user_id: Uuid) -> AppResult<Row> {
     Ok(sqlx::query_as(
-        "SELECT username, display_name, avatar_url, slack_id, country, timezone,
+        "SELECT username, display_name, avatar_url, slack_id, email, country, timezone,
                 public_profile, username_changed_at, slack_copied_at
          FROM users WHERE id = $1",
     )

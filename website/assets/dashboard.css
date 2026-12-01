@@ -971,6 +971,7 @@ html, body { background: var(--d-bg, #ffffff); }
 .ds-st-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 16px; }
 @container (max-width: 600px) { .ds-st-fields { grid-template-columns: minmax(0, 1fr); } }
 .ds-st-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ds-st-field--wide { grid-column: 1 / -1; }
 .ds-st-field > label { font-size: 14px; font-weight: 500; }
 .ds-st-input { display: flex; align-items: center; gap: 2px; min-height: 46px; padding: 0 14px; border: 1px solid var(--d-line-strong); border-radius: var(--d-r-control); background: var(--d-raised); color: var(--d-ink); }
 .ds-st-input:focus-within { border-color: var(--d-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--d-accent) 18%, transparent); }

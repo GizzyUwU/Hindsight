@@ -1605,3 +1605,102 @@ async fn profile_and_devices_change_from_settings() {
     assert_eq!(st, StatusCode::NOT_FOUND);
     db.drop().await;
 }
+
+/// A fresh database and app for one test, or `None` (with a notice) without `DATABASE_URL`.
+async fn fresh() -> Option<(TestDb, Router, AppState)> {
+    let Ok(base_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping Postgres integration test");
+        return None;
+    };
+    let db = TestDb::create(&base_url).await;
+    hindsight_server::prepare_database(&db.pool)
+        .await
+        .expect("migrations");
+    let state = AppState::new(db.pool.clone(), Config::for_tests(db.url.clone())).unwrap();
+    let app = hindsight_server::router(state.clone());
+    Some((db, app, state))
+}
+
+#[tokio::test]
+async fn sign_in_keeps_the_email_and_public_pages_never_show_it() {
+    use hindsight_server::auth::{upsert_user, SlackProfile, UserInfo};
+    let Some((db, app, _)) = fresh().await else {
+        return;
+    };
+    let info = |sub: &str, nick: &str, email: Option<&str>| UserInfo {
+        sub: sub.into(),
+        nickname: Some(nick.into()),
+        email: email.map(Into::into),
+        ..UserInfo::default()
+    };
+    let email_of = |id: Uuid| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>("SELECT email FROM users WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let none = SlackProfile::default();
+
+    // A new account keeps it; the next sign-in updates it; one without an email leaves it.
+    let (a, name) = upsert_user(
+        &db.pool,
+        &info("ident!a", "orpheus", Some("Orpheus@HackClub.com")),
+        &none,
+    )
+    .await
+    .unwrap();
+    assert_eq!(name, "orpheus");
+    assert_eq!(email_of(a).await.as_deref(), Some("Orpheus@HackClub.com"));
+    upsert_user(
+        &db.pool,
+        &info("ident!a", "orpheus", Some("dino@hackclub.com")),
+        &none,
+    )
+    .await
+    .unwrap();
+    assert_eq!(email_of(a).await.as_deref(), Some("dino@hackclub.com"));
+    upsert_user(&db.pool, &info("ident!a", "orpheus", None), &none)
+        .await
+        .unwrap();
+    assert_eq!(email_of(a).await.as_deref(), Some("dino@hackclub.com"));
+
+    // Another account signing in with the same address (any case) takes it.
+    let (b, _) = upsert_user(
+        &db.pool,
+        &info("ident!b", "heidi", Some("DINO@hackclub.com")),
+        &none,
+    )
+    .await
+    .unwrap();
+    assert_eq!(email_of(b).await.as_deref(), Some("DINO@hackclub.com"));
+    assert_eq!(email_of(a).await, None, "the older account lets it go");
+
+    // Public stats never carry it, even for a public profile.
+    sqlx::query("UPDATE users SET public_profile = true")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (st, stats) = call(&app, "GET", "/api/v1/users/heidi/stats", None, None).await;
+    assert_eq!(st, StatusCode::OK, "{stats}");
+    assert!(
+        !stats.to_string().to_lowercase().contains("dino@"),
+        "{stats}"
+    );
+
+    // Its owner sees it in their profile.
+    let key = "hsd_heidi_key";
+    sqlx::query("INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, 'pc', $2)")
+        .bind(b)
+        .bind(blake3::hash(key.as_bytes()).as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (st, me) = call(&app, "GET", "/api/v1/me", Some(key), None).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert_eq!(me["email"], "DINO@hackclub.com");
+    db.drop().await;
+}

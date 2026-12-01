@@ -135,6 +135,9 @@ fn profile(v: &Viewer) -> String {
     <div class="ds-st-field"><label for="st-timezone">Time zone</label>
       <span class="ds-st-input"><select id="st-timezone" name="timezone" data-fill="zones" data-value="{tz}"><option value="">Your browser’s, wherever you are</option>{tz_option}</select>{CHEVRON_DOWN}</span>
       <button type="button" class="ds-st-linkbtn" data-use-zone hidden>Use this browser’s</button></div>
+    <div class="ds-st-field ds-st-field--wide"><label for="st-email">Email</label>
+      <span class="ds-st-input" data-disabled="true"><input id="st-email" type="email" value="{email}" placeholder="Not shared yet" readonly aria-describedby="st-email-note"></span>
+      <span class="ds-st-note" id="st-email-note" data-note="">{email_note}</span></div>
   </div>
   <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary" data-save disabled>Save changes</button></div>
 </form>
@@ -150,6 +153,12 @@ fn profile(v: &Viewer) -> String {
         },
         country_option = selected(&country),
         tz_option = selected(&tz),
+        email = esc(p.email.as_deref().unwrap_or_default()),
+        email_note = if p.email.is_some() {
+            "From your Hack Club account. Never public: Hack Club reviewers use it to find your account."
+        } else {
+            "Copied from your Hack Club account the next time you sign in here. Never public."
+        },
     )
 }
 

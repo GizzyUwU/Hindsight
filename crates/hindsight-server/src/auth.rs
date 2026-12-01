@@ -22,7 +22,8 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
 /// Scopes requested from Hack Club Auth. `openid` is required to receive `sub`.
-pub const SCOPES: &str = "openid profile slack_id verification_status";
+/// `email` lets Hack Club reviewers find the account by its address (see `migrations/0013`).
+pub const SCOPES: &str = "openid profile email slack_id verification_status";
 
 const SESSION_COOKIE: &str = "hs_session";
 const STATE_COOKIE: &str = "hs_oauth_state";
@@ -395,8 +396,8 @@ struct TokenResponse {
     access_token: String,
 }
 
-/// Claims from `/oauth/userinfo` (scopes: openid profile slack_id verification_status).
-#[derive(Debug, Deserialize)]
+/// Claims from `/oauth/userinfo` (scopes: openid profile email slack_id verification_status).
+#[derive(Debug, Default, Deserialize)]
 pub struct UserInfo {
     pub sub: String,
     pub name: Option<String>,
@@ -404,6 +405,35 @@ pub struct UserInfo {
     pub given_name: Option<String>,
     pub slack_id: Option<String>,
     pub verification_status: Option<String>,
+    /// The `email` claim. Only kept when Hack Club Auth doesn't say it's unverified.
+    #[serde(default)]
+    pub email: Option<String>,
+    /// `email_verified`, which some providers send as a string; anything unreadable is None.
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub email_verified: Option<bool>,
+}
+
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(b) => Some(b),
+        serde_json::Value::String(s) => s.parse().ok(),
+        _ => None,
+    })
+}
+
+impl UserInfo {
+    /// The address to store: trimmed, plausibly an email, and not marked unverified.
+    pub fn usable_email(&self) -> Option<String> {
+        if self.email_verified == Some(false) {
+            return None;
+        }
+        let e = self.email.as_deref()?.trim();
+        let ok = e.len() <= 320
+            && e.split_once('@')
+                .is_some_and(|(local, host)| !local.is_empty() && host.contains('.'))
+            && !e.chars().any(|c| c.is_whitespace() || c.is_control());
+        ok.then(|| e.to_string())
+    }
 }
 
 /// `GET /auth/callback`: exchange the code, upsert the user, start a session.
@@ -526,6 +556,7 @@ pub async fn upsert_user(
     .fetch_optional(pool)
     .await?;
     if let Some((id, username)) = existing {
+        set_email(pool, id, info.usable_email().as_deref()).await?;
         // An account named before usernames came from Slack takes its Slack name once, if
         // it's free. After that the name stays put when the Slack one changes, so links to
         // the profile keep working.
@@ -576,6 +607,7 @@ pub async fn upsert_user(
         .fetch_optional(pool)
         .await?;
         if let Some((id,)) = inserted {
+            set_email(pool, id, info.usable_email().as_deref()).await?;
             return Ok((id, candidate));
         }
         // Either the username is taken or a concurrent login created this user.
@@ -591,6 +623,39 @@ pub async fn upsert_user(
     Err(AppError::internal("could not allocate a unique username"))
 }
 
+/// Keep `email` on `user_id`. An address belongs to one account: if another holds it, this
+/// newer sign-in takes it and the other's is cleared (and logged). `None` leaves the stored
+/// address alone, so a sign-in that didn't share one doesn't wipe it.
+pub async fn set_email(pool: &PgPool, user_id: Uuid, email: Option<&str>) -> Result<(), AppError> {
+    let Some(email) = email else { return Ok(()) };
+    let mut tx = pool.begin().await?;
+    let taken: Vec<(Uuid, String)> = sqlx::query_as(
+        "UPDATE users SET email = NULL, email_updated_at = now()
+         WHERE lower(email) = lower($1) AND id <> $2
+         RETURNING id, username",
+    )
+    .bind(email)
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, username) in taken {
+        // Never the address itself: logs aren't for that.
+        tracing::warn!(%id, %username, now_on = %user_id, "email moved to a newer sign-in");
+    }
+    sqlx::query(
+        "UPDATE users SET email = $2,
+                email_updated_at = CASE WHEN email IS DISTINCT FROM $2 THEN now()
+                                        ELSE email_updated_at END
+         WHERE id = $1",
+    )
+    .bind(user_id)
+    .bind(email)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,7 +668,38 @@ mod tests {
             given_name: None,
             slack_id: None,
             verification_status: None,
+            ..UserInfo::default()
         }
+    }
+
+    #[test]
+    fn only_a_plausible_unrefused_email_is_kept() {
+        let with = |e: &str, v: Option<bool>| UserInfo {
+            email: Some(e.into()),
+            email_verified: v,
+            ..UserInfo::default()
+        };
+        assert_eq!(
+            with(" orpheus@hackclub.com ", None)
+                .usable_email()
+                .as_deref(),
+            Some("orpheus@hackclub.com")
+        );
+        assert!(with("orpheus@hackclub.com", Some(true))
+            .usable_email()
+            .is_some());
+        assert!(with("orpheus@hackclub.com", Some(false))
+            .usable_email()
+            .is_none());
+        assert!(with("not-an-email", None).usable_email().is_none());
+        assert!(with("a b@c.d", None).usable_email().is_none());
+        assert!(with("@c.d", None).usable_email().is_none());
+        let parsed: UserInfo =
+            serde_json::from_str(r#"{"sub":"x","email":"a@b.co","email_verified":"true"}"#)
+                .unwrap();
+        assert_eq!(parsed.email_verified, Some(true));
+        let parsed: UserInfo = serde_json::from_str(r#"{"sub":"x","email_verified":7}"#).unwrap();
+        assert_eq!(parsed.email_verified, None);
     }
 
     #[test]
