@@ -303,8 +303,8 @@ function setup() {
   return `<section class="card card--setup">
   <h2>Register this app in Hindsight</h2>
   <ol>
-    <li>Open <a href="${esc(HINDSIGHT)}/settings?tab=developer" target="_blank" rel="noopener">Settings → Developer</a> in Hindsight.</li>
-    <li>Under <b>Your OAuth apps</b>, name it anything, and give it this redirect URI:<br><code class="copy">${esc(REDIRECT_URI)}</code></li>
+    <li>Open <a href="${esc(HINDSIGHT)}/settings?tab=apps&amp;app=new" target="_blank" rel="noopener">Settings → OAuth apps → New app</a> in Hindsight.</li>
+    <li>Name it anything, and give it this redirect URI:<br><code class="copy">${esc(REDIRECT_URI)}</code></li>
     <li>Paste the client id and secret it shows you:</li>
   </ol>
   <form method="post" action="/setup" class="setup">

@@ -1242,7 +1242,7 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 @keyframes ds-pick-in-up { from { opacity: 0; transform: translateY(4px) scale(0.97); } }
 @media (prefers-reduced-motion: reduce) { .ds-pick__menu, .ds-pick .ds-st-chev { animation: none; transition: none; } }
 
-/* Settings → Developer: API keys. */
+/* Settings → API keys. */
 .ds-st-scopes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .ds-st-scopes .ds-st-pill { font-size: 12px; }
 /* Keys, apps and connected apps have no icon, so their rows drop the icon's column. */
@@ -1263,17 +1263,13 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 .ds-st-logo__badge { position: absolute; right: -6px; bottom: -6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--d-raised); color: var(--d-ink); box-shadow: 0 0 0 2px var(--d-surface); transition: transform var(--d-out) var(--d-ease); }
 .ds-st-logo__badge svg { width: 12px; height: 12px; }
 @media (hover: hover) and (pointer: fine) { .ds-st-logo--edit:hover .ds-st-logo__badge { transform: scale(1.12); transition-duration: var(--d-in); } }
-/* The card keeps 4px top and bottom (rows); the form makes it up to the card's 24px. */
-.ds-st-newkey { padding: 20px 0 20px; border-top: 1px solid var(--d-line); }
-/* Nothing above the form yet: no rule over it. */
-.ds-card > .ds-st-newkey:first-child, .ds-card > .ds-st-devices:empty:first-child + .ds-st-newkey { padding-top: 16px; border-top: 0; }
 /* A secret shown once: its label, the value, Copy. */
 .ds-st-cred { display: grid; gap: 6px; }
 .ds-st-cred__label { font-size: 13px; font-weight: 500; color: var(--d-muted); }
 .ds-st-secret { display: flex; align-items: center; gap: 8px; }
 .ds-st-secret code { display: flex; align-items: center; flex: 1; min-width: 0; min-height: 40px; padding: 8px 12px; border: 1px solid var(--d-line-strong); border-radius: var(--d-r-control); background: var(--d-bg); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; user-select: all; }
 .ds-st-secret .btn { flex: none; height: 40px; }
-/* Settings → Developer: OAuth apps. */
+/* Settings → OAuth apps. */
 .ds-st-input--area { align-items: stretch; padding-block: 12px; }
 .ds-st-input textarea { flex: 1; width: 100%; min-width: 0; min-height: 66px; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-family: var(--font-mono); font-size: 13px; line-height: 1.7; resize: vertical; }
 
@@ -1370,3 +1366,69 @@ html:has(.dash--solo), html:has(.dash--solo) body { height: 100%; overflow: hidd
 .ds-st-access:first-child { border-top: 0; }
 .ds-st-access__what { font-size: 15px; }
 
+/* ---- Settings → API keys and OAuth apps ---------------------------------------------------
+ * A list, with the way to make another in the group's own heading; each app opens a page of
+ * its own, laid out like Profile: who it is, then a card per thing you can do. */
+.ds-st-group__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
+.ds-st-group__head .btn--sm { flex: none; }
+.ds-st-aside { margin: 0; padding: 0 2px; font-size: 13px; color: var(--d-muted); }
+.dash .ds-st-aside a { color: var(--d-ink); text-decoration: underline; text-decoration-color: var(--d-line-strong); text-underline-offset: 3px; transition: text-decoration-color var(--d-out) var(--d-ease); }
+@media (hover: hover) and (pointer: fine) { .dash .ds-st-aside a:hover { text-decoration-color: currentColor; transition-duration: var(--d-in); } }
+
+/* An app in the list: the whole row is its link. */
+.ds-st-applink { position: relative; }
+.dash .ds-st-applink a.ds-st-device__name { color: inherit; text-decoration: none; }
+.ds-st-applink a.ds-st-device__name::after { content: ""; position: absolute; inset: 0; }
+.ds-st-applink a.ds-st-device__name:focus-visible { outline: none; }
+.ds-st-applink:has(a:focus-visible) { outline: 2px solid var(--d-accent); outline-offset: 2px; border-radius: 12px; }
+.ds-st-applink__end { display: flex; align-items: center; gap: 12px; }
+.ds-st-go { width: 18px; height: 18px; flex: none; color: var(--d-faint); transition: transform var(--d-out) var(--d-ease), color var(--d-out) var(--d-ease); }
+@media (hover: hover) and (pointer: fine) {
+  .ds-st-applink:hover .ds-st-go { color: var(--d-ink); transform: translateX(3px); transition-duration: var(--d-in); }
+}
+@container (max-width: 560px) {
+  .ds-st-device.ds-st-applink { grid-template-columns: 44px minmax(0, 1fr) auto; }
+  .ds-st-applink__end .ds-st-pill { display: none; }
+}
+
+/* Nothing to list yet. */
+.ds-st-stack .ds-st-blank { flex-direction: row; align-items: center; gap: 20px; }
+.ds-st-blank img { width: 96px; height: auto; flex: none; }
+.ds-st-blank__text { display: grid; gap: 4px; }
+
+/* An app's own page. */
+.ds-st-apphead .ds-st-who__meta { align-items: center; }
+.ds-st-apphead > .ds-st-error { grid-column: 1 / -1; }
+.ds-st-logo--lg { width: 72px; height: 72px; border-radius: 18px; font-size: 30px; }
+.ds-st-logo--lg .ds-st-logo__badge { width: 26px; height: 26px; }
+.ds-st-logo--lg .ds-st-logo__badge svg { width: 14px; height: 14px; }
+.ds-st-device__text code.ds-sub { font-size: 13px; overflow-wrap: anywhere; }
+.ds-st-form > .ds-st-note { margin-top: 16px; }
+@container (max-width: 560px) {
+  .ds-st-apphead > .btn { grid-column: 1 / -1; }
+  .ds-st-logo--lg { width: 56px; height: 56px; border-radius: 15px; font-size: 24px; }
+}
+
+/* A new app's id and secret, in the form's place. */
+.ds-st-stack .ds-st-made { gap: 16px; }
+.ds-st-made__head { display: flex; align-items: center; gap: 14px; }
+.ds-st-made__head p { margin: 0; }
+.ds-st-made .ds-st-foot { margin-top: 8px; }
+
+/* ---- Test sign-in: after the consent page, what the app would have got ---- */
+.ds-oauth-byte--sm { width: 88px; }
+.ds-oauth-out { display: grid; gap: 8px; padding: 16px 0; border-top: 1px solid var(--d-line); }
+.ds-oauth-out:first-child { border-top: 0; }
+.ds-oauth-out__label { font-size: 13px; font-weight: 500; color: var(--d-muted); }
+.ds-oauth-out__label code { font-family: var(--font-mono); font-size: 12px; color: var(--d-ink); }
+.ds-oauth-url, .ds-oauth-json { margin: 0; padding: 10px 12px; border: 1px solid var(--d-line-strong); border-radius: var(--d-r-control); background: var(--d-bg); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; color: var(--d-muted); }
+.ds-oauth-url { display: block; overflow-wrap: anywhere; }
+.ds-oauth-url b { font-weight: 600; color: var(--d-ink); }
+.ds-oauth-url i { font-style: normal; color: var(--d-accent); }
+.ds-oauth-json { max-height: 180px; overflow: auto; color: var(--d-ink); white-space: pre; }
+.ds-oauth-out .ds-oauth-scopes li, .ds-oauth-out .ds-oauth-scopes li:first-child, .ds-oauth-out .ds-oauth-scopes li:last-child { padding: 6px 0; }
+.ds-oauth-out .ds-oauth-scope code { font-family: var(--font-mono); font-size: 12px; }
+
+/* A button that can't be pressed yet (Save before anything changed) looks it. */
+.dash .btn:disabled { opacity: 0.45; cursor: default; }
+.ds-st-apphead > .btn { align-self: center; }

@@ -3258,3 +3258,173 @@ async fn an_apps_picture_goes_up_shows_on_the_consent_page_and_comes_down() {
     assert_eq!(st, StatusCode::NOT_FOUND);
     db.drop().await;
 }
+
+#[tokio::test]
+async fn an_apps_maker_tests_sign_in_without_it_reaching_the_app_and_edits_it() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let dev = user(pool, "ident!dev", "dev").await;
+    let other = user(pool, "ident!other", "other").await;
+    let web = session(&state, dev);
+    let cb = "http://localhost:3000/cb";
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &web,
+        Some(json!({"name": "Tryout", "redirect_uris": [cb], "confidential": false})),
+    )
+    .await;
+    let id = made["app"]["id"].as_str().unwrap().to_string();
+    let client_id = made["app"]["client_id"].as_str().unwrap().to_string();
+    let browser = |cookie: String| {
+        [
+            ("cookie", cookie),
+            ("host", "localhost:8080".to_string()),
+            ("origin", "http://localhost:8080".to_string()),
+        ]
+    };
+    let mine = browser(web.clone());
+    let theirs = browser(session(&state, other));
+    let pairs = |decision: Option<&str>| {
+        let mut p = vec![
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", cb),
+            ("response_type", "code"),
+            ("scope", "profile email time:read"),
+            ("test", "1"),
+        ];
+        if let Some(d) = decision {
+            p.push(("decision", d));
+        }
+        form(&p)
+    };
+
+    // The maker sees the consent page exactly as anyone would, even for a public app sending
+    // no PKCE; nobody else may test it.
+    let url = format!("/oauth/authorize?{}", pairs(None));
+    let (st, _, html) = send(&app, "GET", &url, &hdrs(&mine), None).await;
+    assert_eq!(st, StatusCode::OK, "{html}");
+    assert!(html.contains("Tryout wants to see your Hindsight"));
+    assert!(html.contains(r#"name="test" value="1""#) && !html.contains("Test sign-in"));
+    let (st, _, html) = send(&app, "GET", &url, &hdrs(&theirs), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(html.contains("Only the person who made this app"));
+    let (st, loc, _) = send(&app, "GET", &url.replace("&test=1", ""), &hdrs(&mine), None).await;
+    assert_eq!(
+        st,
+        StatusCode::SEE_OTHER,
+        "without test=1 a public app needs PKCE"
+    );
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_request")
+    );
+
+    // Allow: a page saying what the app would get, and no grant or code anywhere.
+    let (st, loc, html) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&mine),
+        Some(&pairs(Some("approve"))),
+    )
+    .await;
+    assert_eq!((st, loc), (StatusCode::OK, None), "{html}");
+    assert!(
+        html.contains("Sign-in works") && html.contains("&quot;username&quot;: &quot;dev&quot;")
+    );
+    assert!(html.contains("/api/v1/my/time"));
+    let made_anything: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM oauth_grants) + (SELECT count(*) FROM oauth_codes)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(made_anything, 0);
+    let (st, _, html) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&mine),
+        Some(&pairs(Some("deny"))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains("access_denied"));
+    let (st, _, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&theirs),
+        Some(&pairs(Some("approve"))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Editing: the maker's own app only, with the same checks as making one.
+    let edit = format!("/api/v1/oauth/apps/{id}");
+    let body = json!({"name": "Tryout 2", "homepage_url": "https://try.example", "redirect_uris": [cb, "https://try.example/cb"]});
+    let (st, _) = call_web(
+        &app,
+        "PATCH",
+        &edit,
+        &session(&state, other),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, bad) = call_web(
+        &app,
+        "PATCH",
+        &edit,
+        &web,
+        Some(json!({"name": "x", "redirect_uris": ["http://evil.example/cb"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    let (st, changed) = call_web(&app, "PATCH", &edit, &web, Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{changed}");
+    assert_eq!(changed["name"], "Tryout 2");
+    assert_eq!(changed["redirect_uris"].as_array().unwrap().len(), 2);
+
+    // Once an admin verified it, the name stays; the redirects can still change.
+    sqlx::query("UPDATE oauth_apps SET verified = true WHERE id = $1::uuid")
+        .bind(&id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, _) = call_web(
+        &app,
+        "PATCH",
+        &edit,
+        &web,
+        Some(json!({"name": "Renamed", "homepage_url": "https://try.example", "redirect_uris": [cb]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call_web(
+        &app,
+        "PATCH",
+        &edit,
+        &web,
+        Some(json!({"name": "Tryout 2", "homepage_url": "https://try.example", "redirect_uris": [cb]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Settings draws the app's own page with its Test sign-in link.
+    let (st, _, html) = send(
+        &app,
+        "GET",
+        &format!("/settings?tab=apps&app={id}"),
+        &hdrs(&mine),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains("Tryout 2") && html.contains("test=1"));
+    db.drop().await;
+}

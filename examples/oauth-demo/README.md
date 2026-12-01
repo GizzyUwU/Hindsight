@@ -9,7 +9,7 @@ node examples/oauth-demo/server.mjs
 
 Then open http://localhost:3000. The first time, it asks you to register it:
 
-1. In Hindsight, open Settings → Developer, and under **Your OAuth apps** make an app with the
+1. In Hindsight, open Settings → OAuth apps, press **New app**, and make one with the
    redirect URI `http://localhost:3000/callback`.
 2. Paste the client id and secret into the page. They're kept in `.demo-app.json` beside this
    file, which git ignores.

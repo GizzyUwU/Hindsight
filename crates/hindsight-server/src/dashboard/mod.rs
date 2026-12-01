@@ -27,8 +27,8 @@ use crate::error::AppResult;
 use crate::profile::Profile;
 use crate::state::AppState;
 use model::{Model, Range, Unit, SPAN_DAYS};
-pub use text::esc;
 use text::{add_days, midnight};
+pub use text::{esc, url_part};
 use views::{Sort, Viewer};
 
 /// The cookie holding the viewer's IANA time zone.
@@ -78,6 +78,8 @@ pub struct PageQuery {
     back: Option<i64>,
     view: Option<String>,
     project: Option<String>,
+    /// Settings → OAuth apps: `new`, or an app's id for its own page.
+    app: Option<String>,
     /// `rows`: only the project table, for the live search.
     part: Option<String>,
     /// Usage: `off` leaves cache reads and writes out of the token counts.
@@ -236,7 +238,7 @@ async fn page(
     headers: &HeaderMap,
     tab: Tab,
     title: Option<&str>,
-    settings_tab: settings::SettingsTab,
+    open: settings::Open,
     draw: impl FnOnce(&Model, &Viewer) -> String,
 ) -> AppResult<Option<Response>> {
     let Some(user_id) = signed_in(s, session).await? else {
@@ -247,11 +249,13 @@ async fn page(
     let mut data = settings::SettingsData::default();
     if tab == Tab::Settings {
         data.devices = crate::profile::device_list(&s.pool, user_id, None).await?;
-        if settings_tab == settings::SettingsTab::Developer {
+        if open.tab == settings::SettingsTab::Keys {
             data.keys = crate::apikeys::list_for(&s.pool, user_id).await?;
+        }
+        if open.tab == settings::SettingsTab::Apps {
             data.apps = crate::oauth::apps_of(&s.pool, user_id).await?;
         }
-        if settings_tab == settings::SettingsTab::Connections {
+        if open.tab == settings::SettingsTab::Connections {
             data.grants = crate::oauth::grants_of(&s.pool, user_id).await?;
         }
     }
@@ -265,7 +269,7 @@ async fn page(
             (StatusCode::OK, viewer, body)
         }
         Ok((viewer, None)) => {
-            let body = settings::page(&viewer, &data, settings_tab);
+            let body = settings::page(&viewer, &data, open);
             (StatusCode::OK, viewer, body)
         }
         Err(e) => {
@@ -456,7 +460,7 @@ pub async fn home(
         &headers,
         Tab::Home,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, v| views::home(m, v, range),
     )
     .await?;
@@ -483,7 +487,7 @@ pub async fn today(
         &headers,
         Tab::Today,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         views::today,
     )
     .await?;
@@ -519,7 +523,7 @@ pub async fn projects(
         &headers,
         Tab::Projects,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| views::projects(m, sort, &query),
     )
     .await?;
@@ -545,7 +549,7 @@ pub async fn project(
         &headers,
         Tab::Projects,
         Some(&name),
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| {
             format!(
                 "{}{}",
@@ -598,7 +602,7 @@ pub async fn usage(
         &headers,
         Tab::Usage,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| usage::page(m, choice),
     )
     .await?;
@@ -628,7 +632,7 @@ pub async fn recaps(
         &headers,
         Tab::Recaps,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| views::recaps_page(m, unit, back),
     )
     .await?;
@@ -650,7 +654,7 @@ pub async fn snapshots(
         &headers,
         Tab::Snapshots,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| views::snapshots_page(m, by_project, project.as_deref()),
     )
     .await?;
@@ -664,8 +668,11 @@ pub async fn settings(
     uri: Uri,
     Query(q): Query<PageQuery>,
 ) -> AppResult<Response> {
-    let tab = settings::SettingsTab::parse(q.tab.as_deref());
-    let page = page(&s, session, &headers, Tab::Settings, None, tab, |_, _| {
+    let open = settings::Open {
+        tab: settings::SettingsTab::parse(q.tab.as_deref()),
+        app: settings::AppView::parse(q.app.as_deref()),
+    };
+    let page = page(&s, session, &headers, Tab::Settings, None, open, |_, _| {
         String::new()
     })
     .await?;

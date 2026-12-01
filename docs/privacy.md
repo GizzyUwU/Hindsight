@@ -38,7 +38,7 @@ What Hindsight records, what it uploads, and what never leaves your computer.
   the ship), each of your devices' newest batch number and hash, the hours you claimed and
   the program's own id for the ship, signed with the server's key so nobody can change it
   later. You see each one on the project's page ("Shipped to … with 12h 30m").
-- **API keys.** Keys you make in Settings → Developer read only your own data. Only a
+- **API keys.** Keys you make in Settings → API keys read only your own data. Only a
   blake3 hash of each is kept (and a short preview); the key is shown to you once. The
   server records when each key was last used (at most once a minute), and every change to a
   key's scopes, with who made it.

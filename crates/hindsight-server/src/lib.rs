@@ -81,7 +81,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/oauth/apps",
             get(oauth::list_apps).post(oauth::create_app),
         )
-        .route("/api/v1/oauth/apps/{id}", delete(oauth::delete_app))
+        .route(
+            "/api/v1/oauth/apps/{id}",
+            delete(oauth::delete_app).patch(oauth::edit_app),
+        )
         .route("/api/v1/oauth/apps/{id}/secret", post(oauth::rotate_secret))
         .route(
             "/api/v1/oauth/apps/{id}/logo",

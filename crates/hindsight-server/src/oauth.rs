@@ -258,6 +258,16 @@ pub struct AuthorizeParams {
     pub state: Option<String>,
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<String>,
+    /// `1`: the app's maker trying it from Settings. The consent page shows as anyone would see
+    /// it, but Allow makes no grant and no code, and nothing goes to the app: Hindsight shows
+    /// what the app would have got instead.
+    pub test: Option<String>,
+}
+
+impl AuthorizeParams {
+    fn is_test(&self) -> bool {
+        self.test.as_deref() == Some("1")
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -341,7 +351,8 @@ async fn validate(pool: &PgPool, p: &AuthorizeParams) -> AppResult<Result<Valid,
     }
     let challenge = p.code_challenge.clone().filter(|c| !c.is_empty());
     match (&challenge, p.code_challenge_method.as_deref()) {
-        (None, _) if !app.confidential => {
+        // A test sends nothing to the app, so there's no code for PKCE to guard.
+        (None, _) if !app.confidential && !p.is_test() => {
             return refuse(
                 "invalid_request",
                 "public apps must use PKCE (code_challenge, S256)".into(),
@@ -398,6 +409,19 @@ async fn signed_in(pool: &PgPool, session: Option<Uuid>) -> AppResult<Option<Who
     )
 }
 
+/// Whether `user_id` made the app (only they may test it).
+async fn owns(pool: &PgPool, app_id: Uuid, user_id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM oauth_apps WHERE id = $1 AND owner_user_id = $2)",
+    )
+    .bind(app_id)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+const NOT_YOURS: &str = "Only the person who made this app can test it.";
+
 /// Makes a one-use code for `v` and sends the browser back to the app with it.
 async fn grant_code(pool: &PgPool, user_id: Uuid, v: &Valid) -> AppResult<Response> {
     // Codes last a minute; a day later nothing needs them, not even to spot a reused one.
@@ -448,6 +472,13 @@ pub async fn authorize(
         Ok(v) => v,
         Err(r) => return Ok(refused(r)),
     };
+    if p.is_test() {
+        if !owns(&s.pool, v.app.id, who.id).await? {
+            return Ok(refused(Refusal::Page(NOT_YOURS.into())));
+        }
+        // Always the consent page, even when the maker already allowed their own app.
+        return Ok(page(&consent_body(&v, &p, &who)).into_response());
+    }
     let granted: Option<Vec<String>> =
         sqlx::query_scalar("SELECT scopes FROM oauth_grants WHERE app_id = $1 AND user_id = $2")
             .bind(v.app.id)
@@ -494,6 +525,18 @@ pub async fn decide(
         Ok(v) => v,
         Err(r) => return Ok(refused(r)),
     };
+    if f.params.is_test() {
+        if !owns(&s.pool, v.app.id, user_id).await? {
+            return Ok(refused(Refusal::Page(NOT_YOURS.into())));
+        }
+        let approved = f.decision.as_deref() == Some("approve");
+        let info = if approved {
+            Some(userinfo_of(&s.pool, user_id, &v.scopes).await?)
+        } else {
+            None
+        };
+        return Ok(page(&test_body(&v, info.as_ref())).into_response());
+    }
     if f.decision.as_deref() != Some("approve") {
         let mut pairs = vec![("error", "access_denied")];
         if let Some(st) = v.state.as_deref() {
@@ -647,6 +690,7 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, who: &Who) -> String {
         hidden("state", p.state.as_deref()),
         hidden("code_challenge", p.code_challenge.as_deref()),
         hidden("code_challenge_method", p.code_challenge_method.as_deref()),
+        hidden("test", p.is_test().then_some("1")),
     ]
     .concat();
     format!(
@@ -667,6 +711,80 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, who: &Who) -> String {
 </form>
 </div>"#,
         name = esc(name),
+    )
+}
+
+/// After a test sign-in: what the app would have got, at its redirect and from the API. `info`
+/// is what `/oauth/userinfo` would answer; none when the maker pressed Cancel.
+fn test_body(v: &Valid, info: Option<&serde_json::Value>) -> String {
+    let app = esc(&v.app.name);
+    let sep = if v.redirect_uri.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    let back = esc(&v.redirect_uri);
+    let settings = format!("/settings?tab=apps&amp;app={}", v.app.id);
+    let again = format!(
+        "/oauth/authorize?client_id={}&amp;redirect_uri={}&amp;response_type=code&amp;scope={}&amp;test=1",
+        crate::dashboard::url_part(&v.app.client_id),
+        crate::dashboard::url_part(&v.redirect_uri),
+        crate::dashboard::url_part(&v.scopes.join(" ")),
+    );
+    let foot = format!(
+        r#"<div class="ds-oauth-foot"><a class="btn btn--primary" href="{settings}">Back to {app}</a><a class="btn ds-oauth-cancel" href="{again}">Test again</a></div>"#
+    );
+    let Some(info) = info else {
+        return format!(
+            r#"<div class="ds-oauth" role="region" aria-labelledby="oauth-title">
+<img class="ds-oauth-byte" src="/img/byte-dumb.png" alt="" width="120" height="115">
+<header class="ds-oauth-head"><h1 id="oauth-title" class="ds-oauth-title">You pressed Cancel</h1><p class="ds-oauth-lede">For a real person, {app} would be sent back with an error.</p></header>
+<div class="ds-card ds-oauth-card"><div class="ds-oauth-out"><span class="ds-oauth-out__label">Your redirect gets</span><code class="ds-oauth-url">{back}{sep}<b>error</b>=access_denied</code></div></div>
+{foot}
+</div>"#
+        );
+    };
+    let json = serde_json::to_string_pretty(info).unwrap_or_default();
+    let mut reads = String::new();
+    if v.scopes.iter().any(|s| s == "profile" || s == "email") {
+        reads.push_str(&format!(
+            r#"<div class="ds-oauth-out"><span class="ds-oauth-out__label"><code>GET /oauth/userinfo</code> answers</span><pre class="ds-oauth-json">{}</pre></div>"#,
+            esc(&json)
+        ));
+    }
+    let api: String = v
+        .scopes
+        .iter()
+        .filter_map(|s| match s.as_str() {
+            "projects:read" => Some(("projects:read", "/api/v1/my/projects")),
+            "time:read" => Some(("time:read", "/api/v1/my/time, /spans, /days")),
+            _ => None,
+        })
+        .filter_map(|(name, path)| oauth_scope(name).map(|sc| (sc, path)))
+        .map(|(sc, path)| {
+            format!(
+                r#"<li><span class="ds-st-glyph">{}</span><span class="ds-oauth-scope"><span class="ds-oauth-scope__name">{}</span><code class="ds-sub">GET {}</code></span></li>"#,
+                scope_icon(sc.name),
+                esc(sc.label),
+                esc(path)
+            )
+        })
+        .collect();
+    if !api.is_empty() {
+        reads.push_str(&format!(
+            r#"<div class="ds-oauth-out"><span class="ds-oauth-out__label">It can also read</span><ul class="ds-oauth-scopes">{api}</ul></div>"#
+        ));
+    }
+    format!(
+        r#"<div class="ds-oauth" role="region" aria-labelledby="oauth-title">
+<img class="ds-oauth-byte ds-oauth-byte--sm" src="/img/byte-happy.png" alt="" width="88" height="84">
+<header class="ds-oauth-head"><h1 id="oauth-title" class="ds-oauth-title">Sign-in works</h1><p class="ds-oauth-lede">Nothing was sent. For a real person, {app} would get this.</p></header>
+<div class="ds-card ds-oauth-card">
+<div class="ds-oauth-out"><span class="ds-oauth-out__label">Your redirect gets</span><code class="ds-oauth-url">{back}{sep}<b>code</b>=<i>a one-use code</i></code></div>
+{reads}
+</div>
+{foot}
+</div>"#
     )
 }
 
@@ -1052,27 +1170,39 @@ pub async fn userinfo(
     auth: ApiAuth,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_any(&["profile", "email"])?;
+    Ok(Json(
+        userinfo_of(&s.pool, auth.user_id, &auth.scopes).await?,
+    ))
+}
+
+/// What `/oauth/userinfo` says about `user_id` to a token with `scopes`.
+async fn userinfo_of(
+    pool: &PgPool,
+    user_id: Uuid,
+    scopes: &[String],
+) -> AppResult<serde_json::Value> {
     let (username, display, avatar, email): (
         String,
         Option<String>,
         Option<String>,
         Option<String>,
     ) = sqlx::query_as("SELECT username, display_name, avatar_url, email FROM users WHERE id = $1")
-        .bind(auth.user_id)
-        .fetch_one(&s.pool)
+        .bind(user_id)
+        .fetch_one(pool)
         .await?;
-    let mut out = json!({ "sub": auth.user_id });
-    if auth.has_scope("profile") {
-        out["id"] = json!(auth.user_id);
+    let has = |s: &str| scopes.iter().any(|g| g == s);
+    let mut out = json!({ "sub": user_id });
+    if has("profile") {
+        out["id"] = json!(user_id);
         out["username"] = json!(username);
         out["preferred_username"] = json!(username);
         out["name"] = json!(display.unwrap_or_else(|| username.clone()));
         out["picture"] = json!(avatar);
     }
-    if auth.has_scope("email") {
+    if has("email") {
         out["email"] = json!(email);
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 /// `GET /.well-known/oauth-authorization-server` (RFC 8414).
@@ -1171,6 +1301,32 @@ pub fn redirect_problem(uri: &str) -> Option<&'static str> {
     }
 }
 
+fn app_name(raw: &str) -> AppResult<&str> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(AppError::bad_request(
+            "Give the app a name of up to 64 characters.",
+        ));
+    }
+    Ok(name)
+}
+
+fn app_redirects(raw: &[String]) -> AppResult<Vec<String>> {
+    let mut uris: Vec<String> = Vec::new();
+    for u in raw.iter().map(|u| u.trim()).filter(|u| !u.is_empty()) {
+        if !uris.iter().any(|o| o == u) {
+            uris.push(u.to_string());
+        }
+    }
+    if uris.is_empty() || uris.len() > MAX_REDIRECTS {
+        return Err(AppError::bad_request("Add 1 to 10 redirect URIs."));
+    }
+    if let Some(why) = uris.iter().find_map(|u| redirect_problem(u)) {
+        return Err(AppError::bad_request(why));
+    }
+    Ok(uris)
+}
+
 fn optional_url(raw: Option<&str>, what: &str) -> AppResult<Option<String>> {
     let Some(v) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
@@ -1200,25 +1356,8 @@ pub async fn create_app(
     Json(req): Json<NewApp>,
 ) -> AppResult<(StatusCode, Json<CreatedApp>)> {
     let user = website(&auth)?;
-    let name = req.name.trim();
-    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(AppError::bad_request(
-            "Give the app a name of up to 64 characters.",
-        ));
-    }
-    let mut uris: Vec<String> = req
-        .redirect_uris
-        .iter()
-        .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty())
-        .collect();
-    uris.dedup();
-    if uris.is_empty() || uris.len() > MAX_REDIRECTS {
-        return Err(AppError::bad_request("Add 1 to 10 redirect URIs."));
-    }
-    if let Some(why) = uris.iter().find_map(|u| redirect_problem(u)) {
-        return Err(AppError::bad_request(why));
-    }
+    let name = app_name(&req.name)?;
+    let uris = app_redirects(&req.redirect_uris)?;
     let homepage = optional_url(req.homepage_url.as_deref(), "homepage")?;
     let logo = optional_url(req.logo_url.as_deref(), "logo")?;
     let count: i64 = sqlx::query_scalar(
@@ -1261,6 +1400,57 @@ pub async fn create_app(
             client_secret: secret,
         }),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EditApp {
+    pub name: String,
+    pub homepage_url: Option<String>,
+    pub redirect_uris: Vec<String>,
+}
+
+/// `PATCH /api/v1/oauth/apps/{id}`: a new name, homepage or redirect URIs. A verified app keeps
+/// the name and homepage an admin checked; only its redirect URIs change.
+pub async fn edit_app(
+    State(s): State<AppState>,
+    auth: UserAuth,
+    Path(id): Path<Uuid>,
+    Json(req): Json<EditApp>,
+) -> AppResult<Json<AppRow>> {
+    let user = website(&auth)?;
+    let name = app_name(&req.name)?;
+    let uris = app_redirects(&req.redirect_uris)?;
+    let homepage = optional_url(req.homepage_url.as_deref(), "homepage")?;
+    let now: Option<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT name, homepage_url, verified FROM oauth_apps
+         WHERE id = $1 AND owner_user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_optional(&s.pool)
+    .await?;
+    let Some((old_name, old_home, verified)) = now else {
+        return Err(AppError::not_found("No app of yours by that id."));
+    };
+    if verified && (old_name != name || old_home != homepage) {
+        return Err(AppError::bad_request(
+            "A verified app keeps its name and homepage. Ask a Hindsight admin to change them.",
+        ));
+    }
+    let app: AppRow = sqlx::query_as(
+        "UPDATE oauth_apps SET name = $3, homepage_url = $4, redirect_uris = $5
+         WHERE id = $1 AND owner_user_id = $2 AND revoked_at IS NULL
+         RETURNING id, client_id, name, homepage_url, logo_url, redirect_uris, allowed_scopes,
+                   confidential, verified, created_at",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(name)
+    .bind(homepage)
+    .bind(&uris)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok(Json(app))
 }
 
 /// `POST /api/v1/oauth/apps/{id}/secret`: a new secret; the old one stops working.

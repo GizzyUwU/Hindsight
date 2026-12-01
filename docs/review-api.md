@@ -8,7 +8,7 @@ Hindsight" (a person connecting their own account to a program site), see
 
 ## Getting a key
 
-1. Sign in at the Hindsight website, open **Settings → Developer**, and create an API key.
+1. Sign in at the Hindsight website, open **Settings → API keys**, and create one with **New key**.
    It starts with `hsk_` and is shown once. A new key can only read its owner's own data
    (`self:read`).
 2. Ask a Hindsight admin to **promote** it. In the review panel they pick the scopes below,

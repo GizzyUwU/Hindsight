@@ -9,10 +9,10 @@ The server publishes its metadata (RFC 8414) at
 
 ## Registering an app
 
-Sign in on the Hindsight website and open **Settings → Developer → Your OAuth apps**:
+Sign in on the Hindsight website, open **Settings → OAuth apps** and press **New app**:
 
 - **Name** and **homepage**: shown on the consent page.
-- **Picture**: click the app's tile in its row to upload one (PNG, JPEG or WebP, 256 KB at
+- **Picture**: on the app's page, click its tile to upload one (PNG, JPEG or WebP, 256 KB at
   most, square looks best). It's shown on the consent page and in people's Connected apps,
   and anyone can load it. `PUT /api/v1/oauth/apps/{id}/logo` with the image as the body does
   the same; `DELETE` puts the initial back.
@@ -26,6 +26,13 @@ Sign in on the Hindsight website and open **Settings → Developer → Your OAut
 You get a `client_id` (`hsc_` and 32 hex characters) and, for a confidential app, a
 `client_secret` (`hss_` and 64 hex characters), shown once. "New secret" makes another and
 retires the old one at once. Deleting the app signs everyone out of it. You can have 10 apps.
+
+Each app has a page of its own in Settings, where you change its name, homepage and redirect
+URIs (`PATCH /api/v1/oauth/apps/{id}` with all three; a verified app keeps the name and
+homepage an admin checked). **Test sign-in** there opens the app's real consent page with
+`&test=1`: only the app's maker may use it, and pressing Allow makes no grant and no code
+and sends nothing to the app. Hindsight shows what the app would have got instead: the
+redirect, what `/oauth/userinfo` answers about you, and what else it could read.
 
 New apps are **unverified**: their consent page says so. A Hindsight admin can verify an app
 in the review panel.

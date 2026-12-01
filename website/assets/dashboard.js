@@ -613,7 +613,7 @@ document.querySelectorAll('select[data-pick]').forEach((select, n) => {
   sync();
 });
 
-// ---- API keys and OAuth apps (Settings → Developer, Connections) --------------------------------
+// ---- API keys, OAuth apps and Connections (Settings) -----------------------------------------
 // Rows the server draws and rows made just now share these. Confirming, and a secret shown once,
 // open as a panel inside the row, as signing out a computer does: no browser dialogs.
 
@@ -635,7 +635,7 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-copy]');
   if (!b) return;
   try {
-    await navigator.clipboard.writeText(b.parentElement.querySelector('code').textContent);
+    await navigator.clipboard.writeText(b.dataset.copy || b.parentElement.querySelector('code').textContent);
     b.textContent = 'Copied';
     setTimeout(() => { b.textContent = 'Copy'; }, 2000);
   } catch { /* it stays selectable by hand */ }
@@ -696,7 +696,7 @@ function keyRow(row) {
 }
 document.querySelectorAll('[data-key]').forEach(keyRow);
 
-/** The row the server draws for a key (settings.rs, developer), for one made just now. */
+/** The row the server draws for a key (settings.rs, keys), for one made just now. */
 function newKeyRow(k) {
   const days = k.expires_at ? Math.round((new Date(k.expires_at) - Date.now()) / 86400000) : null;
   const expires = days === null ? 'Never expires' : days <= 1 ? 'Expires tomorrow' : `Expires in ${days} days`;
@@ -712,6 +712,15 @@ function newKeyRow(k) {
 const keyForm = document.querySelector('[data-key-form]');
 if (keyForm) {
   const status = keyForm.querySelector('[data-status]');
+  const opener = document.querySelector('[data-key-new]');
+  const openForm = (open) => {
+    keyForm.hidden = !open;
+    opener.setAttribute('aria-expanded', String(open));
+    if (open) keyForm.elements.namedItem('name').focus();
+    else { keyForm.reset(); say(status, ''); }
+  };
+  opener.addEventListener('click', () => openForm(keyForm.hidden));
+  keyForm.querySelector('[data-key-cancel]').addEventListener('click', () => { openForm(false); opener.focus(); });
   keyForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = keyForm.elements.namedItem('name').value.trim();
@@ -722,7 +731,7 @@ if (keyForm) {
     say(status, '');
     try {
       const made = await api('POST', '/api/v1/api-keys', { name, expires_in_days: days ? Number(days) : null });
-      keyForm.reset();
+      openForm(false);
       document.querySelector('[data-keys-empty]')?.remove();
       const row = newKeyRow(made.key);
       document.querySelector('[data-keys]').prepend(row);
@@ -747,16 +756,23 @@ document.querySelectorAll('[data-grant]').forEach((row) => {
 
 /** An app's picture, or its initial (settings.rs, app_picture). */
 const appPicture = (a) => (a.logo_url ? `<img src="${esc(a.logo_url)}" alt="" width="44" height="44">` : `<span>${esc((a.name.trim()[0] || '?').toUpperCase())}</span>`);
-const CAMERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></svg>';
 const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
-function appRow(row) {
-  const name = row.querySelector('[data-row-name]').textContent;
+/** The redirect URIs typed one per line. */
+const lines = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean);
+
+/** The app's own page (settings.rs, app_page): its picture, secret, details and deleting it. */
+const appHead = document.querySelector('.ds-st-apphead[data-app]');
+if (appHead) {
+  const id = appHead.dataset.app;
+  const nameEl = appHead.querySelector('[data-app-name]');
+  const name = () => nameEl.textContent;
+
   // Picking a picture on the tile uploads it straight away.
-  const pick = row.querySelector('[data-app-logo]');
-  const error = row.querySelector('[data-row-error]');
+  const pick = appHead.querySelector('[data-app-logo]');
+  const error = appHead.querySelector('[data-logo-error]');
   const showError = (text) => { error.textContent = text; error.hidden = !text; };
-  pick?.addEventListener('change', async () => {
+  pick.addEventListener('change', async () => {
     const file = pick.files[0];
     pick.value = '';
     if (!file) return;
@@ -766,46 +782,74 @@ function appRow(row) {
     const tile = pick.closest('.ds-st-logo');
     tile.classList.add('is-busy');
     try {
-      const res = await fetch(`/api/v1/oauth/apps/${row.dataset.app}/logo`, { method: 'PUT', headers: { 'content-type': file.type }, body: file, credentials: 'same-origin' });
+      const res = await fetch(`/api/v1/oauth/apps/${id}/logo`, { method: 'PUT', headers: { 'content-type': file.type }, body: file, credentials: 'same-origin' });
       const said = await res.json().catch(() => null);
       if (!res.ok) throw new Error(said?.error || `The server said ${res.status}. Try again in a minute.`);
       tile.querySelector(':scope > img, :scope > span:not(.ds-st-logo__badge)')?.remove();
-      pick.insertAdjacentHTML('afterend', appPicture({ name, logo_url: said.logo_url }));
+      pick.insertAdjacentHTML('afterend', appPicture({ name: name(), logo_url: said.logo_url }));
     } catch (err) {
       showError(err.message);
     } finally {
       tile.classList.remove('is-busy');
     }
   });
-  rowActions(row, {
-    rotate: {
-      title: `Make a new secret for ${name}?`, body: 'The old one stops working straight away.', yes: 'Make a new secret', busy: 'Making it…',
-      run: async () => {
-        const r = await api('POST', `/api/v1/oauth/apps/${row.dataset.app}/secret`);
-        // After close() has shown the actions again.
-        setTimeout(() => showOnce(row, 'Your new client secret', [credField('Client secret', r.client_secret)]));
+
+  const secretRow = document.querySelector('[data-secret]');
+  if (secretRow) {
+    rowActions(secretRow, {
+      rotate: {
+        title: 'Make a new client secret?', body: 'The old one stops working straight away.', yes: 'Make a new secret', busy: 'Making it…',
+        run: async () => {
+          const r = await api('POST', `/api/v1/oauth/apps/${id}/secret`);
+          // After close() has shown the actions again.
+          setTimeout(() => showOnce(secretRow, 'Your new client secret', [credField('Client secret', r.client_secret)]));
+        },
       },
-    },
+    });
+  }
+
+  const deleteRow = document.querySelector('[data-app-delete]');
+  rowActions(deleteRow, {
     delete: {
-      title: `Delete ${name}?`, body: 'Everyone signed in through it is signed out.', yes: 'Delete it', busy: 'Deleting…',
-      run: async () => { await api('DELETE', `/api/v1/oauth/apps/${row.dataset.app}`); row.remove(); },
+      title: `Delete ${name()}?`, body: 'This can’t be undone. Everyone signed in through it is signed out.', yes: 'Delete it', busy: 'Deleting…',
+      run: async () => { await api('DELETE', `/api/v1/oauth/apps/${id}`); location.assign('/settings?tab=apps'); },
     },
   });
-}
-document.querySelectorAll('[data-app]').forEach(appRow);
 
-/** The row the server draws for an app (settings.rs, dev_apps), for one made just now. */
-function newAppRow(a) {
-  const li = document.createElement('li');
-  li.className = 'ds-st-device';
-  li.dataset.app = a.id;
-  li.innerHTML = `<label class="ds-st-logo ds-st-logo--edit" title="Upload a picture"><input type="file" class="sr-only" accept="${PICTURE_TYPES.join(',')}" data-app-logo aria-label="Picture for ${esc(a.name)}">${appPicture(a)}<span class="ds-st-logo__badge" aria-hidden="true">${CAMERA}</span></label>
-  <div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>${esc(a.name)}</span> <span class="ds-st-pill">Unverified</span></span><span class="ds-sub mono">${esc(a.client_id)}</span><span class="ds-st-scopes">${a.redirect_uris.map((u) => `<span class="ds-st-pill mono">${esc(u)}</span>`).join('')}</span></div>
-  <div class="ds-st-device__actions" data-row-actions>${a.confidential ? '<button type="button" class="btn btn--secondary btn--sm" data-ask="rotate">New secret</button>' : ''}<button type="button" class="btn btn--secondary btn--sm" data-ask="delete">Delete</button></div>${confirmPanel}`;
-  appRow(li);
-  return li;
+  // Details: Save lights up once something changed.
+  const form = document.querySelector('[data-app-edit]');
+  const save = form.querySelector('[data-save]');
+  const status = form.querySelector('[data-status]');
+  const read = () => ({
+    name: form.elements.namedItem('name').value.trim(),
+    homepage_url: form.elements.namedItem('homepage_url').value.trim() || null,
+    redirect_uris: lines(form.elements.namedItem('redirect_uris').value),
+  });
+  let initial = JSON.stringify(read());
+  form.addEventListener('input', () => {
+    save.disabled = JSON.stringify(read()) === initial;
+    if (!save.disabled) say(status, '');
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = read();
+    if (!body.name) { say(status, 'Give the app a name.', 'error'); form.elements.namedItem('name').focus(); return; }
+    save.disabled = true;
+    say(status, 'Saving…');
+    try {
+      const app = await api('PATCH', `/api/v1/oauth/apps/${id}`, body);
+      nameEl.textContent = app.name;
+      form.elements.namedItem('redirect_uris').value = app.redirect_uris.join('\n');
+      initial = JSON.stringify(read());
+      say(status, 'Saved.', 'ok');
+    } catch (err) {
+      save.disabled = false;
+      say(status, err.message, 'error');
+    }
+  });
 }
 
+/** Making an app (settings.rs, new_app): once made, its id and secret take the form's place. */
 const appForm = document.querySelector('[data-app-form]');
 if (appForm) {
   const status = appForm.querySelector('[data-status]');
@@ -815,22 +859,25 @@ if (appForm) {
     const body = {
       name: f.namedItem('name').value.trim(),
       homepage_url: f.namedItem('homepage_url').value.trim() || null,
-      redirect_uris: f.namedItem('redirect_uris').value.split('\n').map((s) => s.trim()).filter(Boolean)
+      redirect_uris: lines(f.namedItem('redirect_uris').value),
     };
+    if (!body.name) { say(status, 'Give the app a name.', 'error'); f.namedItem('name').focus(); return; }
     const submit = appForm.querySelector('[type=submit]');
     submit.disabled = true;
     say(status, '');
     try {
       const made = await api('POST', '/api/v1/oauth/apps', body);
-      appForm.reset();
-      const row = newAppRow(made.app);
-      document.querySelector('[data-apps]').prepend(row);
-      const fields = [credField('Client id', made.app.client_id)];
-      if (made.client_secret) fields.push(credField('Client secret', made.client_secret));
-      showOnce(row, `${made.app.name} is ready`, fields);
+      const a = made.app;
+      const card = document.createElement('div');
+      card.className = 'ds-card ds-st-made';
+      card.innerHTML = `<div class="ds-st-made__head"><span class="ds-st-logo">${appPicture(a)}</span><div><p class="ds-st-panel__title">${esc(a.name)} is ready</p><p class="ds-sub ds-sub--body">Copy the secret now: it won’t be shown again.</p></div></div>
+        ${credField('Client id', a.client_id)}${made.client_secret ? credField('Client secret', made.client_secret) : ''}
+        <div class="ds-st-foot"><a class="btn btn--primary" href="/settings?tab=apps&amp;app=${esc(a.id)}">Open ${esc(a.name)}</a></div>`;
+      appForm.replaceWith(card);
+      document.getElementById('st-new-t').textContent = a.name;
+      card.querySelector('[data-copy]').focus();
     } catch (err) {
       say(status, err.message, 'error');
-    } finally {
       submit.disabled = false;
     }
   });
