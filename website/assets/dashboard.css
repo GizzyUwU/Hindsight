@@ -1253,9 +1253,10 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
   .ds-st-device--plain .ds-st-device__actions { grid-column: 1; }
 }
 .ds-st-devices:empty { display: none; }
-.ds-st-newkey { padding: 20px 0 4px; border-top: 1px solid var(--d-line); }
+/* The card keeps 4px top and bottom (rows); the form makes it up to the card's 24px. */
+.ds-st-newkey { padding: 20px 0 20px; border-top: 1px solid var(--d-line); }
 /* Nothing above the form yet: no rule over it. */
-.ds-card > .ds-st-newkey:first-child, .ds-card > .ds-st-devices:empty:first-child + .ds-st-newkey { padding-top: 4px; border-top: 0; }
+.ds-card > .ds-st-newkey:first-child, .ds-card > .ds-st-devices:empty:first-child + .ds-st-newkey { padding-top: 16px; border-top: 0; }
 /* A secret shown once: its label, the value, Copy. */
 .ds-st-cred { display: grid; gap: 6px; }
 .ds-st-cred__label { font-size: 13px; font-weight: 500; color: var(--d-muted); }
