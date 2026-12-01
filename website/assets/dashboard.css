@@ -1290,8 +1290,8 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 .ds-oauth-head { display: grid; justify-items: center; gap: 10px; text-align: center; }
 .ds-oauth-title { font-family: var(--font-display); font-size: 38px; font-weight: 500; line-height: 1.1; letter-spacing: -0.04em; text-wrap: balance; }
 .ds-oauth-lede { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; font-size: 15px; color: var(--d-muted); text-wrap: balance; }
-.dash .ds-oauth-lede a, .dash .ds-oauth-fine a { color: var(--d-ink); text-decoration: underline; text-decoration-color: var(--d-line-strong); text-underline-offset: 3px; transition: text-decoration-color var(--d-out) var(--d-ease); }
-@media (hover: hover) and (pointer: fine) { .dash .ds-oauth-lede a:hover, .dash .ds-oauth-fine a:hover { text-decoration-color: currentColor; transition-duration: var(--d-in); } }
+.dash .ds-oauth-lede a { color: var(--d-ink); text-decoration: underline; text-decoration-color: var(--d-line-strong); text-underline-offset: 3px; transition: text-decoration-color var(--d-out) var(--d-ease); }
+@media (hover: hover) and (pointer: fine) { .dash .ds-oauth-lede a:hover { text-decoration-color: currentColor; transition-duration: var(--d-in); } }
 
 .ds-oauth-warn { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: 12px; background: color-mix(in srgb, #c4352b 10%, transparent); font-size: 14px; line-height: 1.5; }
 .ds-oauth-warn svg { width: 18px; height: 18px; flex: none; margin-top: 2px; color: #c4352b; }
@@ -1299,7 +1299,7 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 :root[data-theme="dark"] .ds-oauth-warn { background: rgb(239 91 79 / 0.12); }
 :root[data-theme="dark"] .ds-oauth-warn svg { color: #ef5b4f; }
 
-/* Who's allowing, what the app will see, and what it never will. */
+/* Who's allowing, and what the app will see. */
 .ds-oauth-card { gap: 0; padding: 4px 20px; }
 .ds-oauth-who { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 12px 0; border-bottom: 1px solid var(--d-line); font-size: 14px; color: var(--d-muted); }
 .ds-oauth-who strong { font-weight: 500; color: var(--d-ink); }
@@ -1311,15 +1311,11 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 .ds-oauth-scopes .ds-st-glyph svg { width: 19px; height: 19px; }
 .ds-oauth-scope { display: grid; gap: 1px; min-width: 0; }
 .ds-oauth-scope__name { font-size: 15px; font-weight: 500; }
-.ds-oauth-never { display: flex; align-items: flex-start; gap: 10px; padding: 14px 0; border-top: 1px solid var(--d-line); font-size: 13px; line-height: 1.5; color: var(--d-muted); }
-.ds-oauth-never svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: #1f8a4c; }
-:root[data-theme="dark"] .ds-oauth-never svg { color: #3dbb72; }
 
 .ds-oauth-foot { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .ds-oauth-foot .btn--primary { width: 100%; max-width: 320px; min-height: 50px; font-size: 16px; }
 .dash .ds-oauth-cancel { min-height: 44px; border-color: transparent; background: transparent; color: var(--d-muted); }
 @media (hover: hover) and (pointer: fine) { .dash .ds-oauth-cancel:hover:not(:disabled) { border-color: transparent; background: var(--d-surface); color: var(--d-ink); } }
-.ds-oauth-fine { font-size: 13px; line-height: 1.55; color: var(--d-muted); text-align: center; text-wrap: balance; }
 .ds-oauth-byte { align-self: center; width: 120px; height: auto; }
 
 @keyframes ds-oauth-in { from { opacity: 0; transform: translateY(10px); } }

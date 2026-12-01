@@ -535,12 +535,10 @@ fn error_body(why: &str) -> String {
     )
 }
 
-// What each scope looks like on the consent page: Lucide's user-round, mail, shield-check,
-// shield-alert and triangle-alert (lucide.dev, ISC licence); projects and time take the
-// dashboard's own tab icons.
+// What each scope looks like on the consent page: Lucide's user-round, mail, shield-alert and
+// triangle-alert (lucide.dev, ISC licence); projects and time take the dashboard's own tab icons.
 const ICON_USER: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>"#;
 const ICON_MAIL: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>"#;
-const ICON_SHIELD: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>"#;
 const ICON_REVIEW: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>"#;
 const ICON_WARN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>"#;
 
@@ -554,7 +552,7 @@ fn scope_icon(name: &str) -> &'static str {
     }
 }
 
-/// "localhost:3000" from "http://localhost:3000/callback": where Allow sends you.
+/// "localhost:3000" from "http://localhost:3000/": the app's homepage, shortened.
 fn host_of(uri: &str) -> String {
     reqwest::Url::parse(uri)
         .ok()
@@ -604,7 +602,7 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, who: &Who) -> String {
         String::new()
     } else {
         format!(
-            r#"<div class="ds-oauth-warn" role="note">{ICON_WARN}<p><strong>Unverified app.</strong> Hindsight hasn’t checked who runs {app}. Only allow it if you trust it.</p></div>"#
+            r#"<div class="ds-oauth-warn" role="note">{ICON_WARN}<p><strong>Unverified app.</strong> Only allow it if you trust it.</p></div>"#
         )
     };
     let scopes: String = v
@@ -620,11 +618,6 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, who: &Who) -> String {
             )
         })
         .collect();
-    let never = if v.scopes.iter().any(|s| s == "admin") {
-        "It never sees anyone’s answers to Byte, notes, snapshot pictures or day summaries."
-    } else {
-        "It can’t change anything, or see your answers to Byte, notes, snapshot pictures or day summaries."
-    };
     let name = who.display_name.as_deref().unwrap_or(&who.username);
     let avatar = match who.avatar_url.as_deref() {
         Some(u) => format!(
@@ -664,19 +657,15 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, who: &Who) -> String {
 </header>
 {warn}
 <div class="ds-card ds-oauth-card">
-  <div class="ds-oauth-who">{avatar}<span>Allowing as <strong>{name}</strong> <span class="mono">@{user}</span></span></div>
+  <div class="ds-oauth-who">{avatar}<span>Allowing as <strong>{name}</strong></span></div>
   <ul class="ds-oauth-scopes">{scopes}</ul>
-  <p class="ds-oauth-never">{ICON_SHIELD}<span>{never}</span></p>
 </div>
 <form method="post" action="/oauth/authorize" class="ds-oauth-foot">{fields}
 <button type="submit" name="decision" value="approve" class="btn btn--primary">Allow</button>
 <button type="submit" name="decision" value="deny" class="btn ds-oauth-cancel">Cancel</button>
 </form>
-<p class="ds-oauth-fine">Allowing takes you back to <span class="mono">{back}</span>. You can disconnect {app} any time in <a href="/settings?tab=connections">Settings</a>.</p>
 </section>"#,
         name = esc(name),
-        user = esc(&who.username),
-        back = esc(&host_of(&v.redirect_uri)),
     )
 }
 
