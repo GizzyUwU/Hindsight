@@ -311,7 +311,7 @@ fn connected(v: &Viewer, grants: &[GrantRow]) -> String {
             .collect();
         let _ = write!(
             rows,
-            r#"<li class="ds-st-device" data-grant="{id}">
+            r#"<li class="ds-st-device ds-st-device--plain" data-grant="{id}">
   <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{badge}</span><span class="ds-sub">{used}</span><span class="ds-st-scopes">{scopes}</span></div>
   <div class="ds-st-device__actions"><button type="button" class="btn btn--secondary btn--sm" data-grant-revoke aria-label="Disconnect {name}">Disconnect</button></div>
   <p class="ds-st-error" data-row-error role="alert" hidden></p>
@@ -353,7 +353,7 @@ fn dev_apps(apps: &[AppRow]) -> String {
         };
         let _ = write!(
             rows,
-            r#"<li class="ds-st-device" data-app="{id}">
+            r#"<li class="ds-st-device ds-st-device--plain" data-app="{id}">
   <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{badge}</span><span class="ds-sub mono">{client}</span><span class="ds-st-scopes">{uris}</span></div>
   <div class="ds-st-device__actions">{rotate}<button type="button" class="btn btn--secondary btn--sm" data-app-delete aria-label="Delete {name}">Delete</button></div>
   <div class="ds-st-secret" data-app-secret hidden><code class="mono"></code></div>
@@ -366,16 +366,16 @@ fn dev_apps(apps: &[AppRow]) -> String {
     format!(
         r#"<section class="ds-st-group" aria-labelledby="st-devapps"><h2 id="st-devapps" class="ds-st-group__title">Your OAuth apps</h2>
   <div class="ds-card ds-card--rows">
-  <ul class="ds-st-devices">{rows}</ul>
+  <ul class="ds-st-devices" data-apps>{rows}</ul>
   <form class="ds-st-newkey" data-app-form novalidate>
     <div class="ds-st-fields">
-      <div class="ds-st-field"><label for="st-app-name">Name</label><span class="ds-st-input"><input id="st-app-name" name="name" maxlength="64" autocomplete="off" required></span></div>
+      <div class="ds-st-field"><label for="st-app-name">Name</label><span class="ds-st-input"><input id="st-app-name" name="name" maxlength="64" autocomplete="off" placeholder="My program’s site" required></span></div>
       <div class="ds-st-field"><label for="st-app-home">Homepage</label><span class="ds-st-input"><input id="st-app-home" name="homepage_url" type="url" placeholder="https://"></span></div>
-      <div class="ds-st-field ds-st-field--wide"><label for="st-app-uris">Redirect URIs, one per line</label><span class="ds-st-input ds-st-input--area"><textarea id="st-app-uris" name="redirect_uris" rows="2" placeholder="https://example.com/auth/hindsight/callback"></textarea></span></div>
+      <div class="ds-st-field ds-st-field--wide"><label for="st-app-uris">Redirect URIs, one per line</label><span class="ds-st-input ds-st-input--area"><textarea id="st-app-uris" name="redirect_uris" rows="3" placeholder="https://example.com/auth/hindsight/callback"></textarea></span></div>
     </div>
     <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary">Create app</button></div>
   </form>
-  <div class="ds-st-panel" data-app-new hidden><p class="ds-st-panel__title">Your new app</p><p class="ds-sub ds-sub--body">Copy the secret now: it won’t be shown again.</p><div class="ds-st-secret"><code class="mono" data-app-creds></code></div></div>
+  <div class="ds-st-panel" data-app-new hidden><p class="ds-st-panel__title">Your new app</p><p class="ds-sub ds-sub--body">Copy the secret now: it won’t be shown again.</p><div class="ds-st-secret"><code class="mono" data-app-creds></code><button type="button" class="btn btn--secondary btn--sm" data-copy>Copy</button></div></div>
   </div>
 </section>"#
     )
@@ -420,7 +420,7 @@ fn developer(v: &Viewer, keys: &[KeyRow]) -> String {
         };
         let _ = write!(
             rows,
-            r#"<li class="ds-st-device" data-key="{id}">
+            r#"<li class="ds-st-device ds-st-device--plain" data-key="{id}">
   <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{promoted}</span><span class="ds-sub"><span class="mono">{preview}</span> · {used} · {expires}</span><span class="ds-st-scopes">{scopes}</span></div>
   <div class="ds-st-device__actions" data-key-actions><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-open aria-label="Revoke {name}">Revoke</button></div>
   <div class="ds-st-panel" data-key-revoke hidden><p class="ds-st-panel__title">Revoke {name}?</p><p class="ds-sub ds-sub--body">Anything using it stops working straight away.</p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-key-revoke-yes>Revoke it</button><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-no>Cancel</button></div></div>

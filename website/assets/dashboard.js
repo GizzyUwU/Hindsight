@@ -638,6 +638,22 @@ function keyRow(row) {
 }
 document.querySelectorAll('[data-key]').forEach(keyRow);
 
+/** The row the server draws for a key (settings.rs, developer), for one made just now. */
+function newKeyRow(k) {
+  const days = k.expires_at ? Math.round((new Date(k.expires_at) - Date.now()) / 86400000) : null;
+  const expires = days === null ? 'Never expires' : days <= 1 ? 'Expires tomorrow' : `Expires in ${days} days`;
+  const name = esc(k.name);
+  const li = document.createElement('li');
+  li.className = 'ds-st-device ds-st-device--plain';
+  li.dataset.key = k.id;
+  li.innerHTML = `<div class="ds-st-device__text"><span class="ds-st-device__name">${name}</span><span class="ds-sub"><span class="mono">${esc(k.token_preview)}</span> · Never used · ${expires}</span><span class="ds-st-scopes">${k.scopes.map((sc) => `<span class="ds-st-pill mono">${esc(sc)}</span>`).join('')}</span></div>
+  <div class="ds-st-device__actions" data-key-actions><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-open aria-label="Revoke ${name}">Revoke</button></div>
+  <div class="ds-st-panel" data-key-revoke hidden><p class="ds-st-panel__title">Revoke ${name}?</p><p class="ds-sub ds-sub--body">Anything using it stops working straight away.</p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-key-revoke-yes>Revoke it</button><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-no>Cancel</button></div></div>
+  <p class="ds-st-error" data-row-error role="alert" hidden></p>`;
+  keyRow(li);
+  return li;
+}
+
 const keyForm = document.querySelector('[data-key-form]');
 if (keyForm) {
   const status = keyForm.querySelector('[data-status]');
@@ -653,23 +669,27 @@ if (keyForm) {
     try {
       const made = await api('POST', '/api/v1/api-keys', { name, expires_in_days: days ? Number(days) : null });
       fresh.querySelector('[data-key-token]').textContent = made.token;
+      fresh.querySelector('[data-copy]').textContent = 'Copy';
       fresh.hidden = false;
       keyForm.reset();
-      say(status, `Made “${made.key.name}”. It shows in the list next time you open this page.`, 'ok');
       document.querySelector('[data-keys-empty]')?.remove();
+      document.querySelector('[data-keys]')?.prepend(newKeyRow(made.key));
     } catch (err) {
       say(status, err.message, 'error');
     } finally {
       submit.disabled = false;
     }
   });
-  fresh?.querySelector('[data-copy]')?.addEventListener('click', async (e) => {
-    try {
-      await navigator.clipboard.writeText(fresh.querySelector('[data-key-token]').textContent);
-      e.currentTarget.textContent = 'Copied';
-    } catch { /* the key stays selectable by hand */ }
-  });
 }
+
+// "Copy" beside a key or secret that's shown once.
+document.querySelectorAll('.ds-st-secret [data-copy]').forEach((b) => b.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(b.parentElement.querySelector('code').textContent);
+    b.textContent = 'Copied';
+    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+  } catch { /* it stays selectable by hand */ }
+}));
 // ---- OAuth apps (Settings → Connections and Developer) ---------------------------------------
 
 document.querySelectorAll('[data-grant]').forEach((row) => {
@@ -688,7 +708,7 @@ document.querySelectorAll('[data-grant]').forEach((row) => {
   });
 });
 
-document.querySelectorAll('[data-app]').forEach((row) => {
+function appRow(row) {
   const error = row.querySelector('[data-row-error]');
   const fail = (err, b) => { error.textContent = err.message; error.hidden = false; b.disabled = false; };
   row.querySelector('[data-app-rotate]')?.addEventListener('click', async (e) => {
@@ -712,7 +732,22 @@ document.querySelectorAll('[data-app]').forEach((row) => {
       row.remove();
     } catch (err) { fail(err, b); }
   });
-});
+}
+document.querySelectorAll('[data-app]').forEach(appRow);
+
+/** The row the server draws for an app (settings.rs, dev_apps), for one made just now. */
+function newAppRow(a) {
+  const name = esc(a.name);
+  const li = document.createElement('li');
+  li.className = 'ds-st-device ds-st-device--plain';
+  li.dataset.app = a.id;
+  li.innerHTML = `<div class="ds-st-device__text"><span class="ds-st-device__name">${name} <span class="ds-st-pill">Unverified</span></span><span class="ds-sub mono">${esc(a.client_id)}</span><span class="ds-st-scopes">${a.redirect_uris.map((u) => `<span class="ds-st-pill mono">${esc(u)}</span>`).join('')}</span></div>
+  <div class="ds-st-device__actions">${a.confidential ? '<button type="button" class="btn btn--secondary btn--sm" data-app-rotate>New secret</button>' : ''}<button type="button" class="btn btn--secondary btn--sm" data-app-delete aria-label="Delete ${name}">Delete</button></div>
+  <div class="ds-st-secret" data-app-secret hidden><code class="mono"></code></div>
+  <p class="ds-st-error" data-row-error role="alert" hidden></p>`;
+  appRow(li);
+  return li;
+}
 
 const appForm = document.querySelector('[data-app-form]');
 if (appForm) {
@@ -734,9 +769,10 @@ if (appForm) {
       fresh.querySelector('[data-app-creds]').textContent = made.client_secret
         ? `client_id ${made.app.client_id}\nclient_secret ${made.client_secret}`
         : `client_id ${made.app.client_id}`;
+      fresh.querySelector('[data-copy]').textContent = 'Copy';
       fresh.hidden = false;
       appForm.reset();
-      say(status, `Made “${made.app.name}”. It shows in the list next time you open this page.`, 'ok');
+      document.querySelector('[data-apps]')?.prepend(newAppRow(made.app));
     } catch (err) {
       say(status, err.message, 'error');
     } finally {

@@ -1242,12 +1242,23 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 /* Settings → Developer: API keys. */
 .ds-st-scopes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .ds-st-scopes .ds-st-pill { font-size: 12px; }
-.ds-st-newkey { padding: 16px 0 8px; border-top: 1px solid var(--d-line); }
-.ds-st-secret { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+/* Keys, apps and connected apps have no icon, so their rows drop the icon's column. */
+.ds-st-device--plain { grid-template-columns: minmax(0, 1fr) auto; }
+.ds-st-device--plain > .ds-st-panel, .ds-st-device--plain > .ds-st-error, .ds-st-device--plain > .ds-st-secret { grid-column: 1 / -1; }
+@container (max-width: 560px) {
+  .ds-st-device--plain { grid-template-columns: minmax(0, 1fr); }
+  .ds-st-device--plain .ds-st-device__actions { grid-column: 1; }
+}
+.ds-st-devices:empty { display: none; }
+.ds-st-newkey { padding: 20px 0 4px; border-top: 1px solid var(--d-line); }
+/* Nothing above the form yet: no rule over it. */
+.ds-card > .ds-st-newkey:first-child, .ds-card > .ds-st-devices:empty:first-child + .ds-st-newkey { padding-top: 4px; border-top: 0; }
+.ds-st-secret { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.ds-st-secret .btn { height: auto; min-height: 40px; }
 .ds-st-secret code { flex: 1 1 260px; min-width: 0; padding: 10px 12px; border: 1px solid var(--d-line-strong); border-radius: var(--d-r-control); background: var(--d-raised); font-size: 13px; overflow-wrap: anywhere; user-select: all; }
 /* Settings → Developer: OAuth apps. */
-.ds-st-input--area { min-height: auto; padding-block: 8px; }
-.ds-st-input textarea { flex: 1; width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-family: var(--font-mono); font-size: 13px; resize: vertical; }
+.ds-st-input--area { align-items: stretch; padding-block: 12px; }
+.ds-st-input textarea { flex: 1; width: 100%; min-width: 0; min-height: 66px; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-family: var(--font-mono); font-size: 13px; line-height: 1.7; resize: vertical; }
 [data-app-creds], [data-app-secret] code { white-space: pre-wrap; }
 
 /* The OAuth consent page (/oauth/authorize). */
