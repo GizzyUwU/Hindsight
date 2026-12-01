@@ -21,18 +21,26 @@ The tray icon needs your desktop's AppIndicator support: KDE has it; on GNOME, a
 *AppIndicator and KStatusNotifierItem Support* extension.
 
 When it's done, Hindsight puts Byte the cat in your tray (the menu bar on macOS) and opens
-setup. Closing the window keeps it running in the tray.
+setup. Closing the window keeps it running in the tray. On macOS it also shows in the Dock
+while the dashboard is open.
 
 ## Setup
 
 The first time you open Hindsight, Byte takes you through a few quick screens:
 
 1. **Sign in with Hack Club.** Your browser opens; sign in there and approve the computer.
-   Until you do, time is only counted on your computer and never synced.
+   Until you do, time is only counted on your computer and never synced. If the tracker
+   doesn't start, this step says why and where its log is, with **Try again**.
 2. **Your tools.** Byte connects every agent and editor he finds (the list is below) and
    ticks each one off. If one shows a "!", hover it to see what went wrong.
-3. **About you, look and tracking, privacy.** A few settings, all of which you can change
-   later in Settings.
+3. **About you**: display name, country and time zone.
+4. **Make it yours**: the look, start at login, and which agent writes your day summaries
+   (or none).
+5. **Choose what you share**: whether your stats are public (they're private until you turn
+   this on), and whether snapshot pictures are uploaded. [privacy.md](docs/privacy.md) has
+   the details.
+
+All of it can be changed later in Settings.
 
 Setup comes back if this computer is ever signed out, and you can run it again any time from
 **Settings → Setup**.
@@ -43,7 +51,11 @@ Setup comes back if this computer is ever signed out, and you can run it again a
   records and syncs) with no window, and starts it again if it stops. Quitting from the tray
   closes the app but leaves the daemon recording; it stops when you log out.
 - **It starts when you log in**, straight into the tray. Turn that off with **Start at login**
-  in the tray menu.
+  in the tray menu or Settings → Setup.
+- **It keeps itself up to date.** A minute after it starts and every six hours, the app looks
+  for a newer release on GitHub. It downloads it in the background, checks its signature, and
+  installs it once no Hindsight window is open, then starts again in the tray. Nothing asks
+  you first.
 - **Your tools are connected**, if you have them:
   - **Claude Code**: hooks are added to `~/.claude/settings.json`. The file as it was before
     is kept next to it as `settings.json.before-hindsight`.
@@ -61,8 +73,8 @@ Setup comes back if this computer is ever signed out, and you can run it again a
   (restart Hindsight, or log out and back in). Restart Claude Code, OpenCode or your editor
   once after installing so it picks the changes up.
 
-The installer doesn't add Hindsight to your `PATH`. The dashboard's Settings page shows the
-full command for the daemon when you need it.
+The installer doesn't add Hindsight to your `PATH`. The daemon's full path for each OS is in
+the next section.
 
 ## Signing in from a terminal
 
@@ -85,8 +97,10 @@ A browser opens to approve the device. After that the daemon syncs every minute.
 
 ## Check it works
 
-- Send Claude Code a prompt, then open the dashboard: **Settings → Connections** should show
-  Claude Code as connected, and Today should start counting.
+- Send your agent a prompt, then open the dashboard: **Today** should start counting. If it
+  doesn't, **Settings → Setup → Run setup again** shows each tool with a tick or a "!".
+- **Settings → Setup** also shows whether this computer is signed in, when it last synced and
+  how many events are waiting, with **Sync now**.
 - Run the daemon's `status` (same path as `login` above) to see events arriving.
 
 Logs are in the data directory (`%LOCALAPPDATA%\hackclub\hindsight\data` on Windows,
@@ -96,6 +110,7 @@ Logs are in the data directory (`%LOCALAPPDATA%\hackclub\hindsight\data` on Wind
 - `daemon.log`: what the background daemon did
 - `connect.log`: what was connected at the last start
 - `emit.log`: problems recording a Claude Code, Codex, Cursor, Antigravity or OpenCode event
+- `update.log`: what the app's updater did
 
 ## Uninstall
 
@@ -130,10 +145,16 @@ It builds the daemon and the VS Code extension, then the app and its installer f
 example `--bundles msi`, or `--bundles deb` / `--bundles rpm` for a Linux package). On
 Fedora the libraries are `webkit2gtk4.1-devel libayatana-appindicator-gtk3-devel gtk-layer-shell-devel
 librsvg2-devel patchelf`. Build the AppImage on the oldest distribution it should run on
-(CI uses Ubuntu 22.04): it needs at least the glibc it was built with.
+(CI uses Ubuntu 24.04): it needs at least the glibc it was built with.
 
-The **Installers** workflow in GitHub Actions builds all three. Run it from the Actions
-tab, or push a `v*` tag, and download them from the run's artifacts.
+The installer's daemon signs people in at the hosted server. Add `--server <url>` to build
+one that signs in to your own (see [deploy](deploy/README.md)); a plain `cargo build` uses
+`http://localhost:8080`. With `TAURI_SIGNING_PRIVATE_KEY` set, it also makes the signed files
+the app updates itself from ([RELEASING.md](RELEASING.md)).
+
+The **Build** workflow builds the app for every OS on each push to `main` and each pull
+request. Pushing a `v*` tag runs **Installers**, which builds the signed installers and drafts
+a release with them ([RELEASING.md](RELEASING.md)).
 
 How the pieces fit:
 
