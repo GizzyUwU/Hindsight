@@ -42,6 +42,9 @@ pub struct Config {
     /// The admin panel this server passes `/admin` on to (`ADMIN_UPSTREAM`, such as
     /// `http://secrets:8090`), so it's served on this address and port; unset, no `/admin`.
     pub admin_upstream: Option<String>,
+    /// The bot that adds everyone to the Slack channels in `SLACK_CHANNELS`
+    /// (`SLACK_BOT_TOKEN`); unset, nobody is added (see [`crate::slack_channels`]).
+    pub slack_bot: Option<crate::slack_channels::SlackBot>,
 }
 
 /// `ADMIN_UPSTREAM` checked: plain `http://` to a host on the private network, no path, so
@@ -142,6 +145,10 @@ impl Config {
                 .collect(),
             admin_url: opt("ADMIN_URL").unwrap_or_else(|| "/admin".into()),
             admin_upstream: admin_upstream(opt("ADMIN_UPSTREAM"))?,
+            slack_bot: crate::slack_channels::bot_from(
+                opt("SLACK_BOT_TOKEN"),
+                opt("SLACK_CHANNELS"),
+            )?,
         })
     }
 
@@ -184,6 +191,7 @@ impl Config {
             admin_hca_ids: BTreeSet::new(),
             admin_url: "/admin".into(),
             admin_upstream: None,
+            slack_bot: None,
         }
     }
 }

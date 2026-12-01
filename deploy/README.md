@@ -45,12 +45,30 @@ In your app at <https://auth.hackclub.com> (Developer Apps), add the redirect UR
 | `HINDSIGHT_PORT`    | optional, the host port on 127.0.0.1 (default `8080`)              |
 | `ADMIN_HCA_IDS`     | optional, the admin panel's Hack Club Auth ids, comma-separated: they see an Admin link in the dashboard |
 | `ADMIN_UPSTREAM`    | optional, with the admin panel's stack running: `http://secrets:8090`, which this server serves at `/admin` on its own address |
+| `SLACK_CHANNELS`    | optional, Slack channel ids (`C0123ABCDEF`, comma-separated) everyone with a Slack account is added to, see below |
+| `SLACK_BOT_TOKEN`   | with `SLACK_CHANNELS`: the bot token (`xoxb-...`) of the app that adds them |
 
 **Deploy the stack.** The server applies its migrations on startup; its logs should end
 with `hindsight-server listening`.
 
 `POSTGRES_PASSWORD` is only read when the database volume is first created. To change it
 later, change it inside Postgres too (`ALTER USER hindsight PASSWORD '...'`).
+
+**Slack channels (optional).** The server can add everyone with a Slack account to some
+Slack channels: everyone already signed up when you turn it on, then each new person at
+their first sign-in. Each person is added once, so someone who leaves a channel stays out.
+
+1. At <https://api.slack.com/apps>, **Create New App > From a manifest**, pick the workspace
+   and paste [`slack-app-manifest.yml`](slack-app-manifest.yml). Install it (on a workspace
+   you don't run, such as Hack Club's, an admin has to approve it first) and copy the **Bot
+   User OAuth Token** (`xoxb-...`) from **OAuth & Permissions** into `SLACK_BOT_TOKEN`.
+2. Put the channels' ids in `SLACK_CHANNELS`. A channel's id is at the bottom of its details
+   in Slack. The bot joins public channels by itself; add it to a private one by hand
+   (`/invite @Hindsight` in the channel).
+
+The logs say `adding people to Slack channels` on startup, and `Slack channel invites sent`
+after each round that added someone. If Slack refuses for a whole channel (archived, the bot
+not in it, a missing scope), the log says so and that channel is tried again an hour later.
 
 ## 4. HTTPS in front
 

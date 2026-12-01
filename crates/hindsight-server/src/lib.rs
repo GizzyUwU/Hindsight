@@ -17,6 +17,7 @@ pub mod profile;
 pub mod receipts;
 pub mod rollups;
 pub mod site;
+pub mod slack_channels;
 pub mod snapshots;
 pub mod state;
 pub mod stats;

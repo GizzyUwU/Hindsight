@@ -39,6 +39,9 @@ What Hindsight records, what it uploads, who can see it, and what never leaves y
 - **From Hack Club Auth:** your Hack Club id, your Slack id and your verification status. Your
   Slack display name and picture are copied once, when the account is made; "Use Slack name
   and picture" in Settings → Connections copies them again.
+- **Slack channels.** If the server is set up with Hindsight's Slack channels, signing up adds
+  you to them, once: leave one and you won't be added back. The server keeps which channels
+  you were added to.
 - **What you set yourself:** display name, username (changeable once every 30 days), country
   and time zone, in Settings → Profile or the "About you" step of setup.
 - **Your computers.** Each signed-in computer is named after the computer's own name (the

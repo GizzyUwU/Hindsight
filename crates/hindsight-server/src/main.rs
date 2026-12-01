@@ -45,7 +45,9 @@ async fn main() -> Result<()> {
     }
 
     let addr = cfg.bind_addr;
-    let app = hindsight_server::router(AppState::new(pool, cfg)?);
+    let state = AppState::new(pool, cfg)?;
+    hindsight_server::slack_channels::spawn(&state);
+    let app = hindsight_server::router(state);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
