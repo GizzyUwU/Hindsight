@@ -29,7 +29,7 @@ pub const CLOCK_TOLERANCE: Duration = Duration::minutes(5);
 
 /// Events loaded from before a span, so agent runs that started earlier are complete. It is
 /// also how far back a new event can change credit (by ending a run that began earlier).
-const LOOKBEHIND: Duration = Duration::hours(6);
+pub const LOOKBEHIND: Duration = Duration::hours(6);
 /// Events loaded from after a span: run endings and Watching confirmations.
 const LOOKAHEAD: Duration = Duration::hours(1);
 /// How far forward a new event can change credit: its attention window, the agent run it

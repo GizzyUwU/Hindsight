@@ -27,7 +27,8 @@ use crate::error::AppResult;
 use crate::profile::Profile;
 use crate::state::AppState;
 use model::{Model, Range, Unit, SPAN_DAYS};
-use text::{add_days, esc, midnight};
+use text::{add_days, midnight};
+pub use text::{esc, url_part};
 use views::{Sort, Viewer};
 
 /// The cookie holding the viewer's IANA time zone.
@@ -77,6 +78,8 @@ pub struct PageQuery {
     back: Option<i64>,
     view: Option<String>,
     project: Option<String>,
+    /// Settings → OAuth apps: `new`, or an app's id for its own page.
+    app: Option<String>,
     /// `rows`: only the project table, for the live search.
     part: Option<String>,
     /// Usage: `off` leaves cache reads and writes out of the token counts.
@@ -235,7 +238,7 @@ async fn page(
     headers: &HeaderMap,
     tab: Tab,
     title: Option<&str>,
-    settings_tab: settings::SettingsTab,
+    open: settings::Open,
     draw: impl FnOnce(&Model, &Viewer) -> String,
 ) -> AppResult<Option<Response>> {
     let Some(user_id) = signed_in(s, session).await? else {
@@ -243,11 +246,19 @@ async fn page(
     };
     let profile = crate::profile::load(s, user_id).await?;
     let tz = day_zone(s, &profile, headers).await;
-    let devices = if tab == Tab::Settings {
-        crate::profile::device_list(&s.pool, user_id, None).await?
-    } else {
-        Vec::new()
-    };
+    let mut data = settings::SettingsData::default();
+    if tab == Tab::Settings {
+        data.devices = crate::profile::device_list(&s.pool, user_id, None).await?;
+        if open.tab == settings::SettingsTab::Keys {
+            data.keys = crate::apikeys::list_for(&s.pool, user_id).await?;
+        }
+        if open.tab == settings::SettingsTab::Apps {
+            data.apps = crate::oauth::apps_of(&s.pool, user_id).await?;
+        }
+        if open.tab == settings::SettingsTab::Connections {
+            data.grants = crate::oauth::grants_of(&s.pool, user_id).await?;
+        }
+    }
     let (status, viewer, body) = match load(s, user_id, profile.clone(), tz, tab).await {
         Ok((viewer, Some(m))) => {
             let body = if m.is_empty() && tab != Tab::Settings {
@@ -258,7 +269,7 @@ async fn page(
             (StatusCode::OK, viewer, body)
         }
         Ok((viewer, None)) => {
-            let body = settings::page(&viewer, &devices, settings_tab);
+            let body = settings::page(&viewer, &data, open);
             (StatusCode::OK, viewer, body)
         }
         Err(e) => {
@@ -369,8 +380,8 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
 // The tabs' icons, left of their names: Lucide's house, calendar-days, folder-git-2, chart-column-big,
 // scroll-text and camera (lucide.dev, v1.82.0, ISC licence), the same as the desktop app's sidebar.
 const ICON_HOME: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>"#;
-const ICON_TODAY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></svg>"#;
-const ICON_PROJECTS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></svg>"#;
+pub const ICON_TODAY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></svg>"#;
+pub const ICON_PROJECTS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></svg>"#;
 const ICON_USAGE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 13H7"/><path d="M19 9h-4"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/><rect x="15" y="5" width="4" height="12" rx="1"/><rect x="7" y="8" width="4" height="9" rx="1"/></svg>"#;
 const ICON_RECAPS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></svg>"#;
 const ICON_SNAPSHOTS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></svg>"#;
@@ -385,6 +396,50 @@ const TZ_SCRIPT: &str = "try{var z=Intl.DateTimeFormat().resolvedOptions().timeZ
 /// Settings > Appearance, kept in this browser under the same key as the app: html[data-theme]
 /// is `light` or `dark` before the first paint, "System" resolved from the browser. The admin
 /// panel (Hindsight-Secrets) runs this same script, so it follows the choice made here.
+/// A page of its own outside the dashboard (the OAuth consent page): the dashboard's head,
+/// fonts and theme, the brand in the corner and one centred column.
+pub fn solo_page(title: &str, body: &str) -> String {
+    let system_css = crate::site::versioned("assets/system.css");
+    let dashboard_css = crate::site::versioned("assets/dashboard.css");
+    format!(
+        r##"<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-buttons="solid">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{title} · Hindsight</title>
+<meta name="robots" content="noindex">
+<meta name="referrer" content="same-origin">
+<link rel="icon" href="/img/byte-wave.png" type="image/png">
+<script>{THEME_SCRIPT}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{system_css}">
+<style>
+:root {{
+  --p-bg: #ffffff; --p-surface: #f4f4f4; --p-ink: #111111; --p-muted: #6b6b6b;
+  --p-accent: #1a4be0; --p-accent-ink: #ffffff; --p-action: #1a4be0; --p-action-ink: #ffffff;
+  --font-display: "Geist", system-ui, sans-serif;
+  --font-text: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+}}
+</style>
+<link rel="stylesheet" href="{dashboard_css}">
+</head>
+<body>
+<div class="dash dash--solo">
+  <header class="ds-solo-top"><a class="ds-brand" href="/"><img src="/img/byte-wave.png" alt="" width="38" height="36"><span>Hindsight</span></a></header>
+  <main class="ds-solo">{body}</main>
+</div>
+</body>
+</html>
+"##,
+        title = esc(title),
+    )
+}
+
 pub const THEME_SCRIPT: &str = "try{var t=localStorage.getItem('hs-theme');if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}";
 
 // ---- routes -----------------------------------------------------------------------------------
@@ -405,7 +460,7 @@ pub async fn home(
         &headers,
         Tab::Home,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, v| views::home(m, v, range),
     )
     .await?;
@@ -432,7 +487,7 @@ pub async fn today(
         &headers,
         Tab::Today,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         views::today,
     )
     .await?;
@@ -468,7 +523,7 @@ pub async fn projects(
         &headers,
         Tab::Projects,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| views::projects(m, sort, &query),
     )
     .await?;
@@ -484,17 +539,48 @@ pub async fn project(
     Query(q): Query<PageQuery>,
 ) -> AppResult<Response> {
     let range = Range::parse(q.range.as_deref()).unwrap_or(Range::Month);
+    let shipped = match signed_in(&s, session).await? {
+        Some(user) => crate::claims::shipped(&s.pool, user, &name).await?,
+        None => Vec::new(),
+    };
     let page = page(
         &s,
         session,
         &headers,
         Tab::Projects,
         Some(&name),
-        settings::SettingsTab::Profile,
-        |m, _| views::project(m, &name, range),
+        settings::SettingsTab::Profile.into(),
+        |m, _| {
+            format!(
+                "{}{}",
+                views::project(m, &name, range),
+                shipped_html(&shipped)
+            )
+        },
     )
     .await?;
     Ok(page.unwrap_or_else(|| sign_in(&uri)))
+}
+
+/// "Shipped to Summer of Making with 12h 30m", for each claim on this project.
+fn shipped_html(ships: &[crate::claims::Shipped]) -> String {
+    if ships.is_empty() {
+        return String::new();
+    }
+    let rows: String = ships
+        .iter()
+        .map(|c| {
+            format!(
+                r#"<li class="ds-st-access"><span class="ds-st-access__what">Shipped to {} with {}</span><span class="ds-sub">{}</span></li>"#,
+                esc(&c.program),
+                text::dur(c.effort_s.max(0) as f64),
+                c.created_at.format("%-d %B %Y"),
+            )
+        })
+        .collect();
+    format!(
+        r#"<section class="ds-section" aria-labelledby="ships"><h2 id="ships" class="ds-st-group__title">Ships</h2><div class="ds-card ds-card--rows"><ul class="ds-st-accesslist">{rows}</ul></div></section>"#
+    )
 }
 
 /// `GET /usage`: agent tokens and what they'd cost, by model, agent, project and day.
@@ -516,7 +602,7 @@ pub async fn usage(
         &headers,
         Tab::Usage,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| usage::page(m, choice),
     )
     .await?;
@@ -546,7 +632,7 @@ pub async fn recaps(
         &headers,
         Tab::Recaps,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| views::recaps_page(m, unit, back),
     )
     .await?;
@@ -568,7 +654,7 @@ pub async fn snapshots(
         &headers,
         Tab::Snapshots,
         None,
-        settings::SettingsTab::Profile,
+        settings::SettingsTab::Profile.into(),
         |m, _| views::snapshots_page(m, by_project, project.as_deref()),
     )
     .await?;
@@ -582,8 +668,11 @@ pub async fn settings(
     uri: Uri,
     Query(q): Query<PageQuery>,
 ) -> AppResult<Response> {
-    let tab = settings::SettingsTab::parse(q.tab.as_deref());
-    let page = page(&s, session, &headers, Tab::Settings, None, tab, |_, _| {
+    let open = settings::Open {
+        tab: settings::SettingsTab::parse(q.tab.as_deref()),
+        app: settings::AppView::parse(q.app.as_deref()),
+    };
+    let page = page(&s, session, &headers, Tab::Settings, None, open, |_, _| {
         String::new()
     })
     .await?;
@@ -593,6 +682,15 @@ pub async fn settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_consent_page_lets_its_own_form_say_where_it_came_from() {
+        // Under no-referrer a browser posts the Allow form with `Origin: null`, and
+        // oauth::decide refuses anything that isn't from this site's own page.
+        let page = solo_page("Connect an app", "");
+        assert!(page.contains(r#"<meta name="referrer" content="same-origin">"#));
+        assert!(!page.contains("no-referrer"));
+    }
 
     #[test]
     fn signing_in_comes_back_to_the_page() {

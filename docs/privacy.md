@@ -15,6 +15,8 @@ What Hindsight records, what it uploads, who can see it, and what never leaves y
   questions and your notes.
 - **Your stats are private unless you make them public.** They're private until you do.
 - **Hindsight's reviewers can look at flagged activity.** See [Who can see it](#who-can-see-it).
+- **Hack Club reviewers can see your tracked time, never your words.** YSWS programs check
+  the hours you ship. See [Who can see it](#who-can-see-it).
 
 ## Who can see it
 
@@ -33,12 +35,48 @@ What Hindsight records, what it uploads, who can see it, and what never leaves y
   review, showing an answer and every decision are written to an audit log. Reviewers may
   message you on Slack about a review, and keep that conversation. Snapshot pictures are not
   part of a review.
+- **Hack Club reviewers can see your tracked time.** YSWS programs and the review tools
+  they use (Sidekick, Ari) read Hindsight with API keys that a Hindsight admin promoted, like
+  Hackatime's admin keys, to check the hours you ship. Those keys can see your projects,
+  credited time, spans and commits (see [review-api.md](review-api.md) for exactly what),
+  for every account, including one on hold (marked as held). Never your answers to Byte,
+  your notes, snapshot pictures, day summaries or dashboard settings.
+- **What a promoted key can read** (the Review API, `/api/review/v1`), each part needing
+  its own scope: finding your account by email, Hack Club id, Slack id or username (an email
+  only ever travels in a request body, never a URL); your projects and credited time per
+  project and window; your work sessions, time per day or hour, and commit markers (time,
+  project, branch, abbreviated hash, line counts); whether your account is held and how many
+  review flags it has by category, never what they found; and, for the fraud team only,
+  your event timeline: each event's kind, time, project, tool, app and counts, never any
+  text, branch or hash. Every read about you is logged with which key made it, what it
+  asked for (projects and window, never an email) and when, for Hindsight's admins.
+- **Apps you connect with "Sign in with Hindsight"** (OAuth) see only what you allowed on
+  the consent page: your username, display name and picture (`profile`), your email
+  (`email`), your projects with their totals (`projects:read`), and your time, work
+  sessions and time per day (`time:read`). The page says when Hindsight hasn't checked who
+  runs an app. Disconnect an app in Settings → Connections and its tokens stop working.
+  Only blake3 hashes of app secrets, codes and tokens are kept. A picture an app's maker
+  uploads for it is public: anyone who opens its sign-in link sees it. An app a Hindsight admin
+  verified can also be allowed to review other people's time (`admin`), with the same
+  limits as a promoted key.
+- **Claims.** When a program records a ship with a promoted key, the server keeps a frozen
+  copy of the time it read then (the same figures as above, for the projects and window of
+  the ship), each of your devices' newest batch number and hash, the hours you claimed and
+  the program's own id for the ship, signed with the server's key so nobody can change it
+  later. You see each one on the project's page ("Shipped to … with 12h 30m").
 
 ## Your account
 
 - **From Hack Club Auth:** your Hack Club id, your Slack id and your verification status. Your
   Slack display name and picture are copied once, when the account is made; "Use Slack name
   and picture" in Settings → Connections copies them again.
+- **Your email is stored, never shown publicly.** When you sign in on the website, the server
+  copies the email on your Hack Club account (it asks Hack Club Auth for the `email` scope)
+  so Hack Club reviewers can find your account, the way they find it on Hackatime. It is
+  never in your public stats or profile; you can see it in Settings, under your profile.
+  Signing in from the app doesn't refresh it, so it updates at your next website sign-in. One
+  account holds an address at a time: if another account signs in with it, the newer
+  sign-in keeps it.
 - **Slack channels.** If the server is set up with Hindsight's Slack channels, signing up adds
   you to them, once: leave one and you won't be added back. The server keeps which channels
   you were added to.
@@ -50,6 +88,10 @@ What Hindsight records, what it uploads, who can see it, and what never leaves y
 - **Dashboard settings** go up with the rest so every computer shows the same: your AI
   subscriptions per month (for the Usage tab), day summaries on or off, snapshot picture
   uploads on or off. Which agent writes your summaries stays on that computer.
+- **API keys.** Keys you make in Settings → API keys read only your own data. Only a
+  blake3 hash of each is kept (and a short preview); the key is shown to you once. The
+  server records when each key was last used (at most once a minute), and every change to a
+  key's scopes, with who made it.
 
 ## What each part records
 

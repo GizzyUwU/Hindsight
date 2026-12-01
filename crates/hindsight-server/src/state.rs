@@ -35,6 +35,10 @@ pub struct AppState {
     /// Slack names and pictures by Slack ID, with when each was looked up, so drawing a
     /// dashboard page doesn't wait on Slack every time.
     pub slack: Arc<crate::auth::SlackCache>,
+    /// Requests per key or token, for [`crate::auth::ApiAuth`].
+    pub api_rate: Arc<crate::ratelimit::RateLimiter>,
+    /// Signs claims (see [`crate::claims`]).
+    pub claim_key: Arc<ed25519_dalek::SigningKey>,
     /// Wakes the Slack channel bot ([`crate::slack_channels`]) when someone signs in.
     pub slack_invites: Arc<tokio::sync::Notify>,
 }
@@ -58,6 +62,7 @@ impl AppState {
     pub fn new(pool: PgPool, cfg: Config) -> anyhow::Result<Self> {
         let key = derive_cookie_key(&cfg.session_secret);
         let receipt_key = hindsight_core::receipt::key(&cfg.session_secret);
+        let claim_key = Arc::new(crate::claims::signing_key(&cfg.claim_signing_key)?);
         let (events, _) = broadcast::channel(256);
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
@@ -71,6 +76,8 @@ impl AppState {
             events,
             http,
             slack: Arc::default(),
+            api_rate: Arc::default(),
+            claim_key,
             slack_invites: Arc::default(),
         })
     }

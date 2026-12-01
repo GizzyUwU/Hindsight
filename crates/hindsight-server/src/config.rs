@@ -42,6 +42,9 @@ pub struct Config {
     /// The admin panel this server passes `/admin` on to (`ADMIN_UPSTREAM`, such as
     /// `http://secrets:8090`), so it's served on this address and port; unset, no `/admin`.
     pub admin_upstream: Option<String>,
+    /// Signs claims (`CLAIM_SIGNING_KEY`, 64 hex characters: an ed25519 seed). Unset, it is
+    /// derived from `SESSION_SECRET`, like the receipt key, so it survives restarts.
+    pub claim_signing_key: String,
     /// The bot that adds everyone to the Slack channels in `SLACK_CHANNELS`
     /// (`SLACK_BOT_TOKEN`); unset, nobody is added (see [`crate::slack_channels`]).
     pub slack_bot: Option<crate::slack_channels::SlackBot>,
@@ -110,6 +113,18 @@ impl Config {
             }
         };
 
+        let claim_signing_key = match opt("CLAIM_SIGNING_KEY") {
+            Some(k) => {
+                crate::claims::signing_key(&k).context("CLAIM_SIGNING_KEY")?;
+                k
+            }
+            None => {
+                let mut h = blake3::Hasher::new_derive_key("hindsight-server claim signing key v1");
+                h.update(session_secret.as_bytes());
+                h.finalize().to_hex().to_string()
+            }
+        };
+
         let attention_window_s = seconds(
             "ATTENTION_WINDOW_SECONDS",
             DEFAULT_WINDOW_SECS,
@@ -145,6 +160,7 @@ impl Config {
                 .collect(),
             admin_url: opt("ADMIN_URL").unwrap_or_else(|| "/admin".into()),
             admin_upstream: admin_upstream(opt("ADMIN_UPSTREAM"))?,
+            claim_signing_key,
             slack_bot: crate::slack_channels::bot_from(
                 opt("SLACK_BOT_TOKEN"),
                 opt("SLACK_CHANNELS"),
@@ -191,6 +207,7 @@ impl Config {
             admin_hca_ids: BTreeSet::new(),
             admin_url: "/admin".into(),
             admin_upstream: None,
+            claim_signing_key: "42".repeat(32),
             slack_bot: None,
         }
     }

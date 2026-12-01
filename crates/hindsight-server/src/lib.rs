@@ -1,9 +1,11 @@
 //! Hindsight central API.
 
 pub mod admin_proxy;
+pub mod apikeys;
 pub mod auth;
 pub mod batches;
 pub mod checkins;
+pub mod claims;
 pub mod config;
 pub mod credit;
 pub mod dashboard;
@@ -13,14 +15,19 @@ pub mod evidence;
 pub mod extras;
 pub mod health;
 pub mod history;
+pub mod my;
+pub mod oauth;
 pub mod profile;
+pub mod ratelimit;
 pub mod receipts;
+pub mod review;
 pub mod rollups;
 pub mod site;
 pub mod slack_channels;
 pub mod snapshots;
 pub mod state;
 pub mod stats;
+pub mod timedata;
 pub mod ws;
 
 use axum::extract::DefaultBodyLimit;
@@ -52,6 +59,43 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/me", get(profile::get).patch(profile::patch))
         .route("/api/v1/me/slack", post(profile::refresh_slack))
         .route("/api/v1/devices", get(profile::devices))
+        .route("/api/v1/api-keys", get(apikeys::list).post(apikeys::create))
+        .route("/api/v1/api-keys/{id}", delete(apikeys::revoke))
+        // Your own data, for your API keys and the apps you connected.
+        .route("/api/v1/my/projects", get(my::projects))
+        .route("/api/v1/my/time", get(my::time))
+        .route("/api/v1/my/spans", get(my::spans))
+        .route("/api/v1/my/days", get(my::days))
+        // Hindsight as an OAuth provider (see docs/oauth.md).
+        .route(
+            "/oauth/authorize",
+            get(oauth::authorize).post(oauth::decide),
+        )
+        .route("/oauth/token", post(oauth::token))
+        .route("/oauth/revoke", post(oauth::revoke))
+        .route("/oauth/userinfo", get(oauth::userinfo))
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::metadata),
+        )
+        .route(
+            "/api/v1/oauth/apps",
+            get(oauth::list_apps).post(oauth::create_app),
+        )
+        .route(
+            "/api/v1/oauth/apps/{id}",
+            delete(oauth::delete_app).patch(oauth::edit_app),
+        )
+        .route("/api/v1/oauth/apps/{id}/secret", post(oauth::rotate_secret))
+        .route(
+            "/api/v1/oauth/apps/{id}/logo",
+            put(oauth::put_logo)
+                .delete(oauth::delete_logo)
+                .layer(DefaultBodyLimit::max(oauth::MAX_LOGO_BYTES)),
+        )
+        .route("/oauth/apps/{client_id}/logo", get(oauth::logo))
+        .route("/api/v1/oauth/grants", get(oauth::list_grants))
+        .route("/api/v1/oauth/grants/{id}", delete(oauth::revoke_grant))
         .route(
             "/api/v1/devices/{id}",
             patch(profile::rename_device).delete(profile::revoke_device),
@@ -87,6 +131,19 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(snapshots::MAX_FULL_BYTES)),
         )
         .route("/api/v1/users/{username}/stats", get(stats::stats))
+        // The Review API, for keys an admin promoted (see docs/review-api.md).
+        .route("/api/review/v1/check", get(review::check))
+        .route("/api/review/v1/users/lookup", post(review::lookup))
+        .route("/api/review/v1/users/{id}/projects", get(review::projects))
+        .route("/api/review/v1/users/{id}/time", get(review::time))
+        .route("/api/review/v1/users/{id}/spans", get(review::spans))
+        .route("/api/review/v1/users/{id}/days", get(review::days))
+        .route("/api/review/v1/users/{id}/commits", get(review::commits))
+        .route("/api/review/v1/users/{id}/flags", get(review::flags))
+        .route("/api/review/v1/users/{id}/timeline", get(review::timeline))
+        .route("/api/review/v1/claims", post(claims::create))
+        .route("/api/review/v1/claims/{id}", get(claims::get))
+        .route("/.well-known/hindsight-claims.pub", get(claims::public_key))
         .route("/ws", get(ws::ws))
         // The dashboard, a page per tab; signed out, `/` is the landing page.
         .route("/", get(dashboard::home))

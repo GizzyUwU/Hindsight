@@ -515,6 +515,288 @@ pub struct ExtrasRequest {
     pub settings: DashboardSettings,
 }
 
+// ---------------------------------------------------------------------------
+// Review API (`/api/review/v1`) and your own data (`/api/v1/my/*`). See docs/review-api.md.
+// Times are UTC; durations are whole seconds.
+// ---------------------------------------------------------------------------
+
+/// Credited time, from the server's own `credited_minutes`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeFigures {
+    pub hands_on_s: u64,
+    pub watching_s: u64,
+    /// Hands-on plus Watching: what counts.
+    pub effort_s: u64,
+    /// Shown, never counted.
+    pub unattended_s: u64,
+    pub checkins: u64,
+}
+
+impl TimeFigures {
+    pub fn new(hands_on_s: u64, watching_s: u64, unattended_s: u64, checkins: u64) -> Self {
+        TimeFigures {
+            hands_on_s,
+            watching_s,
+            effort_s: hands_on_s + watching_s,
+            unattended_s,
+            checkins,
+        }
+    }
+
+    pub fn add(&mut self, o: &TimeFigures) {
+        *self = TimeFigures::new(
+            self.hands_on_s + o.hands_on_s,
+            self.watching_s + o.watching_s,
+            self.unattended_s + o.unattended_s,
+            self.checkins + o.checkins,
+        );
+    }
+}
+
+/// Agent-written lines checked a week later, and how many were still in the repo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptFigures {
+    pub checked: u64,
+    pub kept: u64,
+    /// `kept` as a share of `checked`, 0-100; none before anything was checked.
+    pub pct: Option<u64>,
+}
+
+/// How the work went, from the rollups of whole UTC days touching the window (the same
+/// numbers the dashboard shows). Shown next to the time; none of it changes the time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkFigures {
+    /// Of the lines commits added to code files, the share typed by hand, 0-100; none when
+    /// no commit counted lines.
+    pub code_by_you_pct: Option<u64>,
+    pub lines_typed: u64,
+    pub lines_not_typed: u64,
+    pub rework_rounds: u64,
+    pub failures_steered: u64,
+    pub ai_code_kept: KeptFigures,
+    /// Estimated seconds of effort per language.
+    pub languages: std::collections::BTreeMap<String, u64>,
+    pub commits: u64,
+}
+
+/// One project's figures in a [`TimeReport`]. `name` is spelled as the caller asked for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectTime {
+    pub name: String,
+    /// Whether the user has a project by that name (matched ignoring case).
+    pub found: bool,
+    #[serde(flatten)]
+    pub time: TimeFigures,
+    #[serde(flatten)]
+    pub work: WorkFigures,
+}
+
+/// Totals over the projects in a [`TimeReport`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeTotals {
+    #[serde(flatten)]
+    pub time: TimeFigures,
+    #[serde(flatten)]
+    pub work: WorkFigures,
+}
+
+/// `GET /users/{id}/time` and `GET /api/v1/my/time`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeReport {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    /// The crediting rules the time was computed with.
+    pub rules_version: String,
+    /// When the newest minute in the window was computed; none when it has no time.
+    pub computed_at: Option<DateTime<Utc>>,
+    /// True once every device of the user has an upload receipt late enough that no event
+    /// can still change the window's time (see docs/review-api.md).
+    #[serde(rename = "final")]
+    pub is_final: bool,
+    pub total: TimeTotals,
+    pub projects: Vec<ProjectTime>,
+}
+
+/// A project in `GET /users/{id}/projects` (all time).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    /// None for time with no project.
+    pub name: Option<String>,
+    pub repo_url: Option<String>,
+    pub first_minute: DateTime<Utc>,
+    pub last_minute: DateTime<Utc>,
+    #[serde(flatten)]
+    pub time: TimeFigures,
+}
+
+/// Contiguous credited minutes of one project, named like Hackatime's spans.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub start_time: DateTime<Utc>,
+    pub end_time: DateTime<Utc>,
+    /// Credited seconds inside the span (Hands-on plus Watching).
+    pub duration: u64,
+    pub hands_on_s: u64,
+    pub watching_s: u64,
+    pub project: Option<String>,
+}
+
+/// One project's time in a [`TimeBucket`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BucketProject {
+    pub name: Option<String>,
+    #[serde(flatten)]
+    pub time: TimeFigures,
+}
+
+/// A day or an hour of time, in `GET /users/{id}/days`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeBucket {
+    /// `YYYY-MM-DD`, or `YYYY-MM-DDTHH:00` for hours, in the zone asked for.
+    pub date: String,
+    pub start: DateTime<Utc>,
+    pub total: TimeFigures,
+    pub projects: Vec<BucketProject>,
+}
+
+/// A commit marker: never its message or diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitMarker {
+    pub time: DateTime<Utc>,
+    pub project: Option<String>,
+    pub branch: Option<String>,
+    /// Abbreviated hash.
+    pub hash: Option<String>,
+    pub files_changed: Option<u32>,
+    pub lines_added: Option<u32>,
+    pub lines_removed: Option<u32>,
+    /// Added lines typed by hand in an editor with the Hindsight extension.
+    pub lines_typed: Option<u32>,
+    /// Made by an agent (from inside Claude Code, Codex...).
+    pub by_agent: bool,
+}
+
+/// An account, as `POST /users/lookup` finds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewUser {
+    pub id: Uuid,
+    pub username: String,
+    pub hca_id: String,
+    pub slack_id: Option<String>,
+    pub timezone: Option<String>,
+    pub created_at: DateTime<Utc>,
+    /// Computers signed in now.
+    pub devices: u64,
+    /// Where events came from in the last 90 days (`claude_code`, `editor`, `codex`...).
+    pub tools_seen: Vec<String>,
+    /// None when this server has no review panel.
+    pub open_flag_count: Option<u64>,
+}
+
+/// `GET /users/{id}/flags`: counts by category, never the checks behind them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagSummary {
+    pub open: std::collections::BTreeMap<String, u64>,
+    pub resolved: std::collections::BTreeMap<String, u64>,
+}
+
+/// One event in `GET /users/{id}/timeline`: what happened and how much, never any text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineEvent {
+    pub id: Uuid,
+    pub time: DateTime<Utc>,
+    /// The event kind (`prompt_submitted`, `tool_used`...).
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Where it came from (`claude_code`, `editor`, `codex`...).
+    pub tool: String,
+    /// The source is a coding agent.
+    pub agent: bool,
+    /// The app in focus, from a fixed list (`VS Code`, `Terminal`...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_len: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_permille: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_keys: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines_added: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines_removed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_changed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines_typed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_failed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupts: Option<u32>,
+    /// `question`, `note` or `snapshot`, for check-ins: never what was written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkin_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_len: Option<u32>,
+}
+
+/// A serde unit enum's name (`prompt_submitted`), or empty.
+fn snake_name<T: Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+impl TimelineEvent {
+    /// The parts of `e` a reviewer may see. Built field by field, so a field added to
+    /// [`crate::event::EventMeta`] later never shows up here by accident.
+    pub fn from_event(e: &Event) -> Self {
+        let tool = match &e.source {
+            crate::event::Source::Other(name) => name.clone(),
+            s => snake_name(s),
+        };
+        let m = &e.meta;
+        TimelineEvent {
+            id: e.id,
+            time: e.ts,
+            kind: snake_name(&e.kind),
+            agent: e.source.is_agent(),
+            tool,
+            app: m.app.clone(),
+            project: e.project.clone(),
+            tool_name: m.tool_name.clone(),
+            language: m.language.clone(),
+            text_len: m.text_len,
+            typed_permille: m.typed_permille,
+            deleted_keys: m.deleted_keys,
+            lines_added: m.lines_added,
+            lines_removed: m.lines_removed,
+            files_changed: m.files_changed,
+            lines_typed: m.typed_lines,
+            duration_ms: m.duration_ms,
+            tool_failed: m.tool_failed,
+            interrupts: m.interrupts,
+            checkin_kind: m.checkin_kind.map(|k| snake_name(&k)),
+            model: m.model.clone(),
+            output_tokens: m.output_tokens,
+            reply_len: m.reply_len,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,5 +870,47 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s, r#"{"error":"slow_down"}"#);
+    }
+
+    #[test]
+    fn a_timeline_event_never_carries_text_or_hashes() {
+        use crate::event::{CheckinKind, EventKind, Source};
+        let mut e = Event::new(Utc::now(), Source::Desktop, EventKind::CheckinAnswered)
+            .with_project(Some("hindsight".into()));
+        e.meta.checkin_kind = Some(CheckinKind::Note);
+        e.meta.checkin_text = Some("my secret note".into());
+        e.meta.content_hash = Some("ab".repeat(32));
+        e.meta.git_branch = Some("secret-branch".into());
+        e.meta.text_len = Some(14);
+        let json = serde_json::to_string(&TimelineEvent::from_event(&e)).unwrap();
+        assert!(!json.contains("secret"), "{json}");
+        assert!(!json.contains(&"ab".repeat(32)), "{json}");
+        assert!(json.contains(r#""type":"checkin_answered""#), "{json}");
+        assert!(json.contains(r#""checkin_kind":"note""#), "{json}");
+        assert!(json.contains(r#""tool":"desktop""#), "{json}");
+
+        let codex = Event::new(Utc::now(), Source::codex(), EventKind::ToolUsed);
+        let t = TimelineEvent::from_event(&codex);
+        assert_eq!((t.tool.as_str(), t.agent), ("codex", true));
+    }
+
+    #[test]
+    fn time_figures_add_up_effort() {
+        let mut a = TimeFigures::new(60, 30, 10, 1);
+        assert_eq!(a.effort_s, 90);
+        a.add(&TimeFigures::new(1, 2, 3, 4));
+        assert_eq!(a, TimeFigures::new(61, 32, 13, 5));
+        let json = serde_json::to_value(TimeReport {
+            start: Utc::now(),
+            end: Utc::now(),
+            rules_version: "v".into(),
+            computed_at: None,
+            is_final: true,
+            total: TimeTotals::default(),
+            projects: vec![],
+        })
+        .unwrap();
+        assert_eq!(json["final"], true);
+        assert_eq!(json["total"]["effort_s"], 0);
     }
 }

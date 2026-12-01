@@ -22,7 +22,8 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
 /// Scopes requested from Hack Club Auth. `openid` is required to receive `sub`.
-pub const SCOPES: &str = "openid profile slack_id verification_status";
+/// `email` lets Hack Club reviewers find the account by its address (see `migrations/0013`).
+pub const SCOPES: &str = "openid profile email slack_id verification_status";
 
 const SESSION_COOKIE: &str = "hs_session";
 const STATE_COOKIE: &str = "hs_oauth_state";
@@ -56,9 +57,9 @@ fn cookie(
         .build()
 }
 
-/// Only allow same-site relative redirects.
+/// Only allow same-site relative redirects. Long enough for an OAuth authorize request.
 pub fn safe_return_to(s: &str) -> String {
-    if s.starts_with('/') && !s.starts_with("//") && !s.contains('\\') && s.len() < 512 {
+    if s.starts_with('/') && !s.starts_with("//") && !s.contains('\\') && s.len() < 2048 {
         s.to_string()
     } else {
         "/".to_string()
@@ -240,6 +241,147 @@ impl FromRequestParts<AppState> for UserAuth {
     }
 }
 
+/// What authenticated an [`ApiAuth`] request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credential {
+    /// A row of `api_keys`.
+    ApiKey(Uuid),
+    /// A row of `oauth_tokens`.
+    OAuth(Uuid),
+}
+
+impl Credential {
+    pub fn id(self) -> Uuid {
+        match self {
+            Credential::ApiKey(id) | Credential::OAuth(id) => id,
+        }
+    }
+}
+
+/// Another program calling with `Authorization: Bearer <key>`: an API key (`hsk_`) made in
+/// Settings, or an OAuth access token (`hso_`) a user granted an app. Revoked and expired
+/// ones are refused, and each one gets [`crate::ratelimit::PER_MINUTE`] requests a minute.
+///
+/// While the owner's account is held, elevated scopes stop working (the key stays as it is).
+#[derive(Debug, Clone)]
+pub struct ApiAuth {
+    pub credential: Credential,
+    /// The key's owner, or the user who granted the token.
+    pub user_id: Uuid,
+    pub username: String,
+    /// The key's name, or the app's.
+    pub name: String,
+    pub scopes: Vec<String>,
+    /// The owner's account is held.
+    pub held: bool,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl ApiAuth {
+    /// Whether the credential holds `scope`, and can use it now.
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|s| s == scope) && !(self.held && crate::apikeys::is_elevated(scope))
+    }
+
+    /// 403 naming `scope` unless [`Self::has_scope`].
+    pub fn require(&self, scope: &str) -> AppResult<()> {
+        self.require_any(&[scope])
+    }
+
+    /// 403 naming the scopes unless the credential has one of them.
+    pub fn require_any(&self, scopes: &[&str]) -> AppResult<()> {
+        if scopes.iter().any(|s| self.has_scope(s)) {
+            return Ok(());
+        }
+        let named = scopes
+            .iter()
+            .map(|s| format!("`{s}`"))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        if self.held && scopes.iter().any(|s| self.scopes.iter().any(|h| h == s)) {
+            return Err(AppError::forbidden(format!(
+                "{named} is paused while this key's owner is on hold"
+            )));
+        }
+        Err(AppError::forbidden(format!(
+            "this key needs the {named} scope"
+        )))
+    }
+}
+
+/// How often `last_used_at` is written, at most.
+const LAST_USED_EVERY: chrono::Duration = chrono::Duration::minutes(1);
+
+impl FromRequestParts<AppState> for ApiAuth {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let token = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| AppError::unauthorized("missing API key"))?;
+        let auth = if token.starts_with(crate::apikeys::KEY_PREFIX) {
+            api_key(&state.pool, token).await?
+        } else if token.starts_with(crate::oauth::ACCESS_PREFIX) {
+            crate::oauth::access_token(&state.pool, token).await?
+        } else {
+            None
+        }
+        .ok_or_else(|| AppError::unauthorized("invalid, expired or revoked API key"))?;
+        state
+            .api_rate
+            .check(auth.credential.id(), std::time::Instant::now())
+            .map_err(AppError::too_many_requests)?;
+        Ok(auth)
+    }
+}
+
+/// The working API key `token`, marking it used.
+async fn api_key(pool: &PgPool, token: &str) -> AppResult<Option<ApiAuth>> {
+    type Row = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Vec<String>,
+        bool,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT k.id, k.user_id, u.username, k.name, k.scopes, u.held_at IS NOT NULL,
+                k.expires_at, k.last_used_at
+         FROM api_keys k JOIN users u ON u.id = k.user_id
+         WHERE k.token_hash = $1 AND k.revoked_at IS NULL
+           AND (k.expires_at IS NULL OR k.expires_at > now())",
+    )
+    .bind(hash_token(token))
+    .fetch_optional(pool)
+    .await?;
+    let Some((id, user_id, username, name, scopes, held, expires_at, last_used)) = row else {
+        return Ok(None);
+    };
+    if last_used.is_none_or(|t| chrono::Utc::now() - t >= LAST_USED_EVERY) {
+        sqlx::query("UPDATE api_keys SET last_used_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(Some(ApiAuth {
+        credential: Credential::ApiKey(id),
+        user_id,
+        username,
+        name,
+        scopes,
+        held,
+        expires_at,
+    }))
+}
+
 /// Hack Club's Slack profile cache, the one the app asks too: picture and name by Slack ID.
 const CACHET_URL: &str = "https://cachet.dunkirk.sh";
 
@@ -395,8 +537,8 @@ struct TokenResponse {
     access_token: String,
 }
 
-/// Claims from `/oauth/userinfo` (scopes: openid profile slack_id verification_status).
-#[derive(Debug, Deserialize)]
+/// Claims from `/oauth/userinfo` (scopes: openid profile email slack_id verification_status).
+#[derive(Debug, Default, Deserialize)]
 pub struct UserInfo {
     pub sub: String,
     pub name: Option<String>,
@@ -404,6 +546,35 @@ pub struct UserInfo {
     pub given_name: Option<String>,
     pub slack_id: Option<String>,
     pub verification_status: Option<String>,
+    /// The `email` claim. Only kept when Hack Club Auth doesn't say it's unverified.
+    #[serde(default)]
+    pub email: Option<String>,
+    /// `email_verified`, which some providers send as a string; anything unreadable is None.
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub email_verified: Option<bool>,
+}
+
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(b) => Some(b),
+        serde_json::Value::String(s) => s.parse().ok(),
+        _ => None,
+    })
+}
+
+impl UserInfo {
+    /// The address to store: trimmed, plausibly an email, and not marked unverified.
+    pub fn usable_email(&self) -> Option<String> {
+        if self.email_verified == Some(false) {
+            return None;
+        }
+        let e = self.email.as_deref()?.trim();
+        let ok = e.len() <= 320
+            && e.split_once('@')
+                .is_some_and(|(local, host)| !local.is_empty() && host.contains('.'))
+            && !e.chars().any(|c| c.is_whitespace() || c.is_control());
+        ok.then(|| e.to_string())
+    }
 }
 
 /// `GET /auth/callback`: exchange the code, upsert the user, start a session.
@@ -528,6 +699,7 @@ pub async fn upsert_user(
     .fetch_optional(pool)
     .await?;
     if let Some((id, username)) = existing {
+        set_email(pool, id, info.usable_email().as_deref()).await?;
         // An account named before usernames came from Slack takes its Slack name once, if
         // it's free. After that the name stays put when the Slack one changes, so links to
         // the profile keep working.
@@ -578,6 +750,7 @@ pub async fn upsert_user(
         .fetch_optional(pool)
         .await?;
         if let Some((id,)) = inserted {
+            set_email(pool, id, info.usable_email().as_deref()).await?;
             return Ok((id, candidate));
         }
         // Either the username is taken or a concurrent login created this user.
@@ -593,6 +766,39 @@ pub async fn upsert_user(
     Err(AppError::internal("could not allocate a unique username"))
 }
 
+/// Keep `email` on `user_id`. An address belongs to one account: if another holds it, this
+/// newer sign-in takes it and the other's is cleared (and logged). `None` leaves the stored
+/// address alone, so a sign-in that didn't share one doesn't wipe it.
+pub async fn set_email(pool: &PgPool, user_id: Uuid, email: Option<&str>) -> Result<(), AppError> {
+    let Some(email) = email else { return Ok(()) };
+    let mut tx = pool.begin().await?;
+    let taken: Vec<(Uuid, String)> = sqlx::query_as(
+        "UPDATE users SET email = NULL, email_updated_at = now()
+         WHERE lower(email) = lower($1) AND id <> $2
+         RETURNING id, username",
+    )
+    .bind(email)
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, username) in taken {
+        // Never the address itself: logs aren't for that.
+        tracing::warn!(%id, %username, now_on = %user_id, "email moved to a newer sign-in");
+    }
+    sqlx::query(
+        "UPDATE users SET email = $2,
+                email_updated_at = CASE WHEN email IS DISTINCT FROM $2 THEN now()
+                                        ELSE email_updated_at END
+         WHERE id = $1",
+    )
+    .bind(user_id)
+    .bind(email)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,7 +811,38 @@ mod tests {
             given_name: None,
             slack_id: None,
             verification_status: None,
+            ..UserInfo::default()
         }
+    }
+
+    #[test]
+    fn only_a_plausible_unrefused_email_is_kept() {
+        let with = |e: &str, v: Option<bool>| UserInfo {
+            email: Some(e.into()),
+            email_verified: v,
+            ..UserInfo::default()
+        };
+        assert_eq!(
+            with(" orpheus@hackclub.com ", None)
+                .usable_email()
+                .as_deref(),
+            Some("orpheus@hackclub.com")
+        );
+        assert!(with("orpheus@hackclub.com", Some(true))
+            .usable_email()
+            .is_some());
+        assert!(with("orpheus@hackclub.com", Some(false))
+            .usable_email()
+            .is_none());
+        assert!(with("not-an-email", None).usable_email().is_none());
+        assert!(with("a b@c.d", None).usable_email().is_none());
+        assert!(with("@c.d", None).usable_email().is_none());
+        let parsed: UserInfo =
+            serde_json::from_str(r#"{"sub":"x","email":"a@b.co","email_verified":"true"}"#)
+                .unwrap();
+        assert_eq!(parsed.email_verified, Some(true));
+        let parsed: UserInfo = serde_json::from_str(r#"{"sub":"x","email_verified":7}"#).unwrap();
+        assert_eq!(parsed.email_verified, None);
     }
 
     #[test]

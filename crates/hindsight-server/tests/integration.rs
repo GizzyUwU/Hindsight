@@ -1606,6 +1606,1829 @@ async fn profile_and_devices_change_from_settings() {
     db.drop().await;
 }
 
+/// A fresh database and app for one test, or `None` (with a notice) without `DATABASE_URL`.
+async fn fresh() -> Option<(TestDb, Router, AppState)> {
+    let Ok(base_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping Postgres integration test");
+        return None;
+    };
+    let db = TestDb::create(&base_url).await;
+    hindsight_server::prepare_database(&db.pool)
+        .await
+        .expect("migrations");
+    let state = AppState::new(db.pool.clone(), Config::for_tests(db.url.clone())).unwrap();
+    let app = hindsight_server::router(state.clone());
+    Some((db, app, state))
+}
+
+#[tokio::test]
+async fn sign_in_keeps_the_email_and_public_pages_never_show_it() {
+    use hindsight_server::auth::{upsert_user, SlackProfile, UserInfo};
+    let Some((db, app, _)) = fresh().await else {
+        return;
+    };
+    let info = |sub: &str, nick: &str, email: Option<&str>| UserInfo {
+        sub: sub.into(),
+        nickname: Some(nick.into()),
+        email: email.map(Into::into),
+        ..UserInfo::default()
+    };
+    let email_of = |id: Uuid| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>("SELECT email FROM users WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let none = SlackProfile::default();
+
+    // A new account keeps it; the next sign-in updates it; one without an email leaves it.
+    let (a, name) = upsert_user(
+        &db.pool,
+        &info("ident!a", "orpheus", Some("Orpheus@HackClub.com")),
+        &none,
+    )
+    .await
+    .unwrap();
+    assert_eq!(name, "orpheus");
+    assert_eq!(email_of(a).await.as_deref(), Some("Orpheus@HackClub.com"));
+    upsert_user(
+        &db.pool,
+        &info("ident!a", "orpheus", Some("dino@hackclub.com")),
+        &none,
+    )
+    .await
+    .unwrap();
+    assert_eq!(email_of(a).await.as_deref(), Some("dino@hackclub.com"));
+    upsert_user(&db.pool, &info("ident!a", "orpheus", None), &none)
+        .await
+        .unwrap();
+    assert_eq!(email_of(a).await.as_deref(), Some("dino@hackclub.com"));
+
+    // Another account signing in with the same address (any case) takes it.
+    let (b, _) = upsert_user(
+        &db.pool,
+        &info("ident!b", "heidi", Some("DINO@hackclub.com")),
+        &none,
+    )
+    .await
+    .unwrap();
+    assert_eq!(email_of(b).await.as_deref(), Some("DINO@hackclub.com"));
+    assert_eq!(email_of(a).await, None, "the older account lets it go");
+
+    // Public stats never carry it, even for a public profile.
+    sqlx::query("UPDATE users SET public_profile = true")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (st, stats) = call(&app, "GET", "/api/v1/users/heidi/stats", None, None).await;
+    assert_eq!(st, StatusCode::OK, "{stats}");
+    assert!(
+        !stats.to_string().to_lowercase().contains("dino@"),
+        "{stats}"
+    );
+
+    // Its owner sees it in their profile.
+    let key = "hsd_heidi_key";
+    sqlx::query("INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, 'pc', $2)")
+        .bind(b)
+        .bind(blake3::hash(key.as_bytes()).as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (st, me) = call(&app, "GET", "/api/v1/me", Some(key), None).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert_eq!(me["email"], "DINO@hackclub.com");
+    db.drop().await;
+}
+
+/// A `Cookie` header that signs the website in as `user_id`, as `/auth/callback` would.
+fn session(state: &AppState, user_id: Uuid) -> String {
+    use axum::response::IntoResponse;
+    use axum_extra::extract::cookie::{Cookie, PrivateCookieJar};
+    let jar = PrivateCookieJar::new(state.key.clone())
+        .add(Cookie::build(("hs_session", user_id.to_string())).path("/"));
+    let res = jar.into_response();
+    let set = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap();
+    set.split(';').next().unwrap().to_string()
+}
+
+/// [`call`] signed in on the website by `cookie`.
+async fn call_web(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie);
+    let req = match body {
+        Some(v) => req
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn user(pool: &PgPool, hca: &str, name: &str) -> Uuid {
+    sqlx::query_scalar("INSERT INTO users (hca_id, username) VALUES ($1, $2) RETURNING id")
+        .bind(hca)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn device_key(pool: &PgPool, user_id: Uuid, key: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, 'pc', $2) RETURNING id",
+    )
+    .bind(user_id)
+    .bind(blake3::hash(key.as_bytes()).as_bytes().to_vec())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn api_keys_are_made_listed_and_revoked_on_the_website_only() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let me = user(&db.pool, "ident!keys", "orpheus").await;
+    let web = session(&state, me);
+    device_key(&db.pool, me, "hsd_keys_pc").await;
+
+    let (st, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &web,
+        Some(json!({"name": "stats script", "expires_in_days": 30})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let token = made["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("hsk_") && token.len() == 68, "{token}");
+    assert_eq!(made["key"]["scopes"], json!(["self:read"]));
+    assert!(!made["key"]["expires_at"].is_null());
+    let id = made["key"]["id"].as_str().unwrap().to_string();
+
+    // Only a blake3 hash is kept.
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM api_keys")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, blake3::hash(token.as_bytes()).as_bytes().to_vec());
+
+    for (body, status) in [
+        (json!({"name": "stats script"}), StatusCode::CONFLICT),
+        (json!({"name": "  "}), StatusCode::BAD_REQUEST),
+        (
+            json!({"name": "x", "scopes": ["review:time"]}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            json!({"name": "y", "expires_in_days": 0}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, said) = call_web(&app, "POST", "/api/v1/api-keys", &web, Some(body.clone())).await;
+        assert_eq!(st, status, "{body} -> {said}");
+    }
+    // The app's device key can't manage keys, and neither can a key.
+    let (st, _) = call(&app, "GET", "/api/v1/api-keys", Some("hsd_keys_pc"), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(&app, "GET", "/api/v1/api-keys", Some(&token), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, list) = call_web(&app, "GET", "/api/v1/api-keys", &web, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(
+        list.to_string().find(&token[8..60]).is_none(),
+        "never the key again"
+    );
+
+    // Someone else can't revoke it; its owner can, once.
+    let other = user(&db.pool, "ident!other", "heidi").await;
+    let (st, _) = call_web(
+        &app,
+        "DELETE",
+        &format!("/api/v1/api-keys/{id}"),
+        &session(&state, other),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call_web(
+        &app,
+        "DELETE",
+        &format!("/api/v1/api-keys/{id}"),
+        &web,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call_web(
+        &app,
+        "DELETE",
+        &format!("/api/v1/api-keys/{id}"),
+        &web,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let audit: Vec<(String, String)> =
+        sqlx::query_as("SELECT action, actor FROM api_key_audit ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        audit,
+        [
+            ("created".into(), "owner".into()),
+            ("revoked".into(), "owner".into())
+        ]
+    );
+    // The name is free again.
+    let (st, _) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &web,
+        Some(json!({"name": "stats script"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    db.drop().await;
+}
+
+/// Stores `events` for `device` as one batch, straight into the tables (no chain checks).
+async fn store_events(pool: &PgPool, user_id: Uuid, device: Uuid, seq: i64, events: &[Event]) {
+    sqlx::query(
+        "INSERT INTO chain_batches (device_id, seq, prev_hash, hash, event_count)
+         VALUES ($1, $2, $3, $3, $4)",
+    )
+    .bind(device)
+    .bind(seq)
+    .bind(vec![seq as u8; 32])
+    .bind(events.len() as i32)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (i, e) in events.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO events (device_id, id, user_id, batch_seq, idx, ts, body)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(device)
+        .bind(e.id)
+        .bind(user_id)
+        .bind(seq)
+        .bind(i as i32)
+        .bind(e.ts)
+        .bind(serde_json::to_value(e).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+/// Credits `user_id` with `(hands_on, watching)` seconds at each of `minutes` in `project`.
+async fn credit(
+    pool: &PgPool,
+    user_id: Uuid,
+    project: &str,
+    minutes: &[chrono::DateTime<Utc>],
+    hands_on: i16,
+    watching: i16,
+) {
+    let pid: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (user_id, name) VALUES ($1, $2)
+         ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    )
+    .bind(user_id)
+    .bind(project)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for m in minutes {
+        sqlx::query(
+            "INSERT INTO credited_minutes (user_id, project_id, minute, hands_on_s, watching_s)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(user_id)
+        .bind(pid)
+        .bind(m)
+        .bind(hands_on)
+        .bind(watching)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_review_api_follows_scopes_and_holds() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let reviewer = user(pool, "ident!rev", "sidekick_bot").await;
+    let alice = user(pool, "ident!alice", "alice").await;
+    let bob = user(pool, "ident!bob", "bob").await;
+    sqlx::query(
+        "UPDATE users SET email = 'Alice@Example.com', slack_id = 'U0ALICE0001' WHERE id = $1",
+    )
+    .bind(alice)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Alice worked on "Hindsight" on the 10th: 10:00, 10:01 and 10:03.
+    let t = |h: u32, m: u32| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-11-10T{h:02}:{m:02}:00Z"))
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    credit(
+        pool,
+        alice,
+        "Hindsight",
+        &[t(10, 0), t(10, 1), t(10, 3)],
+        40,
+        20,
+    )
+    .await;
+    credit(pool, alice, "other", &[t(11, 0)], 60, 0).await;
+    let pc = device_key(pool, alice, "hsd_alice_pc").await;
+    let mut commit =
+        Event::new(t(10, 2), Source::Git, EventKind::Commit).with_project(Some("Hindsight".into()));
+    commit.meta.commit_hash = Some("abc1234".into());
+    commit.meta.git_branch = Some("main".into());
+    commit.meta.lines_added = Some(12);
+    commit.meta.typed_lines = Some(5);
+    let mut note = Event::new(t(10, 4), Source::Desktop, EventKind::CheckinAnswered)
+        .with_project(Some("Hindsight".into()));
+    note.meta.checkin_kind = Some(CheckinKind::Note);
+    note.meta.checkin_text = Some("my private note".into());
+    store_events(pool, alice, pc, 1, &[commit, note]).await;
+
+    // The reviewer's own key starts with self:read and can't reach the Review API.
+    let web = session(&state, reviewer);
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &web,
+        Some(json!({"name": "sidekick"})),
+    )
+    .await;
+    let key = made["token"].as_str().unwrap().to_string();
+    let (st, me) = call(&app, "GET", "/api/review/v1/check", Some(&key), None).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert_eq!(me["scopes"], json!(["self:read"]));
+    let (st, err) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/time",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(
+        err["error"].as_str().unwrap().contains("review:time"),
+        "{err}"
+    );
+
+    // The panel promotes it.
+    let all = [
+        "self:read",
+        "users:lookup",
+        "review:time",
+        "review:timeline",
+        "review:flags",
+        "review:events",
+    ];
+    sqlx::query(
+        "UPDATE api_keys SET scopes = $1, promoted_at = now(), promoted_by = 'ident!admin',
+                promote_reason = 'Sidekick'",
+    )
+    .bind(&all[..])
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Lookup by each id, never by URL for an email.
+    for body in [
+        json!({"email": " alice@EXAMPLE.com "}),
+        json!({"hca_id": "ident!alice"}),
+        json!({"slack_id": "U0ALICE0001"}),
+        json!({"username": "Alice"}),
+    ] {
+        let (st, found) = call(
+            &app,
+            "POST",
+            "/api/review/v1/users/lookup",
+            Some(&key),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body} -> {found}");
+        assert_eq!(found["id"], json!(alice), "{body}");
+        assert_eq!(found["devices"], 1);
+        assert!(found.get("email").is_none(), "{found}");
+    }
+    for (body, status) in [
+        (
+            json!({"email": "a@b.co", "username": "alice"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({}), StatusCode::BAD_REQUEST),
+        (
+            json!({"email": "nobody@example.com"}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (st, _) = call(
+            &app,
+            "POST",
+            "/api/review/v1/users/lookup",
+            Some(&key),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, status);
+    }
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice@example.com/time",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Time, by Slack id, with the caller's spelling of each project.
+    let (st, time) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/U0ALICE0001/time?projects=HINDSIGHT,nope&start=2026-11-10&end=2026-11-10",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{time}");
+    assert_eq!(time["held"], false);
+    let p = &time["projects"];
+    assert_eq!(p[0]["name"], "HINDSIGHT");
+    assert_eq!(p[0]["found"], true);
+    assert_eq!(
+        (p[0]["hands_on_s"].as_u64(), p[0]["effort_s"].as_u64()),
+        (Some(120), Some(180))
+    );
+    assert_eq!(p[1]["name"], "nope");
+    assert_eq!(p[1]["found"], false);
+    assert_eq!(
+        time["total"]["effort_s"], 180,
+        "only the projects asked for"
+    );
+    assert_eq!(time["total"]["commits"], 1, "{time}");
+    assert!(time["rules_version"].as_str().unwrap().starts_with('v'));
+    // The device never sealed a receipt, so the window isn't final.
+    assert_eq!(time["final"], false);
+
+    // Cached by ETag.
+    let get = |uri: &str, etag: Option<&str>| {
+        let mut req = Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"));
+        if let Some(e) = etag {
+            req = req.header(header::IF_NONE_MATCH, e);
+        }
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let uri = "/api/review/v1/users/alice/time?start=2026-11-10&end=2026-11-10";
+    let first = get(uri, None).await.unwrap();
+    let etag = first.headers()[header::ETAG].to_str().unwrap().to_string();
+    assert_eq!(first.headers()[header::CACHE_CONTROL], "private, no-cache");
+    let again = get(uri, Some(&etag)).await.unwrap();
+    assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+
+    // Once the device's receipts are late enough, the window is final.
+    sqlx::query("UPDATE devices SET receipt_chained_at = now() WHERE id = $1")
+        .bind(pc)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (_, time) = call(&app, "GET", uri, Some(&key), None).await;
+    assert_eq!(time["final"], true);
+
+    // Spans, days, commits, projects.
+    let (st, spans) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/spans?project=hindsight&start=2026-11-10&end=2026-11-10",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{spans}");
+    let spans = spans["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0]["duration"], 120);
+    assert_eq!(spans[0]["end_time"], "2026-11-10T10:02:00Z");
+    let (st, days) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/days?granularity=hour&start=2026-11-10&end=2026-11-10&tz=Europe/Warsaw",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{days}");
+    let b = days["buckets"].as_array().unwrap();
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[0]["date"], "2026-11-10T11:00", "Warsaw is an hour ahead");
+    assert_eq!(b[0]["total"]["effort_s"], 180);
+    let (_, commits) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/commits?start=2026-11-10&end=2026-11-10",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(commits["commits"][0]["hash"], "abc1234");
+    assert_eq!(commits["commits"][0]["lines_typed"], 5);
+    let (_, projects) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/projects",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 2);
+    for bad in [
+        "/api/review/v1/users/alice/days?granularity=week",
+        "/api/review/v1/users/alice/spans?start=2020-01-01&end=2026-01-01",
+        "/api/review/v1/users/alice/spans?start=soon",
+        "/api/review/v1/users/alice/timeline",
+    ] {
+        let (st, _) = call(&app, "GET", bad, Some(&key), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Flags (no review panel here) and the event timeline, without text.
+    let (st, flags) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/flags",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{flags}");
+    assert_eq!(flags["open"], json!({}));
+    let (st, tl) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/timeline?date=2026-11-10&limit=1",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tl}");
+    assert_eq!(tl["events"].as_array().unwrap().len(), 1);
+    assert_eq!(tl["has_more"], true);
+    let (_, tl) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/timeline?date=2026-11-10",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(tl["events"][1]["checkin_kind"], "note");
+    assert!(!tl.to_string().contains("private note"), "{tl}");
+    assert!(
+        !tl.to_string().contains("\"main\""),
+        "no branch names: {tl}"
+    );
+
+    // Anyone can be read, and every read is logged.
+    let (st, bobs) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/bob/time",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bobs["user_id"], json!(bob));
+    assert_eq!(bobs["total"]["effort_s"], 0);
+    let (_, found) = call(
+        &app,
+        "POST",
+        "/api/review/v1/users/lookup",
+        Some(&key),
+        Some(json!({"username": "bob"})),
+    )
+    .await;
+    assert_eq!(found["id"], json!(bob));
+    let logged: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM review_access_log WHERE user_id = $1")
+            .bind(bob)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(logged, 2);
+    let params: Vec<Value> = sqlx::query_scalar("SELECT params FROM review_access_log")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert!(params
+        .iter()
+        .all(|p| !p.to_string().to_lowercase().contains("example.com")));
+    assert!(params.iter().any(|p| p["by"] == "email"));
+
+    // A held owner's elevated scopes pause; self:read keeps working.
+    sqlx::query("UPDATE users SET held_at = now() WHERE id = $1")
+        .bind(reviewer)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, err) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/projects",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(err["error"].as_str().unwrap().contains("on hold"), "{err}");
+    let (_, me) = call(&app, "GET", "/api/review/v1/check", Some(&key), None).await;
+    assert_eq!(me["owner_held"], true);
+    sqlx::query("UPDATE users SET held_at = NULL WHERE id = $1")
+        .bind(reviewer)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // Held accounts are read like others, marked held.
+    sqlx::query("UPDATE users SET held_at = now() WHERE id = $1")
+        .bind(alice)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (_, held) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/projects",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(held["held"], true);
+
+    // Demoted, then revoked.
+    sqlx::query("UPDATE api_keys SET scopes = '{self:read}', promoted_at = NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/projects",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE api_keys SET revoked_at = now()")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, _) = call(&app, "GET", "/api/review/v1/check", Some(&key), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_busy_key_is_told_when_to_come_back() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let me = user(&db.pool, "ident!busy", "busy").await;
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &session(&state, me),
+        Some(json!({"name": "busy"})),
+    )
+    .await;
+    let key = made["token"].as_str().unwrap().to_string();
+    for _ in 0..hindsight_server::ratelimit::PER_MINUTE {
+        let (st, _) = call(&app, "GET", "/api/review/v1/check", Some(&key), None).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let req = Request::builder()
+        .uri("/api/review/v1/check")
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = res.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=61).contains(&wait));
+    db.drop().await;
+}
+
+/// A request as a browser or an app server would send it, returning the status, the
+/// `Location` header and the body.
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    form: Option<&str>,
+) -> (StatusCode, Option<String>, String) {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let req = match form {
+        Some(f) => req
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(f.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let location = res
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        location,
+        String::from_utf8_lossy(&body).into_owned(),
+    )
+}
+
+/// Borrowed headers from owned ones.
+fn hdrs<'a>(b: &'a [(&'a str, String); 3]) -> Vec<(&'a str, &'a str)> {
+    b.iter().map(|(k, v)| (*k, v.as_str())).collect()
+}
+
+/// Approves an authorization with `form` and returns the code it redirects with.
+async fn approved_code(app: &Router, headers: &[(&str, &str)], form: &str) -> String {
+    let (_, loc, _) = send(app, "POST", "/oauth/authorize", headers, Some(form)).await;
+    query_param(&loc.unwrap(), "code").unwrap()
+}
+
+/// The value of `name` in the query of `url`.
+fn query_param(url: &str, name: &str) -> Option<String> {
+    reqwest::Url::parse(url)
+        .ok()?
+        .query_pairs()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}
+
+fn form(pairs: &[(&str, &str)]) -> String {
+    let mut s = reqwest::Url::parse("http://x/").unwrap();
+    s.query_pairs_mut().extend_pairs(pairs);
+    s.query().unwrap_or_default().to_string()
+}
+
+#[tokio::test]
+async fn oauth_code_flow_with_pkce_refresh_and_revocation() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let dev = user(pool, "ident!dev", "dev").await;
+    let me = user(pool, "ident!me", "orpheus").await;
+    credit(
+        pool,
+        me,
+        "hindsight",
+        &[Utc::now() - Duration::hours(2)],
+        60,
+        0,
+    )
+    .await;
+    let dev_web = session(&state, dev);
+    let my_web = session(&state, me);
+    let cb = "https://program.example/cb";
+
+    // The developer registers a confidential app and a public one.
+    let (st, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &dev_web,
+        Some(json!({"name": "Program <site>", "redirect_uris": [cb], "confidential": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let client_id = made["app"]["client_id"].as_str().unwrap().to_string();
+    let secret = made["client_secret"].as_str().unwrap().to_string();
+    assert!(client_id.starts_with("hsc_") && client_id.len() == 36);
+    assert!(secret.starts_with("hss_") && secret.len() == 68);
+    let (_, public) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &dev_web,
+        Some(json!({"name": "Phone", "redirect_uris": ["http://localhost:3000/cb"], "confidential": false})),
+    )
+    .await;
+    let public_id = public["app"]["client_id"].as_str().unwrap().to_string();
+    assert!(public["client_secret"].is_null());
+    let (st, _) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &dev_web,
+        Some(json!({"name": "Bad", "redirect_uris": ["http://evil.example/cb"], "confidential": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let authorize = |client: &str, scope: &str, extra: &[(&str, &str)]| {
+        let mut pairs = vec![
+            ("client_id", client),
+            ("redirect_uri", cb),
+            ("response_type", "code"),
+            ("scope", scope),
+            ("state", "xyz"),
+        ];
+        pairs.extend_from_slice(extra);
+        format!("/oauth/authorize?{}", form(&pairs))
+    };
+    let browser = |cookie: &str| {
+        [
+            ("cookie", cookie.to_string()),
+            ("host", "localhost:8080".to_string()),
+            ("origin", "http://localhost:8080".to_string()),
+        ]
+    };
+    let mine = browser(&my_web);
+
+    // Signed out: sign in first, then back here.
+    let url = authorize(&client_id, "profile projects:read", &[]);
+    let (st, loc, _) = send(&app, "GET", &url, &[], None).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let back = query_param(&format!("http://x{}", loc.unwrap()), "return_to").unwrap();
+    assert_eq!(back, url);
+
+    // Signed in: the consent page, escaped, saying the app is unverified.
+    let (st, _, html) = send(&app, "GET", &url, &hdrs(&mine), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains("Program &lt;site&gt;") && !html.contains("Program <site>"));
+    assert!(html.contains("Unverified app"));
+    assert!(
+        html.contains("Your projects") && html.contains("Their names and the total time on each")
+    );
+
+    // A redirect it didn't register is refused here, never followed.
+    let bad = url.replace("program.example", "evil.example");
+    let (st, loc, _) = send(&app, "GET", &bad, &hdrs(&mine), None).await;
+    assert_eq!((st, loc), (StatusCode::BAD_REQUEST, None));
+    // A scope a user-made app can't have goes back to the app as invalid_scope.
+    let (_, loc, _) = send(
+        &app,
+        "GET",
+        &authorize(&client_id, "admin", &[]),
+        &hdrs(&mine),
+        None,
+    )
+    .await;
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_scope")
+    );
+
+    // The answer: only from this site's own page.
+    let answer = |decision: &str| {
+        form(&[
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", cb),
+            ("response_type", "code"),
+            ("scope", "profile projects:read"),
+            ("state", "xyz"),
+            ("decision", decision),
+        ])
+    };
+    let (st, _, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &[
+            ("cookie", my_web.as_str()),
+            ("host", "localhost:8080"),
+            ("origin", "https://evil.example"),
+        ],
+        Some(&answer("approve")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (_, loc, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&mine),
+        Some(&answer("deny")),
+    )
+    .await;
+    let loc = loc.unwrap();
+    assert_eq!(query_param(&loc, "error").as_deref(), Some("access_denied"));
+    assert_eq!(query_param(&loc, "state").as_deref(), Some("xyz"));
+    let (st, loc, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&mine),
+        Some(&answer("approve")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let loc = loc.unwrap();
+    assert!(loc.starts_with(cb));
+    let code = query_param(&loc, "code").unwrap();
+
+    // The app trades it, authenticating with client_secret_basic.
+    let basic = format!(
+        "Basic {}",
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            format!("{client_id}:{secret}")
+        )
+    );
+    let exchange = form(&[
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("redirect_uri", cb),
+    ]);
+    let (st, _, bad) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", "Basic eDp5")],
+        Some(&exchange),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{bad}");
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", &basic)],
+        Some(&exchange),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let tokens: Value = serde_json::from_str(&body).unwrap();
+    let access = tokens["access_token"].as_str().unwrap().to_string();
+    let refresh = tokens["refresh_token"].as_str().unwrap().to_string();
+    assert!(access.starts_with("hso_") && refresh.starts_with("hsr_"));
+    assert_eq!(tokens["expires_in"], 3600);
+    assert_eq!(tokens["scope"], "profile projects:read");
+
+    let (st, info) = call(&app, "GET", "/oauth/userinfo", Some(&access), None).await;
+    assert_eq!(st, StatusCode::OK, "{info}");
+    assert_eq!(info["username"], "orpheus");
+    assert!(info.get("email").is_none(), "no email scope");
+    let (st, projects) = call(&app, "GET", "/api/v1/my/projects", Some(&access), None).await;
+    assert_eq!(st, StatusCode::OK, "{projects}");
+    assert_eq!(projects["projects"][0]["name"], "hindsight");
+    let (st, err) = call(&app, "GET", "/api/v1/my/time", Some(&access), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(err["error"].as_str().unwrap().contains("time:read"));
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/orpheus/time",
+        Some(&access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // The code works once; trading it again also revokes what it was traded for.
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", &basic)],
+        Some(&exchange),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(body.contains("invalid_grant"));
+    let (st, _) = call(&app, "GET", "/api/v1/my/projects", Some(&access), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Asking again for the same scopes skips the page.
+    let (st, loc, _) = send(&app, "GET", &url, &hdrs(&mine), None).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let code = query_param(&loc.unwrap(), "code").unwrap();
+    let post = form(&[
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("redirect_uri", cb),
+        ("client_id", &client_id),
+        ("client_secret", &secret),
+    ]);
+    let (st, _, body) = send(&app, "POST", "/oauth/token", &[], Some(&post)).await;
+    assert_eq!(st, StatusCode::OK, "client_secret_post: {body}");
+    let tokens: Value = serde_json::from_str(&body).unwrap();
+    let (access, refresh) = (
+        tokens["access_token"].as_str().unwrap().to_string(),
+        tokens["refresh_token"].as_str().unwrap().to_string(),
+    );
+
+    // Refreshing rotates both; the old refresh token used again revokes the whole family.
+    let renew = |token: &str| form(&[("grant_type", "refresh_token"), ("refresh_token", token)]);
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", &basic)],
+        Some(&renew(&refresh)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let rotated: Value = serde_json::from_str(&body).unwrap();
+    let new_access = rotated["access_token"].as_str().unwrap().to_string();
+    assert_ne!(new_access, access);
+    let (st, _) = call(&app, "GET", "/api/v1/my/projects", Some(&access), None).await;
+    assert_eq!(
+        st,
+        StatusCode::UNAUTHORIZED,
+        "the old access token is retired"
+    );
+    let (st, _) = call(&app, "GET", "/api/v1/my/projects", Some(&new_access), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[("authorization", &basic)],
+        Some(&renew(&refresh)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(body.contains("already used"));
+    let (st, _) = call(&app, "GET", "/api/v1/my/projects", Some(&new_access), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "the whole family is revoked");
+
+    // A public app must use PKCE, and the verifier must match.
+    let public_url = |extra: &[(&str, &str)]| {
+        let mut pairs = vec![
+            ("client_id", public_id.as_str()),
+            ("redirect_uri", "http://localhost:3000/cb"),
+            ("response_type", "code"),
+            ("scope", "time:read"),
+        ];
+        pairs.extend_from_slice(extra);
+        format!("/oauth/authorize?{}", form(&pairs))
+    };
+    let (_, loc, _) = send(&app, "GET", &public_url(&[]), &hdrs(&mine), None).await;
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_request")
+    );
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let challenge = hindsight_server::oauth::s256(verifier);
+    let pkce = [
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+    ];
+    let (st, _, html) = send(&app, "GET", &public_url(&pkce), &hdrs(&mine), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains(&challenge), "the form carries the challenge");
+    let approve = form(&[
+        ("client_id", public_id.as_str()),
+        ("redirect_uri", "http://localhost:3000/cb"),
+        ("response_type", "code"),
+        ("scope", "time:read"),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("decision", "approve"),
+    ]);
+    let trade = |code: &str, v: &str| {
+        form(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", "http://localhost:3000/cb"),
+            ("client_id", public_id.as_str()),
+            ("code_verifier", v),
+        ])
+    };
+    let code = approved_code(&app, &hdrs(&mine), &approve).await;
+    let wrong = "x".repeat(43);
+    let (st, _, _) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[],
+        Some(&trade(&code, &wrong)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let code = approved_code(&app, &hdrs(&mine), &approve).await;
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[],
+        Some(&trade(&code, verifier)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let phone: Value = serde_json::from_str(&body).unwrap();
+    let phone_access = phone["access_token"].as_str().unwrap().to_string();
+    let (st, time) = call(&app, "GET", "/api/v1/my/time", Some(&phone_access), None).await;
+    assert_eq!(st, StatusCode::OK, "{time}");
+    assert_eq!(time["total"]["hands_on_s"], 60);
+
+    // RFC 7009 revocation, then Settings lists and disconnects apps.
+    let (st, _, _) = send(
+        &app,
+        "POST",
+        "/oauth/revoke",
+        &[],
+        Some(&form(&[
+            ("token", &phone_access),
+            ("client_id", &public_id),
+        ])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, "GET", "/api/v1/my/time", Some(&phone_access), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (_, grants) = call_web(&app, "GET", "/api/v1/oauth/grants", &my_web, None).await;
+    assert_eq!(grants.as_array().unwrap().len(), 2, "{grants}");
+    let app_id = grants[0]["app_id"].as_str().unwrap().to_string();
+    let (st, _) = call_web(
+        &app,
+        "DELETE",
+        &format!("/api/v1/oauth/grants/{app_id}"),
+        &my_web,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // An API key with self:read reads /my too.
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &my_web,
+        Some(json!({"name": "script"})),
+    )
+    .await;
+    let (st, _) = call(&app, "GET", "/api/v1/my/days", made["token"].as_str(), None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, meta) = call(
+        &app,
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(meta["code_challenge_methods_supported"], json!(["S256"]));
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn admin_scope_is_only_for_confidential_verified_apps() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let reviewer = user(pool, "ident!rev", "reviewer").await;
+    let web = session(&state, reviewer);
+    let cb = "https://review.example/cb";
+    let mut ids = Vec::new();
+    for confidential in [true, false] {
+        let (_, made) = call_web(
+            &app,
+            "POST",
+            "/api/v1/oauth/apps",
+            &web,
+            Some(
+                json!({"name": "Review tool", "redirect_uris": [cb], "confidential": confidential}),
+            ),
+        )
+        .await;
+        ids.push((
+            made["app"]["client_id"].as_str().unwrap().to_string(),
+            made["client_secret"].as_str().map(String::from),
+        ));
+    }
+    // The panel allows `admin` on both, with review:time, but verifies only... neither yet.
+    sqlx::query(
+        "UPDATE oauth_apps SET allowed_scopes = allowed_scopes || '{admin}',
+                admin_scopes = '{review:time,users:lookup}'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let ask = |client: &str| {
+        format!(
+            "/oauth/authorize?{}",
+            form(&[
+                ("client_id", client),
+                ("redirect_uri", cb),
+                ("response_type", "code"),
+                ("scope", "admin"),
+                (
+                    "code_challenge",
+                    &hindsight_server::oauth::s256(&"v".repeat(43))
+                ),
+                ("code_challenge_method", "S256"),
+            ])
+        )
+    };
+    let hdrs = [("cookie", web.as_str()), ("host", "localhost:8080")];
+    let (_, loc, _) = send(&app, "GET", &ask(&ids[0].0), &hdrs, None).await;
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_scope"),
+        "unverified"
+    );
+    sqlx::query("UPDATE oauth_apps SET verified = true")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (_, loc, _) = send(&app, "GET", &ask(&ids[1].0), &hdrs, None).await;
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_scope"),
+        "public"
+    );
+    let (st, _, html) = send(&app, "GET", &ask(&ids[0].0), &hdrs, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains("Verified") && !html.contains("Unverified app"));
+
+    // Approved, its token carries the review scopes the panel set.
+    let approve = form(&[
+        ("client_id", ids[0].0.as_str()),
+        ("redirect_uri", cb),
+        ("response_type", "code"),
+        ("scope", "admin"),
+        (
+            "code_challenge",
+            &hindsight_server::oauth::s256(&"v".repeat(43)),
+        ),
+        ("code_challenge_method", "S256"),
+        ("decision", "approve"),
+    ]);
+    let (_, loc, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &[
+            ("cookie", web.as_str()),
+            ("host", "localhost:8080"),
+            ("origin", "http://localhost:8080"),
+        ],
+        Some(&approve),
+    )
+    .await;
+    let code = query_param(&loc.unwrap(), "code").unwrap();
+    let (st, _, body) = send(
+        &app,
+        "POST",
+        "/oauth/token",
+        &[],
+        Some(&form(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", cb),
+            ("client_id", &ids[0].0),
+            ("client_secret", ids[0].1.as_deref().unwrap()),
+            ("code_verifier", &"v".repeat(43)),
+        ])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let token: Value = serde_json::from_str(&body).unwrap();
+    let access = token["access_token"].as_str().unwrap().to_string();
+    let (_, check) = call(&app, "GET", "/api/review/v1/check", Some(&access), None).await;
+    assert_eq!(check["kind"], "oauth_token");
+    assert_eq!(check["scopes"], json!(["review:time", "users:lookup"]));
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/reviewer/projects",
+        Some(&access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let logged: Option<Uuid> = sqlx::query_scalar("SELECT oauth_token_id FROM review_access_log")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(logged.is_some(), "the read is logged against the token");
+
+    // Unverified again: the review scopes go with it.
+    sqlx::query("UPDATE oauth_apps SET verified = false")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/reviewer/projects",
+        Some(&access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_claim_is_signed_frozen_and_checked_again() {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let reviewer = user(pool, "ident!rev", "reviewer").await;
+    let alice = user(pool, "ident!alice", "alice").await;
+    let t = |h: u32, m: u32| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-11-10T{h:02}:{m:02}:00Z"))
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    credit(
+        pool,
+        alice,
+        "Hindsight",
+        &[t(10, 0), t(10, 1), t(10, 2)],
+        60,
+        0,
+    )
+    .await;
+    let pc = device_key(pool, alice, "hsd_alice").await;
+    store_events(pool, alice, pc, 1, &[]).await;
+
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &session(&state, reviewer),
+        Some(json!({"name": "Summer of Making"})),
+    )
+    .await;
+    let key = made["token"].as_str().unwrap().to_string();
+    let body = json!({
+        "user": "alice", "external_ref": "ship-42", "projects": ["hindsight"],
+        "start": "2026-11-10", "end": "2026-11-10", "hours_claimed": 0.05
+    });
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/review/v1/claims",
+        Some(&key),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "needs review:claims");
+    sqlx::query("UPDATE api_keys SET scopes = '{review:claims}', promoted_at = now()")
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let (st, claim) = call(
+        &app,
+        "POST",
+        "/api/review/v1/claims",
+        Some(&key),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{claim}");
+    let payload = claim["payload"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(payload).unwrap(),
+        claim["claim"]
+    );
+    assert_eq!(claim["claim"]["totals"]["total"]["effort_s"], 180);
+    assert_eq!(claim["claim"]["projects"], json!(["hindsight"]));
+    assert_eq!(claim["claim"]["chain_heads"][pc.to_string()]["seq"], 1);
+    assert_eq!(claim["claim"]["created_by"]["name"], "Summer of Making");
+
+    // It verifies with the published key, and a changed payload doesn't.
+    let req = Request::builder()
+        .uri("/.well-known/hindsight-claims.pub")
+        .body(Body::empty())
+        .unwrap();
+    let pem = app
+        .clone()
+        .oneshot(req)
+        .await
+        .unwrap()
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let pem = String::from_utf8(pem.to_vec()).unwrap();
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).unwrap();
+    let public = VerifyingKey::from_bytes(&der[der.len() - 32..].try_into().unwrap()).unwrap();
+    let sig = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        claim["signature"].as_str().unwrap(),
+    )
+    .unwrap();
+    let sig = Signature::from_bytes(&sig.try_into().unwrap());
+    assert!(public.verify(payload.as_bytes(), &sig).is_ok());
+    assert!(public
+        .verify(payload.replace("180", "999").as_bytes(), &sig)
+        .is_err());
+
+    // One claim per ship.
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/review/v1/claims",
+        Some(&key),
+        Some(body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Read back, it still matches; once more time lands in the window, it doesn't, and the
+    // frozen totals stay as they were.
+    let id = claim["id"].as_str().unwrap();
+    let (st, read) = call(
+        &app,
+        "GET",
+        &format!("/api/review/v1/claims/{id}"),
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{read}");
+    assert_eq!(read["still_matches"], true);
+    assert_eq!(read["payload"], claim["payload"]);
+    credit(pool, alice, "Hindsight", &[t(12, 0)], 60, 0).await;
+    let (_, read) = call(
+        &app,
+        "GET",
+        &format!("/api/review/v1/claims/{id}"),
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(read["still_matches"], false);
+    assert_eq!(read["claim"]["totals"]["total"]["effort_s"], 180);
+
+    // Alice sees it on the project's page.
+    let req = Request::builder()
+        .uri("/projects/Hindsight")
+        .header(header::COOKIE, session(&state, alice))
+        .body(Body::empty())
+        .unwrap();
+    let html = app
+        .clone()
+        .oneshot(req)
+        .await
+        .unwrap()
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let html = String::from_utf8_lossy(&html);
+    assert!(html.contains("Shipped to Summer of Making with"), "{html}");
+    db.drop().await;
+}
+
+/// A request with raw bytes for a body, and what came back with its content type.
+async fn bytes_call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Option<(&str, Vec<u8>)>,
+) -> (StatusCode, Option<String>, Vec<u8>) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie);
+    let req = match body {
+        Some((kind, bytes)) => req
+            .header(header::CONTENT_TYPE, kind)
+            .body(Body::from(bytes)),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let kind = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, kind, bytes)
+}
+
+#[tokio::test]
+async fn an_apps_picture_goes_up_shows_on_the_consent_page_and_comes_down() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let dev = user(pool, "ident!dev", "dev").await;
+    let other = user(pool, "ident!other", "other").await;
+    let web = session(&state, dev);
+    let (st, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &web,
+        Some(json!({"name": "Pics", "redirect_uris": ["https://pics.example/cb"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    // Settings no longer asks: an app is confidential unless it says otherwise.
+    assert_eq!(made["app"]["confidential"], true);
+    assert!(made["client_secret"].is_string());
+    let id = made["app"]["id"].as_str().unwrap().to_string();
+    let client_id = made["app"]["client_id"].as_str().unwrap().to_string();
+    let put = format!("/api/v1/oauth/apps/{id}/logo");
+    let png = [
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..],
+        &[7u8; 64][..],
+    ]
+    .concat();
+
+    // Not a picture, too big, or not your app: refused.
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".to_vec();
+    let (st, _, _) = bytes_call(&app, "PUT", &put, &web, Some(("image/svg+xml", svg))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let mut big = png.clone();
+    big.resize(300 * 1024, 0);
+    let (st, _, _) = bytes_call(&app, "PUT", &put, &web, Some(("image/png", big))).await;
+    assert!(st.is_client_error(), "{st}");
+    let (st, _, _) = bytes_call(
+        &app,
+        "PUT",
+        &put,
+        &session(&state, other),
+        Some(("image/png", png.clone())),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Up: a versioned public address, served with its type, and on the consent page.
+    let (st, _, body) = bytes_call(&app, "PUT", &put, &web, Some(("image/png", png.clone()))).await;
+    assert_eq!(st, StatusCode::OK);
+    let said: Value = serde_json::from_slice(&body).unwrap();
+    let url = said["logo_url"].as_str().unwrap().to_string();
+    assert!(
+        url.starts_with(&format!("/oauth/apps/{client_id}/logo?v=")),
+        "{url}"
+    );
+    let (st, kind, bytes) = bytes_call(&app, "GET", &url, "", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(kind.as_deref(), Some("image/png"));
+    assert_eq!(bytes, png);
+    let (_, apps) = call_web(&app, "GET", "/api/v1/oauth/apps", &web, None).await;
+    assert_eq!(apps[0]["logo_url"], json!(url));
+    let authorize = format!(
+        "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=https%3A%2F%2Fpics.example%2Fcb&scope=profile&state=s"
+    );
+    let me = session(&state, other);
+    let (st, _, html) = send(&app, "GET", &authorize, &[("cookie", me.as_str())], None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains(&format!(r#"src="{}""#, url.replace('&', "&amp;"))));
+
+    // Down: the initial again, and the address is gone.
+    let (st, _, _) = bytes_call(&app, "DELETE", &put, &web, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _, _) = bytes_call(&app, "GET", &url, "", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_apps_maker_tests_sign_in_without_it_reaching_the_app_and_edits_it() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let dev = user(pool, "ident!dev", "dev").await;
+    let other = user(pool, "ident!other", "other").await;
+    let web = session(&state, dev);
+    let cb = "http://localhost:3000/cb";
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &web,
+        Some(json!({"name": "Tryout", "redirect_uris": [cb], "confidential": false})),
+    )
+    .await;
+    let id = made["app"]["id"].as_str().unwrap().to_string();
+    let client_id = made["app"]["client_id"].as_str().unwrap().to_string();
+    let browser = |cookie: String| {
+        [
+            ("cookie", cookie),
+            ("host", "localhost:8080".to_string()),
+            ("origin", "http://localhost:8080".to_string()),
+        ]
+    };
+    let mine = browser(web.clone());
+    let theirs = browser(session(&state, other));
+    let pairs = |decision: Option<&str>| {
+        let mut p = vec![
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", cb),
+            ("response_type", "code"),
+            ("scope", "profile email time:read"),
+            ("test", "1"),
+        ];
+        if let Some(d) = decision {
+            p.push(("decision", d));
+        }
+        form(&p)
+    };
+
+    // The maker sees the consent page exactly as anyone would, even for a public app sending
+    // no PKCE; nobody else may test it.
+    let url = format!("/oauth/authorize?{}", pairs(None));
+    let (st, _, html) = send(&app, "GET", &url, &hdrs(&mine), None).await;
+    assert_eq!(st, StatusCode::OK, "{html}");
+    assert!(html.contains("Tryout wants to see your Hindsight"));
+    assert!(html.contains(r#"name="test" value="1""#) && !html.contains("Test sign-in"));
+    let (st, _, html) = send(&app, "GET", &url, &hdrs(&theirs), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(html.contains("Only the person who made this app"));
+    let (st, loc, _) = send(&app, "GET", &url.replace("&test=1", ""), &hdrs(&mine), None).await;
+    assert_eq!(
+        st,
+        StatusCode::SEE_OTHER,
+        "without test=1 a public app needs PKCE"
+    );
+    assert_eq!(
+        query_param(&loc.unwrap(), "error").as_deref(),
+        Some("invalid_request")
+    );
+
+    // Allow: a page saying what the app would get, and no grant or code anywhere.
+    let (st, loc, html) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&mine),
+        Some(&pairs(Some("approve"))),
+    )
+    .await;
+    assert_eq!((st, loc), (StatusCode::OK, None), "{html}");
+    assert!(
+        html.contains("Sign-in works") && html.contains("&quot;username&quot;: &quot;dev&quot;")
+    );
+    assert!(html.contains("/api/v1/my/time"));
+    let made_anything: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM oauth_grants) + (SELECT count(*) FROM oauth_codes)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(made_anything, 0);
+    let (st, _, html) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&mine),
+        Some(&pairs(Some("deny"))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains("access_denied"));
+    let (st, _, _) = send(
+        &app,
+        "POST",
+        "/oauth/authorize",
+        &hdrs(&theirs),
+        Some(&pairs(Some("approve"))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Editing: the maker's own app only, with the same checks as making one.
+    let edit = format!("/api/v1/oauth/apps/{id}");
+    let body = json!({"name": "Tryout 2", "homepage_url": "https://try.example", "redirect_uris": [cb, "https://try.example/cb"]});
+    let (st, _) = call_web(
+        &app,
+        "PATCH",
+        &edit,
+        &session(&state, other),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, bad) = call_web(
+        &app,
+        "PATCH",
+        &edit,
+        &web,
+        Some(json!({"name": "x", "redirect_uris": ["http://evil.example/cb"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    let (st, changed) = call_web(&app, "PATCH", &edit, &web, Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{changed}");
+    assert_eq!(changed["name"], "Tryout 2");
+    assert_eq!(changed["redirect_uris"].as_array().unwrap().len(), 2);
+
+    // Once an admin verified it, the name stays; the redirects can still change.
+    sqlx::query("UPDATE oauth_apps SET verified = true WHERE id = $1::uuid")
+        .bind(&id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, _) = call_web(
+        &app,
+        "PATCH",
+        &edit,
+        &web,
+        Some(json!({"name": "Renamed", "homepage_url": "https://try.example", "redirect_uris": [cb]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call_web(
+        &app,
+        "PATCH",
+        &edit,
+        &web,
+        Some(json!({"name": "Tryout 2", "homepage_url": "https://try.example", "redirect_uris": [cb]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Settings draws the app's own page with its Test sign-in link.
+    let (st, _, html) = send(
+        &app,
+        "GET",
+        &format!("/settings?tab=apps&app={id}"),
+        &hdrs(&mine),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains("Tryout 2") && html.contains("test=1"));
+    db.drop().await;
+}
+
 /// A stand-in for Slack's Web API: `C1` needs the bot to join it first, `C2` is archived,
 /// and `U0000000002` is already in every channel. Remembers every call, in order.
 async fn fake_slack() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {

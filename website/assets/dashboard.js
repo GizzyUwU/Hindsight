@@ -7,7 +7,8 @@
  *   - the pills that jump between days in a project's work log,
  *   - the snapshot viewer, and keyboard shortcuts: "/" searches projects, left and right step
  *     through recaps,
- *   - Settings: saving the profile, renaming and signing out computers, the theme.
+ *   - Settings: saving the profile, renaming and signing out computers, the theme, and
+ *     dropdowns of our own (a native <select> opens the system's unstyled menu).
  * Nothing here animates: the app's motion is all in dashboard.css, keyed off the classes set here.
  */
 
@@ -505,3 +506,379 @@ document.querySelectorAll('[data-slack-refresh]').forEach((b) => b.addEventListe
     b.textContent = 'Use Slack name and picture';
   }
 }));
+
+// ---- dropdowns ----------------------------------------------------------------------------------
+// A <select data-pick> becomes a list of our own, like the desktop app's (SummaryPicker.svelte).
+// The <select> stays, hidden, holding the value, so forms read it as before.
+
+const CHECK = '<svg class="ds-pick__check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+document.querySelectorAll('select[data-pick]').forEach((select, n) => {
+  const box = select.closest('.ds-st-input');
+  const uid = `pick${n}`;
+  const label = document.querySelector(`label[for="${select.id}"]`);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = `${uid}-button`;
+  button.className = 'ds-pick__trigger';
+  button.setAttribute('aria-haspopup', 'listbox');
+  button.setAttribute('aria-expanded', 'false');
+  button.setAttribute('aria-controls', `${uid}-menu`);
+  button.innerHTML = `<span class="ds-pick__value" id="${uid}-value"></span>`;
+  const chev = box.querySelector('.ds-st-chev');
+  if (chev) button.append(chev);
+  if (label) {
+    label.id ||= `${uid}-label`;
+    label.htmlFor = button.id;
+    button.setAttribute('aria-labelledby', `${label.id} ${uid}-value`);
+  }
+  const menu = document.createElement('ul');
+  menu.id = `${uid}-menu`;
+  menu.className = 'ds-pick__menu';
+  menu.setAttribute('role', 'listbox');
+  menu.tabIndex = -1;
+  if (label) menu.setAttribute('aria-labelledby', label.id);
+  menu.hidden = true;
+  select.hidden = true;
+  select.tabIndex = -1;
+  box.classList.add('ds-pick');
+  box.prepend(button);
+  box.append(menu);
+
+  const opts = () => [...select.options];
+  let active = 0;
+  const sync = () => { button.firstElementChild.textContent = select.selectedOptions[0]?.textContent ?? ''; };
+  const mark = () => menu.querySelectorAll('[role=option]').forEach((li, i) => {
+    li.classList.toggle('is-active', i === active);
+    if (i === active) { menu.setAttribute('aria-activedescendant', li.id); li.scrollIntoView({ block: 'nearest' }); }
+  });
+  const away = (e) => { if (!box.contains(e.target)) hide(false); };
+  function show() {
+    active = Math.max(0, select.selectedIndex);
+    menu.innerHTML = opts().map((o, i) => `<li id="${uid}-opt-${i}" role="option" class="ds-pick__option" aria-selected="${i === select.selectedIndex}"><span>${esc(o.textContent)}</span>${i === select.selectedIndex ? CHECK : ''}</li>`).join('');
+    // Drops down unless the page ends first; then it opens upward.
+    const r = box.getBoundingClientRect();
+    const height = Math.min(opts().length * 40 + 10, 290);
+    box.classList.toggle('is-up', r.bottom + height > window.innerHeight - 12 && r.top > height);
+    menu.hidden = false;
+    box.classList.add('is-open');
+    button.setAttribute('aria-expanded', 'true');
+    mark();
+    menu.focus();
+    document.addEventListener('pointerdown', away, true);
+  }
+  function hide(refocus = true) {
+    menu.hidden = true;
+    box.classList.remove('is-open');
+    button.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', away, true);
+    if (refocus) button.focus();
+  }
+  function choose(i) {
+    hide();
+    if (i === select.selectedIndex) return;
+    select.selectedIndex = i;
+    sync();
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  button.addEventListener('click', () => (menu.hidden ? show() : hide()));
+  button.addEventListener('keydown', (e) => {
+    if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) { e.preventDefault(); show(); }
+  });
+  menu.addEventListener('keydown', (e) => {
+    const last = opts().length - 1;
+    if (e.key === 'ArrowDown') active = active >= last ? 0 : active + 1;
+    else if (e.key === 'ArrowUp') active = active <= 0 ? last : active - 1;
+    else if (e.key === 'Home') active = 0;
+    else if (e.key === 'End') active = last;
+    else if (e.key === 'Enter' || e.key === ' ') return e.preventDefault(), choose(active);
+    else if (e.key === 'Escape') return e.preventDefault(), hide();
+    else if (e.key === 'Tab') return hide(false);
+    else return;
+    e.preventDefault();
+    mark();
+  });
+  menu.addEventListener('pointermove', (e) => {
+    const li = e.target.closest('[role=option]');
+    if (!li) return;
+    const i = [...menu.children].indexOf(li);
+    if (i !== active) { active = i; mark(); }
+  });
+  menu.addEventListener('click', (e) => {
+    const li = e.target.closest('[role=option]');
+    if (li) choose([...menu.children].indexOf(li));
+  });
+  select.addEventListener('change', sync);
+  select.form?.addEventListener('reset', () => setTimeout(sync));
+  sync();
+});
+
+// ---- API keys, OAuth apps and Connections (Settings) -----------------------------------------
+// Rows the server draws and rows made just now share these. Confirming, and a secret shown once,
+// open as a panel inside the row, as signing out a computer does: no browser dialogs.
+
+/** A labelled secret with its Copy button. */
+const credField = (label, value) => `<div class="ds-st-cred"><span class="ds-st-cred__label">${esc(label)}</span><div class="ds-st-secret"><code class="mono">${esc(value)}</code><button type="button" class="btn btn--secondary btn--sm" data-copy>Copy</button></div></div>`;
+
+/** The panel under a row with something to copy now, because it won't be shown again. */
+function showOnce(row, title, fields) {
+  row.querySelector('[data-once]')?.remove();
+  const panel = document.createElement('div');
+  panel.className = 'ds-st-panel';
+  panel.dataset.once = '';
+  panel.innerHTML = `<p class="ds-st-panel__title">${esc(title)}</p><p class="ds-sub ds-sub--body">Copy it now: it won’t be shown again.</p>${fields.join('')}`;
+  row.querySelector('[data-row-error]').before(panel);
+  panel.querySelector('[data-copy]')?.focus();
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-copy]');
+  if (!b) return;
+  try {
+    await navigator.clipboard.writeText(b.dataset.copy || b.parentElement.querySelector('code').textContent);
+    b.textContent = 'Copied';
+    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+  } catch { /* it stays selectable by hand */ }
+});
+
+/**
+ * A row's actions, each asking first in a panel: `asks` maps an action button's
+ * `data-ask` to its question, answer and what to do on yes (which throws to show an error).
+ */
+function rowActions(row, asks) {
+  const actions = row.querySelector('[data-row-actions]');
+  const panel = row.querySelector('[data-confirm]');
+  const error = row.querySelector('[data-row-error]');
+  const title = panel.querySelector('[data-confirm-title]');
+  const body = panel.querySelector('[data-confirm-body]');
+  const yes = panel.querySelector('[data-confirm-yes]');
+  let ask = null;
+  const showError = (text) => { error.textContent = text; error.hidden = !text; };
+  const close = () => { panel.hidden = true; actions.hidden = false; ask = null; };
+  actions.querySelectorAll('[data-ask]').forEach((b) => b.addEventListener('click', () => {
+    ask = asks[b.dataset.ask];
+    showError('');
+    title.textContent = ask.title;
+    body.textContent = ask.body;
+    yes.textContent = ask.yes;
+    actions.hidden = true;
+    panel.hidden = false;
+    yes.focus();
+  }));
+  panel.querySelector('[data-confirm-no]').addEventListener('click', () => { close(); actions.querySelector('[data-ask]')?.focus(); });
+  yes.addEventListener('click', async () => {
+    if (!ask) return;
+    const label = yes.textContent;
+    yes.disabled = true;
+    yes.textContent = ask.busy;
+    try {
+      await ask.run();
+      close();
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      yes.disabled = false;
+      yes.textContent = label;
+    }
+  });
+}
+
+const confirmPanel = '<div class="ds-st-panel" data-confirm hidden><p class="ds-st-panel__title" data-confirm-title></p><p class="ds-sub ds-sub--body" data-confirm-body></p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-confirm-yes></button><button type="button" class="btn btn--secondary btn--sm" data-confirm-no>Cancel</button></div></div><p class="ds-st-error" data-row-error role="alert" hidden></p>';
+
+function keyRow(row) {
+  const name = row.querySelector('[data-row-name]').textContent;
+  rowActions(row, {
+    revoke: {
+      title: `Revoke ${name}?`, body: 'Anything using it stops working straight away.', yes: 'Revoke it', busy: 'Revoking…',
+      run: async () => { await api('DELETE', `/api/v1/api-keys/${row.dataset.key}`); row.remove(); },
+    },
+  });
+}
+document.querySelectorAll('[data-key]').forEach(keyRow);
+
+/** The row the server draws for a key (settings.rs, keys), for one made just now. */
+function newKeyRow(k) {
+  const days = k.expires_at ? Math.round((new Date(k.expires_at) - Date.now()) / 86400000) : null;
+  const expires = days === null ? 'Never expires' : days <= 1 ? 'Expires tomorrow' : `Expires in ${days} days`;
+  const li = document.createElement('li');
+  li.className = 'ds-st-device ds-st-device--plain';
+  li.dataset.key = k.id;
+  li.innerHTML = `<div class="ds-st-device__text"><span class="ds-st-device__name" data-row-name>${esc(k.name)}</span><span class="ds-sub"><span class="mono">${esc(k.token_preview)}</span> · Never used · ${expires}</span><span class="ds-st-scopes">${k.scopes.map((sc) => `<span class="ds-st-pill mono">${esc(sc)}</span>`).join('')}</span></div>
+  <div class="ds-st-device__actions" data-row-actions><button type="button" class="btn btn--secondary btn--sm" data-ask="revoke">Revoke</button></div>${confirmPanel}`;
+  keyRow(li);
+  return li;
+}
+
+const keyForm = document.querySelector('[data-key-form]');
+if (keyForm) {
+  const status = keyForm.querySelector('[data-status]');
+  const opener = document.querySelector('[data-key-new]');
+  const openForm = (open) => {
+    keyForm.hidden = !open;
+    opener.setAttribute('aria-expanded', String(open));
+    if (open) keyForm.elements.namedItem('name').focus();
+    else { keyForm.reset(); say(status, ''); }
+  };
+  opener.addEventListener('click', () => openForm(keyForm.hidden));
+  keyForm.querySelector('[data-key-cancel]').addEventListener('click', () => { openForm(false); opener.focus(); });
+  keyForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = keyForm.elements.namedItem('name').value.trim();
+    const days = keyForm.elements.namedItem('expires_in_days').value;
+    if (!name) { say(status, 'Give the key a name.', 'error'); keyForm.elements.namedItem('name').focus(); return; }
+    const submit = keyForm.querySelector('[type=submit]');
+    submit.disabled = true;
+    say(status, '');
+    try {
+      const made = await api('POST', '/api/v1/api-keys', { name, expires_in_days: days ? Number(days) : null });
+      openForm(false);
+      document.querySelector('[data-keys-empty]')?.remove();
+      const row = newKeyRow(made.key);
+      document.querySelector('[data-keys]').prepend(row);
+      showOnce(row, 'Your new key', [credField('Key', made.token)]);
+    } catch (err) {
+      say(status, err.message, 'error');
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+document.querySelectorAll('[data-grant]').forEach((row) => {
+  const name = row.querySelector('[data-row-name]').textContent;
+  rowActions(row, {
+    disconnect: {
+      title: `Disconnect ${name}?`, body: 'It’s signed out and can’t read anything until you allow it again.', yes: 'Disconnect', busy: 'Disconnecting…',
+      run: async () => { await api('DELETE', `/api/v1/oauth/grants/${row.dataset.grant}`); row.remove(); },
+    },
+  });
+});
+
+/** An app's picture, or its initial (settings.rs, app_picture). */
+const appPicture = (a) => (a.logo_url ? `<img src="${esc(a.logo_url)}" alt="" width="44" height="44">` : `<span>${esc((a.name.trim()[0] || '?').toUpperCase())}</span>`);
+const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+/** The redirect URIs typed one per line. */
+const lines = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean);
+
+/** The app's own page (settings.rs, app_page): its picture, secret, details and deleting it. */
+const appHead = document.querySelector('.ds-st-apphead[data-app]');
+if (appHead) {
+  const id = appHead.dataset.app;
+  const nameEl = appHead.querySelector('[data-app-name]');
+  const name = () => nameEl.textContent;
+
+  // Picking a picture on the tile uploads it straight away.
+  const pick = appHead.querySelector('[data-app-logo]');
+  const error = appHead.querySelector('[data-logo-error]');
+  const showError = (text) => { error.textContent = text; error.hidden = !text; };
+  pick.addEventListener('change', async () => {
+    const file = pick.files[0];
+    pick.value = '';
+    if (!file) return;
+    if (!PICTURE_TYPES.includes(file.type)) return showError('Use a PNG, JPEG or WebP picture.');
+    if (file.size > 256 * 1024) return showError('Pictures are 256 KB at most.');
+    showError('');
+    const tile = pick.closest('.ds-st-logo');
+    tile.classList.add('is-busy');
+    try {
+      const res = await fetch(`/api/v1/oauth/apps/${id}/logo`, { method: 'PUT', headers: { 'content-type': file.type }, body: file, credentials: 'same-origin' });
+      const said = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(said?.error || `The server said ${res.status}. Try again in a minute.`);
+      tile.querySelector(':scope > img, :scope > span:not(.ds-st-logo__badge)')?.remove();
+      pick.insertAdjacentHTML('afterend', appPicture({ name: name(), logo_url: said.logo_url }));
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      tile.classList.remove('is-busy');
+    }
+  });
+
+  const secretRow = document.querySelector('[data-secret]');
+  if (secretRow) {
+    rowActions(secretRow, {
+      rotate: {
+        title: 'Make a new client secret?', body: 'The old one stops working straight away.', yes: 'Make a new secret', busy: 'Making it…',
+        run: async () => {
+          const r = await api('POST', `/api/v1/oauth/apps/${id}/secret`);
+          // After close() has shown the actions again.
+          setTimeout(() => showOnce(secretRow, 'Your new client secret', [credField('Client secret', r.client_secret)]));
+        },
+      },
+    });
+  }
+
+  const deleteRow = document.querySelector('[data-app-delete]');
+  rowActions(deleteRow, {
+    delete: {
+      title: `Delete ${name()}?`, body: 'This can’t be undone. Everyone signed in through it is signed out.', yes: 'Delete it', busy: 'Deleting…',
+      run: async () => { await api('DELETE', `/api/v1/oauth/apps/${id}`); location.assign('/settings?tab=apps'); },
+    },
+  });
+
+  // Details: Save lights up once something changed.
+  const form = document.querySelector('[data-app-edit]');
+  const save = form.querySelector('[data-save]');
+  const status = form.querySelector('[data-status]');
+  const read = () => ({
+    name: form.elements.namedItem('name').value.trim(),
+    homepage_url: form.elements.namedItem('homepage_url').value.trim() || null,
+    redirect_uris: lines(form.elements.namedItem('redirect_uris').value),
+  });
+  let initial = JSON.stringify(read());
+  form.addEventListener('input', () => {
+    save.disabled = JSON.stringify(read()) === initial;
+    if (!save.disabled) say(status, '');
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = read();
+    if (!body.name) { say(status, 'Give the app a name.', 'error'); form.elements.namedItem('name').focus(); return; }
+    save.disabled = true;
+    say(status, 'Saving…');
+    try {
+      const app = await api('PATCH', `/api/v1/oauth/apps/${id}`, body);
+      nameEl.textContent = app.name;
+      form.elements.namedItem('redirect_uris').value = app.redirect_uris.join('\n');
+      initial = JSON.stringify(read());
+      say(status, 'Saved.', 'ok');
+    } catch (err) {
+      save.disabled = false;
+      say(status, err.message, 'error');
+    }
+  });
+}
+
+/** Making an app (settings.rs, new_app): once made, its id and secret take the form's place. */
+const appForm = document.querySelector('[data-app-form]');
+if (appForm) {
+  const status = appForm.querySelector('[data-status]');
+  appForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = appForm.elements;
+    const body = {
+      name: f.namedItem('name').value.trim(),
+      homepage_url: f.namedItem('homepage_url').value.trim() || null,
+      redirect_uris: lines(f.namedItem('redirect_uris').value),
+    };
+    if (!body.name) { say(status, 'Give the app a name.', 'error'); f.namedItem('name').focus(); return; }
+    const submit = appForm.querySelector('[type=submit]');
+    submit.disabled = true;
+    say(status, '');
+    try {
+      const made = await api('POST', '/api/v1/oauth/apps', body);
+      const a = made.app;
+      const card = document.createElement('div');
+      card.className = 'ds-card ds-st-made';
+      card.innerHTML = `<div class="ds-st-made__head"><span class="ds-st-logo">${appPicture(a)}</span><div><p class="ds-st-panel__title">${esc(a.name)} is ready</p><p class="ds-sub ds-sub--body">Copy the secret now: it won’t be shown again.</p></div></div>
+        ${credField('Client id', a.client_id)}${made.client_secret ? credField('Client secret', made.client_secret) : ''}
+        <div class="ds-st-foot"><a class="btn btn--primary" href="/settings?tab=apps&amp;app=${esc(a.id)}">Open ${esc(a.name)}</a></div>`;
+      appForm.replaceWith(card);
+      document.getElementById('st-new-t').textContent = a.name;
+      card.querySelector('[data-copy]').focus();
+    } catch (err) {
+      say(status, err.message, 'error');
+      submit.disabled = false;
+    }
+  });
+}

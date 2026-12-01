@@ -132,6 +132,9 @@ window, live in [`crates/hindsight-core/src/attention.rs`](../crates/hindsight-c
                       ├─ /api/v1/recap, /api/v1/users/{name}/stats (WakaTime-shaped)
                       ├─ the website and dashboard (/, /today, /projects, /usage, ...)
                       ├─ /admin (the private review panel, when configured)
+                      ├─ /api/v1/api-keys, /api/v1/my/* (your keys, your own time)
+                      ├─ /api/review/v1 (Review API for promoted keys, signed claims)
+                      ├─ /oauth/* ("Sign in with Hindsight" for program sites)
                       └─ /ws live dashboard updates
 ```
 

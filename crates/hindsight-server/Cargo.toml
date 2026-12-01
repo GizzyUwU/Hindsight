@@ -15,6 +15,7 @@ blake3 = "1.8.7"
 chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = "0.10.4"
 dotenvy = "0.15.7"
+ed25519-dalek = "2.1.1"
 futures-util = "0.3.34"
 hex = "0.4.3"
 hindsight-core = { version = "0.1.0", path = "../hindsight-core" }
@@ -23,6 +24,7 @@ reqwest = { version = "0.13.3", default-features = false, features = ["json", "f
 rust-embed = { version = "8.14.0", features = ["mime-guess", "include-exclude"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.10.9"
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros", "chrono", "uuid", "json"] }
 thiserror = "2.0.21"
 time = "0.3.45"
@@ -36,6 +38,7 @@ uuid = { version = "1.20.0", features = ["v4", "v7", "serde"] }
 workspace = true
 
 [dev-dependencies]
+axum-extra = { version = "0.12.6", features = ["cookie-private"] }
 blake3 = "1.8.7"
 http-body-util = "0.1.5"
 sqlx = "0.8.6"
