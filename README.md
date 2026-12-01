@@ -43,6 +43,8 @@ exception is what you type to Byte yourself, and only you can read that back.
 - [Development](docs/development.md): running the server, daemon and app locally
 - [Contributing](CONTRIBUTING.md)
 - [Self-hosting](deploy/README.md)
+- [Review API](docs/review-api.md): for YSWS programs and review tools reading tracked time
+- [Sign in with Hindsight](docs/oauth.md): OAuth for program sites
 
 ## License
 

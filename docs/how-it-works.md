@@ -116,6 +116,9 @@ window, live in [`crates/hindsight-core/src/attention.rs`](../crates/hindsight-c
                       ├─ /api/v1/history (per-day time, kept code, summaries)
                       ├─ /api/v1/rollups (your other devices' days for the dashboard)
                       ├─ /api/v1/recap, /api/v1/users/{name}/stats (WakaTime-shaped)
+                      ├─ /api/v1/api-keys, /api/v1/my/* (your keys, your own time)
+                      ├─ /api/review/v1 (Review API for promoted keys, signed claims)
+                      ├─ /oauth/* ("Sign in with Hindsight" for program sites)
                       └─ /ws live dashboard updates
 ```
 
