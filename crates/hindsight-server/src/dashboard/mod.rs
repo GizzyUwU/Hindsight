@@ -409,7 +409,7 @@ pub fn solo_page(title: &str, body: &str) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{title} · Hindsight</title>
 <meta name="robots" content="noindex">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
 <link rel="icon" href="/img/byte-wave.png" type="image/png">
 <script>{THEME_SCRIPT}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -682,6 +682,15 @@ pub async fn settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_consent_page_lets_its_own_form_say_where_it_came_from() {
+        // Under no-referrer a browser posts the Allow form with `Origin: null`, and
+        // oauth::decide refuses anything that isn't from this site's own page.
+        let page = solo_page("Connect an app", "");
+        assert!(page.contains(r#"<meta name="referrer" content="same-origin">"#));
+        assert!(!page.contains("no-referrer"));
+    }
 
     #[test]
     fn signing_in_comes_back_to_the_page() {
