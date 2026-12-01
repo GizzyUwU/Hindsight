@@ -152,8 +152,8 @@ one that signs in to your own (see [deploy](deploy/README.md)); a plain `cargo b
 `http://localhost:8080`. With `TAURI_SIGNING_PRIVATE_KEY` set, it also makes the signed files
 the app updates itself from ([RELEASING.md](RELEASING.md)).
 
-The **Build** workflow builds the app for every OS on each push to `main` and each pull
-request. Pushing a `v*` tag runs **Installers**, which builds the signed installers and drafts
+The **Build** workflow builds the app for every OS on each pull request (not again when it's
+merged), and `main` once a week; run it by hand for any other branch. Pushing a `v*` tag runs **Installers**, which builds the signed installers and drafts
 a release with them ([RELEASING.md](RELEASING.md)).
 
 How the pieces fit:
