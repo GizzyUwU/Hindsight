@@ -1432,3 +1432,7 @@ html:has(.dash--solo), html:has(.dash--solo) body { height: 100%; overflow: hidd
 /* A button that can't be pressed yet (Save before anything changed) looks it. */
 .dash .btn:disabled { opacity: 0.45; cursor: default; }
 .ds-st-apphead > .btn { align-self: center; }
+
+/* An app's own picture sits on nothing: the ink fill is only for the initial, and would show
+ * as a white rim through the picture's rounded or soft corners in dark mode. */
+.ds-st-logo:has(> img), .ds-oauth-tile--app:has(> img) { background: transparent; }
