@@ -1897,3 +1897,500 @@ async fn api_keys_are_made_listed_and_revoked_on_the_website_only() {
     assert_eq!(p["reviewer_notice_seen"], true);
     db.drop().await;
 }
+
+/// Stores `events` for `device` as one batch, straight into the tables (no chain checks).
+async fn store_events(pool: &PgPool, user_id: Uuid, device: Uuid, seq: i64, events: &[Event]) {
+    sqlx::query(
+        "INSERT INTO chain_batches (device_id, seq, prev_hash, hash, event_count)
+         VALUES ($1, $2, $3, $3, $4)",
+    )
+    .bind(device)
+    .bind(seq)
+    .bind(vec![seq as u8; 32])
+    .bind(events.len() as i32)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (i, e) in events.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO events (device_id, id, user_id, batch_seq, idx, ts, body)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(device)
+        .bind(e.id)
+        .bind(user_id)
+        .bind(seq)
+        .bind(i as i32)
+        .bind(e.ts)
+        .bind(serde_json::to_value(e).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+/// Credits `user_id` with `(hands_on, watching)` seconds at each of `minutes` in `project`.
+async fn credit(
+    pool: &PgPool,
+    user_id: Uuid,
+    project: &str,
+    minutes: &[chrono::DateTime<Utc>],
+    hands_on: i16,
+    watching: i16,
+) {
+    let pid: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (user_id, name) VALUES ($1, $2)
+         ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    )
+    .bind(user_id)
+    .bind(project)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for m in minutes {
+        sqlx::query(
+            "INSERT INTO credited_minutes (user_id, project_id, minute, hands_on_s, watching_s)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(user_id)
+        .bind(pid)
+        .bind(m)
+        .bind(hands_on)
+        .bind(watching)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_review_api_follows_scopes_sharing_and_holds() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let reviewer = user(pool, "ident!rev", "sidekick_bot").await;
+    let alice = user(pool, "ident!alice", "alice").await;
+    let bob = user(pool, "ident!bob", "bob").await;
+    sqlx::query(
+        "UPDATE users SET email = 'Alice@Example.com', slack_id = 'U0ALICE0001' WHERE id = $1",
+    )
+    .bind(alice)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET share_with_reviewers = false WHERE id = $1")
+        .bind(bob)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // Alice worked on "Hindsight" on the 10th: 10:00, 10:01 and 10:03.
+    let t = |h: u32, m: u32| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-11-10T{h:02}:{m:02}:00Z"))
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    credit(
+        pool,
+        alice,
+        "Hindsight",
+        &[t(10, 0), t(10, 1), t(10, 3)],
+        40,
+        20,
+    )
+    .await;
+    credit(pool, alice, "other", &[t(11, 0)], 60, 0).await;
+    let pc = device_key(pool, alice, "hsd_alice_pc").await;
+    let mut commit =
+        Event::new(t(10, 2), Source::Git, EventKind::Commit).with_project(Some("Hindsight".into()));
+    commit.meta.commit_hash = Some("abc1234".into());
+    commit.meta.git_branch = Some("main".into());
+    commit.meta.lines_added = Some(12);
+    commit.meta.typed_lines = Some(5);
+    let mut note = Event::new(t(10, 4), Source::Desktop, EventKind::CheckinAnswered)
+        .with_project(Some("Hindsight".into()));
+    note.meta.checkin_kind = Some(CheckinKind::Note);
+    note.meta.checkin_text = Some("my private note".into());
+    store_events(pool, alice, pc, 1, &[commit, note]).await;
+
+    // The reviewer's own key starts with self:read and can't reach the Review API.
+    let web = session(&state, reviewer);
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &web,
+        Some(json!({"name": "sidekick"})),
+    )
+    .await;
+    let key = made["token"].as_str().unwrap().to_string();
+    let (st, me) = call(&app, "GET", "/api/review/v1/check", Some(&key), None).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    assert_eq!(me["scopes"], json!(["self:read"]));
+    let (st, err) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/time",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(
+        err["error"].as_str().unwrap().contains("review:time"),
+        "{err}"
+    );
+
+    // The panel promotes it.
+    let all = [
+        "self:read",
+        "users:lookup",
+        "review:time",
+        "review:timeline",
+        "review:flags",
+        "review:events",
+    ];
+    sqlx::query(
+        "UPDATE api_keys SET scopes = $1, promoted_at = now(), promoted_by = 'ident!admin',
+                promote_reason = 'Sidekick'",
+    )
+    .bind(&all[..])
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Lookup by each id, never by URL for an email.
+    for body in [
+        json!({"email": " alice@EXAMPLE.com "}),
+        json!({"hca_id": "ident!alice"}),
+        json!({"slack_id": "U0ALICE0001"}),
+        json!({"username": "Alice"}),
+    ] {
+        let (st, found) = call(
+            &app,
+            "POST",
+            "/api/review/v1/users/lookup",
+            Some(&key),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body} -> {found}");
+        assert_eq!(found["id"], json!(alice), "{body}");
+        assert_eq!(found["sharing"], true);
+        assert_eq!(found["devices"], 1);
+        assert!(found.get("email").is_none(), "{found}");
+    }
+    for (body, status) in [
+        (
+            json!({"email": "a@b.co", "username": "alice"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({}), StatusCode::BAD_REQUEST),
+        (
+            json!({"email": "nobody@example.com"}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (st, _) = call(
+            &app,
+            "POST",
+            "/api/review/v1/users/lookup",
+            Some(&key),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, status);
+    }
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice@example.com/time",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Time, by Slack id, with the caller's spelling of each project.
+    let (st, time) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/U0ALICE0001/time?projects=HINDSIGHT,nope&start=2026-11-10&end=2026-11-10",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{time}");
+    assert_eq!(time["sharing"], true);
+    assert_eq!(time["held"], false);
+    let p = &time["projects"];
+    assert_eq!(p[0]["name"], "HINDSIGHT");
+    assert_eq!(p[0]["found"], true);
+    assert_eq!(
+        (p[0]["hands_on_s"].as_u64(), p[0]["effort_s"].as_u64()),
+        (Some(120), Some(180))
+    );
+    assert_eq!(p[1]["name"], "nope");
+    assert_eq!(p[1]["found"], false);
+    assert_eq!(
+        time["total"]["effort_s"], 180,
+        "only the projects asked for"
+    );
+    assert_eq!(time["total"]["commits"], 1, "{time}");
+    assert!(time["rules_version"].as_str().unwrap().starts_with('v'));
+    // The device never sealed a receipt, so the window isn't final.
+    assert_eq!(time["final"], false);
+
+    // Cached by ETag.
+    let get = |uri: &str, etag: Option<&str>| {
+        let mut req = Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"));
+        if let Some(e) = etag {
+            req = req.header(header::IF_NONE_MATCH, e);
+        }
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let uri = "/api/review/v1/users/alice/time?start=2026-11-10&end=2026-11-10";
+    let first = get(uri, None).await.unwrap();
+    let etag = first.headers()[header::ETAG].to_str().unwrap().to_string();
+    assert_eq!(first.headers()[header::CACHE_CONTROL], "private, no-cache");
+    let again = get(uri, Some(&etag)).await.unwrap();
+    assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+
+    // Once the device's receipts are late enough, the window is final.
+    sqlx::query("UPDATE devices SET receipt_chained_at = now() WHERE id = $1")
+        .bind(pc)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (_, time) = call(&app, "GET", uri, Some(&key), None).await;
+    assert_eq!(time["final"], true);
+
+    // Spans, days, commits, projects.
+    let (st, spans) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/spans?project=hindsight&start=2026-11-10&end=2026-11-10",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{spans}");
+    let spans = spans["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0]["duration"], 120);
+    assert_eq!(spans[0]["end_time"], "2026-11-10T10:02:00Z");
+    let (st, days) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/days?granularity=hour&start=2026-11-10&end=2026-11-10&tz=Europe/Warsaw",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{days}");
+    let b = days["buckets"].as_array().unwrap();
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[0]["date"], "2026-11-10T11:00", "Warsaw is an hour ahead");
+    assert_eq!(b[0]["total"]["effort_s"], 180);
+    let (_, commits) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/commits?start=2026-11-10&end=2026-11-10",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(commits["commits"][0]["hash"], "abc1234");
+    assert_eq!(commits["commits"][0]["lines_typed"], 5);
+    let (_, projects) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/projects",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 2);
+    for bad in [
+        "/api/review/v1/users/alice/days?granularity=week",
+        "/api/review/v1/users/alice/spans?start=2020-01-01&end=2026-01-01",
+        "/api/review/v1/users/alice/spans?start=soon",
+        "/api/review/v1/users/alice/timeline",
+    ] {
+        let (st, _) = call(&app, "GET", bad, Some(&key), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Flags (no review panel here) and the event timeline, without text.
+    let (st, flags) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/flags",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{flags}");
+    assert_eq!(flags["open"], json!({}));
+    let (st, tl) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/timeline?date=2026-11-10&limit=1",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tl}");
+    assert_eq!(tl["events"].as_array().unwrap().len(), 1);
+    assert_eq!(tl["has_more"], true);
+    let (_, tl) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/timeline?date=2026-11-10",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(tl["events"][1]["checkin_kind"], "note");
+    assert!(!tl.to_string().contains("private note"), "{tl}");
+    assert!(
+        !tl.to_string().contains("\"main\""),
+        "no branch names: {tl}"
+    );
+
+    // Bob doesn't share: only that, and the read is still logged.
+    let (st, off) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/bob/time",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(off, json!({"sharing": false}));
+    let (_, off) = call(
+        &app,
+        "POST",
+        "/api/review/v1/users/lookup",
+        Some(&key),
+        Some(json!({"username": "bob"})),
+    )
+    .await;
+    assert_eq!(off, json!({"sharing": false}));
+    let logged: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM review_access_log WHERE user_id = $1")
+            .bind(bob)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(logged, 2);
+    let params: Vec<Value> = sqlx::query_scalar("SELECT params FROM review_access_log")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert!(params
+        .iter()
+        .all(|p| !p.to_string().to_lowercase().contains("example.com")));
+    assert!(params.iter().any(|p| p["by"] == "email"));
+
+    // A held owner's elevated scopes pause; self:read keeps working.
+    sqlx::query("UPDATE users SET held_at = now() WHERE id = $1")
+        .bind(reviewer)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, err) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/projects",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(err["error"].as_str().unwrap().contains("on hold"), "{err}");
+    let (_, me) = call(&app, "GET", "/api/review/v1/check", Some(&key), None).await;
+    assert_eq!(me["owner_held"], true);
+    sqlx::query("UPDATE users SET held_at = NULL WHERE id = $1")
+        .bind(reviewer)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // Held accounts are read like others, marked held.
+    sqlx::query("UPDATE users SET held_at = now() WHERE id = $1")
+        .bind(alice)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (_, held) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/projects",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(held["held"], true);
+
+    // Demoted, then revoked.
+    sqlx::query("UPDATE api_keys SET scopes = '{self:read}', promoted_at = NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/api/review/v1/users/alice/projects",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE api_keys SET revoked_at = now()")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (st, _) = call(&app, "GET", "/api/review/v1/check", Some(&key), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_busy_key_is_told_when_to_come_back() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let me = user(&db.pool, "ident!busy", "busy").await;
+    let (_, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &session(&state, me),
+        Some(json!({"name": "busy"})),
+    )
+    .await;
+    let key = made["token"].as_str().unwrap().to_string();
+    for _ in 0..hindsight_server::ratelimit::PER_MINUTE {
+        let (st, _) = call(&app, "GET", "/api/review/v1/check", Some(&key), None).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let req = Request::builder()
+        .uri("/api/review/v1/check")
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = res.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=61).contains(&wait));
+    db.drop().await;
+}

@@ -17,6 +17,15 @@ What Hindsight records, what it uploads, and what never leaves your computer.
   dashboard settings. Turn it off in Settings → Privacy and they only learn that it's off;
   a held account stays readable to them. The dashboard explains this once, the first time
   you open it after signing in.
+- **What a promoted key can read** (the Review API, `/api/review/v1`), each part needing
+  its own scope: finding your account by email, Hack Club id, Slack id or username (an email
+  only ever travels in a request body, never a URL); your projects and credited time per
+  project and window; your work sessions, time per day or hour, and commit markers (time,
+  project, branch, abbreviated hash, line counts); whether your account is held and how many
+  review flags it has by category, never what they found; and, for the fraud team only,
+  your event timeline: each event's kind, time, project, tool, app and counts, never any
+  text, branch or hash. Every read about you is logged with which key made it, what it
+  asked for (projects and window, never an email) and when, for Hindsight's admins.
 - **API keys.** Keys you make in Settings → Developer read only your own data. Only a
   blake3 hash of each is kept (and a short preview); the key is shown to you once. The
   server records when each key was last used (at most once a minute), and every change to a

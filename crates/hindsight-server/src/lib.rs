@@ -17,11 +17,13 @@ pub mod history;
 pub mod profile;
 pub mod ratelimit;
 pub mod receipts;
+pub mod review;
 pub mod rollups;
 pub mod site;
 pub mod snapshots;
 pub mod state;
 pub mod stats;
+pub mod timedata;
 pub mod ws;
 
 use axum::extract::DefaultBodyLimit;
@@ -90,6 +92,16 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(snapshots::MAX_FULL_BYTES)),
         )
         .route("/api/v1/users/{username}/stats", get(stats::stats))
+        // The Review API, for keys an admin promoted (see docs/review-api.md).
+        .route("/api/review/v1/check", get(review::check))
+        .route("/api/review/v1/users/lookup", post(review::lookup))
+        .route("/api/review/v1/users/{id}/projects", get(review::projects))
+        .route("/api/review/v1/users/{id}/time", get(review::time))
+        .route("/api/review/v1/users/{id}/spans", get(review::spans))
+        .route("/api/review/v1/users/{id}/days", get(review::days))
+        .route("/api/review/v1/users/{id}/commits", get(review::commits))
+        .route("/api/review/v1/users/{id}/flags", get(review::flags))
+        .route("/api/review/v1/users/{id}/timeline", get(review::timeline))
         .route("/ws", get(ws::ws))
         // The dashboard, a page per tab; signed out, `/` is the landing page.
         .route("/", get(dashboard::home))
