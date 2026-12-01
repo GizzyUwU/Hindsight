@@ -35,6 +35,8 @@ pub struct AppState {
     /// Slack names and pictures by Slack ID, with when each was looked up, so drawing a
     /// dashboard page doesn't wait on Slack every time.
     pub slack: Arc<crate::auth::SlackCache>,
+    /// Wakes the Slack channel bot ([`crate::slack_channels`]) when someone signs in.
+    pub slack_invites: Arc<tokio::sync::Notify>,
 }
 
 impl FromRef<AppState> for Key {
@@ -69,6 +71,7 @@ impl AppState {
             events,
             http,
             slack: Arc::default(),
+            slack_invites: Arc::default(),
         })
     }
 }

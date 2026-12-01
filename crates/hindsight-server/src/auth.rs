@@ -472,6 +472,8 @@ pub async fn callback(
     };
     let (user_id, username) = upsert_user(&s.pool, &info, &slack).await?;
     tracing::info!(%username, "user logged in");
+    // A new account (or one with a new Slack id) is added to the Slack channels.
+    s.slack_invites.notify_one();
 
     let secure = s.cfg.secure_cookies();
     let jar = jar

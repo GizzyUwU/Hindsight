@@ -1605,3 +1605,143 @@ async fn profile_and_devices_change_from_settings() {
     assert_eq!(st, StatusCode::NOT_FOUND);
     db.drop().await;
 }
+
+/// A stand-in for Slack's Web API: `C1` needs the bot to join it first, `C2` is archived,
+/// and `U0000000002` is already in every channel. Remembers every call, in order.
+async fn fake_slack() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::extract::{Path, State};
+    use axum::Form;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    type Calls = Arc<Mutex<Vec<String>>>;
+    async fn api(
+        State(calls): State<Calls>,
+        Path(method): Path<String>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> axum::Json<Value> {
+        let channel = form.get("channel").cloned().unwrap_or_default();
+        let user = form.get("users").cloned().unwrap_or_default();
+        let mut calls = calls.lock().unwrap();
+        let joined = calls.iter().any(|c| c == "conversations.join C1");
+        calls.push(format!("{method} {channel} {user}").trim().to_string());
+        let error = match (method.as_str(), channel.as_str()) {
+            ("conversations.join", _) => None,
+            (_, "C2") => Some("is_archived"),
+            (_, "C1") if !joined => Some("not_in_channel"),
+            _ if user == "U0000000002" => Some("already_in_channel"),
+            _ => None,
+        };
+        axum::Json(match error {
+            None => json!({ "ok": true }),
+            Some(e) => json!({ "ok": false, "error": e }),
+        })
+    }
+
+    let calls: Calls = Arc::default();
+    let app = Router::new()
+        .route("/api/{method}", axum::routing::post(api))
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}/api"), calls)
+}
+
+#[tokio::test]
+async fn everyone_with_slack_is_added_to_the_channels_once() {
+    use hindsight_server::slack_channels::{round, SlackBot};
+
+    let Ok(base_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping Postgres integration test");
+        return;
+    };
+    let db = TestDb::create(&base_url).await;
+    hindsight_server::prepare_database(&db.pool)
+        .await
+        .expect("migrations");
+    let (api, calls) = fake_slack().await;
+    let bot = SlackBot {
+        token: "xoxb-test".into(),
+        channels: vec!["C1".into(), "C2".into()],
+        api,
+        pace: std::time::Duration::ZERO,
+    };
+    let http = reqwest::Client::new();
+
+    for (hca, name, slack) in [
+        ("ident!a", "ada", Some("U0000000001")),
+        ("ident!b", "bo", Some("U0000000002")),
+        ("ident!c", "cy", None),
+        ("ident!d", "di", Some("U456")),
+    ] {
+        sqlx::query("INSERT INTO users (hca_id, username, slack_id) VALUES ($1, $2, $3)")
+            .bind(hca)
+            .bind(name)
+            .bind(slack)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let invites = || async {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT i.channel_id, u.username, i.outcome FROM slack_channel_invites i
+             JOIN users u ON u.id = i.user_id ORDER BY 1, 2",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    };
+    let row = |c: &str, u: &str, o: &str| (c.to_string(), u.to_string(), o.to_string());
+
+    // Everyone already signed up: the bot joins C1 and adds them; C2 is left for later.
+    assert_eq!(round(&db.pool, &http, &bot).await.unwrap(), 1);
+    assert_eq!(
+        invites().await,
+        vec![
+            row("C1", "ada", "invited"),
+            row("C1", "bo", "already_in_channel"),
+        ],
+        "no Slack id, or a malformed one: never sent; an archived channel: nobody marked done"
+    );
+    assert_eq!(
+        calls.lock().unwrap().clone(),
+        vec![
+            "conversations.invite C1 U0000000001",
+            "conversations.join C1",
+            "conversations.invite C1 U0000000001",
+            "conversations.invite C1 U0000000002",
+            "conversations.invite C2 U0000000001",
+        ]
+    );
+
+    let since = |n: usize| calls.lock().unwrap()[n..].to_vec();
+
+    // Nobody is asked about twice, even after leaving the channel.
+    let seen = calls.lock().unwrap().len();
+    assert_eq!(round(&db.pool, &http, &bot).await.unwrap(), 0);
+    assert_eq!(since(seen), vec!["conversations.invite C2 U0000000001"]);
+
+    // Someone new signs up, and an account's Slack id changes: both are added.
+    sqlx::query(
+        "INSERT INTO users (hca_id, username, slack_id) VALUES ('ident!e', 'ed', 'U0000000005')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET slack_id = 'U0000000009' WHERE username = 'ada'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let seen = calls.lock().unwrap().len();
+    assert_eq!(round(&db.pool, &http, &bot).await.unwrap(), 2);
+    assert_eq!(
+        since(seen)[..2].to_vec(),
+        vec![
+            "conversations.invite C1 U0000000009",
+            "conversations.invite C1 U0000000005",
+        ]
+    );
+
+    db.drop().await;
+}
