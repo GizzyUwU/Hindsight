@@ -44,6 +44,9 @@ services:
       ADMIN_UPSTREAM: ${ADMIN_UPSTREAM:-}
       # Signs claims, the frozen records of a ship's time; derived from SESSION_SECRET if unset.
       CLAIM_SIGNING_KEY: ${CLAIM_SIGNING_KEY:-}
+      # Slack channels everyone is added to, and the bot that adds them (both or neither).
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_CHANNELS: ${SLACK_CHANNELS:-}
     ports:
       - "127.0.0.1:${HINDSIGHT_PORT:-8080}:8080"
     # If your reverse proxy runs in Docker (Nginx Proxy Manager, Traefik, Caddy), also join

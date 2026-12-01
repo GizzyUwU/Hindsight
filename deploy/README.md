@@ -12,7 +12,7 @@ HTTPS reverse proxy (Nginx Proxy Manager, Traefik, Caddy...). Below,
 
 ## 1. Let Portainer pull the image
 
-The repo is private, so its image is too.
+The image on ghcr.io is private, even though the repo isn't.
 
 1. On GitHub: **Settings > Developer settings > Personal access tokens > Tokens (classic) >
    Generate new token**, with only the `read:packages` scope. (Fine-grained tokens can't
@@ -46,12 +46,30 @@ In your app at <https://auth.hackclub.com> (Developer Apps), add the redirect UR
 | `ADMIN_HCA_IDS`     | optional, the admin panel's Hack Club Auth ids, comma-separated: they see an Admin link in the dashboard |
 | `CLAIM_SIGNING_KEY` | optional, `openssl rand -hex 32`: signs claims (records of a ship's time). Unset, it's derived from `SESSION_SECRET`; set it so you can change that secret without changing the key reviewers verify against |
 | `ADMIN_UPSTREAM`    | optional, with the admin panel's stack running: `http://secrets:8090`, which this server serves at `/admin` on its own address |
+| `SLACK_CHANNELS`    | optional, Slack channel ids (`C0123ABCDEF`, comma-separated) everyone with a Slack account is added to, see below |
+| `SLACK_BOT_TOKEN`   | with `SLACK_CHANNELS`: the bot token (`xoxb-...`) of the app that adds them |
 
 **Deploy the stack.** The server applies its migrations on startup; its logs should end
 with `hindsight-server listening`.
 
 `POSTGRES_PASSWORD` is only read when the database volume is first created. To change it
 later, change it inside Postgres too (`ALTER USER hindsight PASSWORD '...'`).
+
+**Slack channels (optional).** The server can add everyone with a Slack account to some
+Slack channels: everyone already signed up when you turn it on, then each new person at
+their first sign-in. Each person is added once, so someone who leaves a channel stays out.
+
+1. At <https://api.slack.com/apps>, **Create New App > From a manifest**, pick the workspace
+   and paste [`slack-app-manifest.yml`](slack-app-manifest.yml). Install it (on a workspace
+   you don't run, such as Hack Club's, an admin has to approve it first) and copy the **Bot
+   User OAuth Token** (`xoxb-...`) from **OAuth & Permissions** into `SLACK_BOT_TOKEN`.
+2. Put the channels' ids in `SLACK_CHANNELS`. A channel's id is at the bottom of its details
+   in Slack. The bot joins public channels by itself; add it to a private one by hand
+   (`/invite @Hindsight` in the channel).
+
+The logs say `adding people to Slack channels` on startup, and `Slack channel invites sent`
+after each round that added someone. If Slack refuses for a whole channel (archived, the bot
+not in it, a missing scope), the log says so and that channel is tried again an hour later.
 
 ## 4. HTTPS in front
 
@@ -103,21 +121,37 @@ docker run --rm -v hindsight_backups:/b alpine cat /b/hindsight-<date>.sql.gz \
   | gunzip | docker exec -i hindsight-postgres-1 psql -U hindsight -d hindsight
 ```
 
-## 7. A tester's computer
+## 7. Signing computers in to your server
 
-1. Get the daemon: the `hindsight-daemon-<os>-<arch>` artifact of a green **Build** run, or
-   `cargo install --path crates/hindsight-daemon`. Put it on the `PATH`.
-2. Start it and link it to your server (the URL is saved, so this is once per computer):
+The installers on the Releases page sign people in at the hosted server. To point a computer
+at yours:
 
-   ```sh
-   hindsight-daemon run                                   # keep it running
-   hindsight-daemon login --server https://hindsight.example.com
-   ```
+- **Build your own installer** that signs in to your server, and hand that out:
 
-   `login` prints a link; they sign in with Hack Club and approve the device.
-3. Install the [Claude Code hooks](../adapters/claude-code/README.md) and the
-   [VS Code extension](../adapters/vscode/README.md).
-4. The desktop app (tray, Byte, dashboard) is built with `npm run tauri build` in
-   `apps/desktop`; it talks to the local daemon only.
+  ```sh
+  node scripts/build-installer.mjs --server https://hindsight.example.com
+  ```
+
+  Setup's sign-in then goes to your server. See
+  [INSTALL.md](../INSTALL.md#building-the-installer) for what the build needs.
+- **Or switch a computer that has the normal installer.** Before signing in (or after
+  signing out), sign in from a terminal with the daemon's full path from
+  [INSTALL.md](../INSTALL.md#signing-in-from-a-terminal):
+
+  ```sh
+  hindsight-daemon login --server https://hindsight.example.com
+  ```
+
+  `login` prints a link; they sign in with Hack Club and approve the device. The server is
+  saved, so this is once per computer.
+- **Without the app** (a server, a lab machine): build the daemon with
+  `cargo install --path crates/hindsight-daemon`, run `hindsight-daemon run`, `login` as
+  above, then `hindsight-daemon connect` to set up the tools it finds.
 
 `hindsight-daemon status` shows whether batches are syncing.
+
+Installed apps update themselves from this repo's GitHub Releases, whatever server they're
+signed in to (`plugins.updater` in `apps/desktop/src-tauri/tauri.conf.json`). That includes an
+installer you built: an update replaces it with the official build, which keeps each
+computer's saved server but sends new sign-ins to the hosted one. To stop that, point the
+updater at your own releases with your own key ([RELEASING.md](../RELEASING.md)).

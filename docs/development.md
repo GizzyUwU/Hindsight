@@ -17,11 +17,19 @@ cargo run -p hindsight-daemon -- run          # local API on 127.0.0.1:5292
 cargo run -p hindsight-daemon -- login        # link this device (device-code flow)
 cargo run -p hindsight-daemon -- status
 
-# 4. Desktop app (tray icon, Byte popup, recap)
+# 4. Desktop app (tray, Byte, dashboard, setup)
 cd apps/desktop
 npm install
 npm run tauri dev
 ```
+
+A `tauri dev` build never starts the daemon on its own, registers itself at login, rewrites
+your tools' hooks or updates itself: run the daemon yourself (step 3). Setup's tools step
+connects them through an installed daemon, if there is one, so hooks never point at
+`target/debug`.
+
+The website's dashboard is drawn by the server from the files in `website/`; a debug server
+reads them from disk on every request, so edits show up on reload.
 
 Then install the [Claude Code adapter](../adapters/claude-code/README.md) (or the
 [Codex hooks](../adapters/codex/README.md), the [Cursor hooks](../adapters/cursor/README.md), the [Antigravity hooks](../adapters/antigravity/README.md), or the [OpenCode plugin](../adapters/opencode/README.md)) so your prompts and tool use reach the daemon
@@ -64,10 +72,14 @@ api_key = <contents of the daemon's local-token file>
 ### Checks
 
 ```sh
+(cd apps/desktop && npm ci && npm run build)   # the app embeds its frontend at compile time
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace      # set DATABASE_URL to also run the Postgres integration test
 ```
+
+To build the installer, see [INSTALL.md](../INSTALL.md#building-the-installer); to cut a
+release, [RELEASING.md](../RELEASING.md).
 
 ## Deploy
 

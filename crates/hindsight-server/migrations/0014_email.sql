@@ -1,5 +1,5 @@
 -- The email on your Hack Club account, copied at each website sign-in, so Hack Club reviewers
--- (with a promoted key, see 0014) can find your account the way they find it on Hackatime.
+-- (with a promoted key, see 0015) can find your account the way they find it on Hackatime.
 -- It is never shown on a public page. Daemon sign-ins don't refresh it: the device-code flow
 -- never talks to Hack Club Auth.
 --

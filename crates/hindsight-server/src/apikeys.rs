@@ -1,5 +1,5 @@
 //! API keys: made in Settings to read your own time, promotable by an admin to read other
-//! people's for Hack Club reviews (see `migrations/0014_api_keys.sql`).
+//! people's for Hack Club reviews (see `migrations/0015_api_keys.sql`).
 //!
 //! - `GET /api/v1/api-keys`: your keys.
 //! - `POST /api/v1/api-keys`: make one, with self scopes only. The key is in the response

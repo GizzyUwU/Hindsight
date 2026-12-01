@@ -37,8 +37,8 @@ with a `daemon-path` file naming the daemon, which the plugin runs ahead of anyt
    hindsight-daemon status
    ```
 
-   `events` should grow as you prompt OpenCode, and the dashboard's Settings page lists
-   OpenCode under Connections.
+   `events` should grow as you prompt OpenCode, and the app's setup (Settings → Setup → Run
+   setup again) shows OpenCode with a tick.
 
 ## What gets recorded
 

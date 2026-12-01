@@ -26,14 +26,17 @@ minimizing the agent closes the window immediately.
   or after it: a prompt, an edit in your editor, a diff review, an answer to Byte, browser
   research or your own commit. Scrolling while the agent one-shots a project earns 5 minutes,
   not the hour it took. Byte asks a question shortly before those 5 minutes run out while an
-  agent is working, so if you are following along, answering keeps your time counting.
+  agent is working, so if you are following along, answering keeps your time counting. You
+  can snooze him for 30 minutes, an hour or two from the tray or Settings → Tracking; while
+  he's snoozed, nothing reminds you before those 5 minutes run out.
   - A **quick reply** (a prompt or answer under 20 characters, like "continue" or "ok")
     only reaches 1 minute either side, so typing "continue" every few minutes doesn't keep
     the clock running. Neither does sending a prompt you already sent in the last hour.
   - A **prompt** (or answer to Byte) reaches back only as long as writing it takes, at 3
     characters a second: 1 minute for a short one, the full 5 for about 900 characters.
-  - A prompt given to headless Claude Code (`claude -p`) isn't one: nobody typed it into a
-    session, and a script can send one every few seconds. Typing a one-off `claude -p` by hand loses only that prompt's reach.
+  - A prompt given to a headless agent (`claude -p`, `codex exec`) isn't one: nobody typed
+    it into a session, and a script can send one every few seconds. Typing a one-off by hand
+    loses only that prompt's reach.
   - Neither is a prompt with no keyboard or mouse input in the agent app within 25 seconds
     of it, on the same computer: a script typing into the agent's session while you're away
     earns nothing.
@@ -88,7 +91,13 @@ different from one the agent wrote in one go:
   apply), you then wrote the agent a real prompt in that session, and the same tool worked
   afterwards. The agent getting past a failure by itself doesn't count, and neither does
   "try again". Shown, never credited.
-- **AI code kept** and **reprompts per session**, as before.
+- **AI code kept**: of the lines the agent wrote, the share still in the repo a week later.
+- **Reprompts per session**: prompts after the first in each agent session.
+
+The **Usage** tab shows what your agents used: tokens by model, agent, project and day, and
+what they would have cost at API prices (Claude, OpenAI, Gemini and other providers' models).
+In the app, set your AI subscriptions per month (Settings → Tracking) to compare that with what
+you pay.
 
 The exact rules, with tests for overlapping windows, idle gaps and agents that outlive the
 window, live in [`crates/hindsight-core/src/attention.rs`](../crates/hindsight-core/src/attention.rs).
@@ -102,37 +111,50 @@ window, live in [`crates/hindsight-core/src/attention.rs`](../crates/hindsight-c
   Antigravity hooks  ┤
   OpenCode plugin    ┤
   Zed agent threads  ┤
-  VS Code extension  ┼─▶  hindsight-daemon  (one small Rust binary)
+  VS Code extension  ┤
+  Zed extension      ┼─▶  hindsight-daemon  (one small Rust binary)
   WakaTime (legacy) ─┘     │  SQLite: events + hash-chained batches
-                           │  local API on 127.0.0.1 (token file)
-        Byte popup, tray   │
-  apps/desktop (Tauri) ◀───┤
+                           │  local API on 127.0.0.1:5292 (token file)
+                           │
+  Hindsight app (Tauri) ◀──┤  tray, Byte, dashboard, setup, snapshots;
+                           │  keeps the daemon running, connects your tools,
+                           │  updates itself from GitHub Releases
+                           │
                            │  every minute: new hash-chained event batches
                            ▼
                     hindsight-server  (axum + Postgres)
                       ├─ Hack Club Auth login, device-code login for daemons
-                      ├─ /api/v1/batches (verify chain, store events, compute time)
+                      ├─ /api/v1/batches (verify chain, store events, compute time, receipts)
                       ├─ /api/v1/extras (kept-code counts, day summaries, settings)
-                      ├─ /api/v1/history (per-day time, kept code, summaries)
-                      ├─ /api/v1/rollups (your other devices' days for the dashboard)
+                      ├─ /api/v1/history, /api/v1/rollups (your days, across your computers)
+                      ├─ /api/v1/snapshots, /api/v1/evidence (pictures, and proving them)
+                      ├─ /api/v1/me, /api/v1/devices (profile, your computers)
                       ├─ /api/v1/recap, /api/v1/users/{name}/stats (WakaTime-shaped)
+                      ├─ the website and dashboard (/, /today, /projects, /usage, ...)
+                      ├─ /admin (the private review panel, when configured)
                       ├─ /api/v1/api-keys, /api/v1/my/* (your keys, your own time)
                       ├─ /api/review/v1 (Review API for promoted keys, signed claims)
                       ├─ /oauth/* ("Sign in with Hindsight" for program sites)
                       └─ /ws live dashboard updates
 ```
 
-| Path                       | What it is                                                                 |
-| -------------------------- | -------------------------------------------------------------------------- |
-| `crates/hindsight-core`    | Event schema, privacy helpers, hash chain, attention windows, API types    |
-| `crates/hindsight-daemon`  | Local collector and CLI: `run`, `emit`, `status`, `login`, `connect`       |
-| `crates/hindsight-server`  | Central API, migrations, Hack Club Auth                                    |
-| `apps/desktop`             | Tauri v2 + SvelteKit: tray, Byte popup, recap                              |
-| `adapters/claude-code`     | Hook config and install guide for Claude Code                              |
-| `adapters/codex`           | Hook config and install guide for Codex (CLI, desktop app, VS Code)        |
-| `adapters/cursor`          | Hook config and install guide for Cursor's agent and Tab                   |
-| `adapters/antigravity`     | Hook config and install guide for Antigravity's agent (app, IDE, `agy` CLI) |
-| `adapters/opencode`        | Plugin and install guide for OpenCode                                      |
-| `adapters/vscode`          | VS Code extension: edits and diff reviews                                  |
-| `adapters/zed`             | Zed extension: edits, through the daemon's `lsp` language server           |
+The dashboard is the same in the app and on the website: Home, Today, Projects, Usage,
+Recaps and Snapshots, plus Settings. The app draws it from the daemon (and falls back to a local
+estimate offline); the website is drawn by the server.
 
+| Path                       | What it is                                                                  |
+| -------------------------- | --------------------------------------------------------------------------- |
+| `crates/hindsight-core`    | Event schema, privacy helpers, hash chain, attention windows, pricing, API types |
+| `crates/hindsight-daemon`  | Local collector and CLI: `run`, `emit`, `status`, `login`, `connect`, `presence` |
+| `crates/hindsight-server`  | Central API, crediting, web dashboard, migrations, Hack Club Auth           |
+| `apps/desktop`             | Tauri v2 + SvelteKit: tray, Byte, dashboard, first-run setup, updates       |
+| `website`                  | Landing page and the dashboard's stylesheets and scripts, served by the server |
+| `adapters/claude-code`     | Hook config and install guide for Claude Code                               |
+| `adapters/codex`           | Hook config and install guide for Codex (CLI, desktop app, VS Code)         |
+| `adapters/cursor`          | Hook config and install guide for Cursor's agent and Tab                    |
+| `adapters/antigravity`     | Hook config and install guide for Antigravity's agent (app, IDE, `agy` CLI) |
+| `adapters/opencode`        | Plugin and install guide for OpenCode                                       |
+| `adapters/vscode`          | VS Code extension (also Cursor, Antigravity, Windsurf): edits and diff reviews |
+| `adapters/zed`             | Zed extension: edits, through the daemon's `lsp` language server            |
+| `deploy`                   | Docker Compose stack and guide for running the server                       |
+| `scripts`                  | Installer build, release file names, update manifest, winget manifests      |

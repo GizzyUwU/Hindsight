@@ -3,15 +3,16 @@ name: Build
 # Builds the whole app for every OS: the daemon, the VS Code extension, the desktop app and its
 # installer (scripts/build-installer.mjs), one job per OS and processor, each on a runner of
 # that kind so nothing is cross-compiled. Each installer is kept as a run artifact for 14 days,
-# so any commit on `main` or a pull request can be downloaded and tried.
+# so any pull request can be downloaded and tried.
 #
-# Runs on pushes to `main`, on pull requests and by hand. The Installers workflow calls it for
+# Runs on pull requests and by hand, not again when one is merged: the pull request already
+# built it. Once a week it builds `main` too, which is what refreshes the Rust cache pull
+# requests start from (only `main` and tags save it). The Installers workflow calls it for
 # `v*` tags and puts the results in a draft release.
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: &ignored
+  pull_request:
+    paths-ignore:
       - "**.md"
       - docs/**
       - img/**
@@ -21,8 +22,8 @@ on:
       - Dockerfile
       - .dockerignore
       - docker-compose.yml
-  pull_request:
-    paths-ignore: *ignored
+  schedule:
+    - cron: "0 4 * * 1" # Mondays, 04:00 UTC
   workflow_dispatch:
   workflow_call:
 

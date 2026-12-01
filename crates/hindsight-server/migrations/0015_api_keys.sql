@@ -42,7 +42,7 @@ CREATE TABLE review_access_log (
     id             bigserial PRIMARY KEY,
     user_id        uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,    -- whose data
     api_key_id     uuid REFERENCES api_keys (id) ON DELETE SET NULL,
-    oauth_token_id uuid,                                                     -- see 0015
+    oauth_token_id uuid,                                                     -- see 0016
     endpoint       text NOT NULL,
     params         jsonb NOT NULL DEFAULT '{}',
     at             timestamptz NOT NULL DEFAULT now()

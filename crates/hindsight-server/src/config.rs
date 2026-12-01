@@ -45,6 +45,9 @@ pub struct Config {
     /// Signs claims (`CLAIM_SIGNING_KEY`, 64 hex characters: an ed25519 seed). Unset, it is
     /// derived from `SESSION_SECRET`, like the receipt key, so it survives restarts.
     pub claim_signing_key: String,
+    /// The bot that adds everyone to the Slack channels in `SLACK_CHANNELS`
+    /// (`SLACK_BOT_TOKEN`); unset, nobody is added (see [`crate::slack_channels`]).
+    pub slack_bot: Option<crate::slack_channels::SlackBot>,
 }
 
 /// `ADMIN_UPSTREAM` checked: plain `http://` to a host on the private network, no path, so
@@ -158,6 +161,10 @@ impl Config {
             admin_url: opt("ADMIN_URL").unwrap_or_else(|| "/admin".into()),
             admin_upstream: admin_upstream(opt("ADMIN_UPSTREAM"))?,
             claim_signing_key,
+            slack_bot: crate::slack_channels::bot_from(
+                opt("SLACK_BOT_TOKEN"),
+                opt("SLACK_CHANNELS"),
+            )?,
         })
     }
 
@@ -201,6 +208,7 @@ impl Config {
             admin_url: "/admin".into(),
             admin_upstream: None,
             claim_signing_key: "42".repeat(32),
+            slack_bot: None,
         }
     }
 }

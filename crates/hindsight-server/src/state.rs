@@ -39,6 +39,8 @@ pub struct AppState {
     pub api_rate: Arc<crate::ratelimit::RateLimiter>,
     /// Signs claims (see [`crate::claims`]).
     pub claim_key: Arc<ed25519_dalek::SigningKey>,
+    /// Wakes the Slack channel bot ([`crate::slack_channels`]) when someone signs in.
+    pub slack_invites: Arc<tokio::sync::Notify>,
 }
 
 impl FromRef<AppState> for Key {
@@ -76,6 +78,7 @@ impl AppState {
             slack: Arc::default(),
             api_rate: Arc::default(),
             claim_key,
+            slack_invites: Arc::default(),
         })
     }
 }
