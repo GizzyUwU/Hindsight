@@ -27,19 +27,22 @@ whichever of these you already have.
 
 Grab the installer for Windows, macOS or Linux from
 [Releases](https://github.com/MIXIDtheSilly/Hindsight/releases) and run it. Byte handles the
-rest: you sign in with Hack Club, he connects your tools, and you're done. If you want the
-details, they're in [INSTALL.md](INSTALL.md).
+rest: you sign in with Hack Club, he connects your tools, and you're done. After that it keeps
+itself up to date. If you want the details, they're in [INSTALL.md](INSTALL.md).
 
 ## Privacy
 
 Hindsight never stores your prompts or your code. It keeps timings, lengths, line counts and
 hashes, and the counting happens on the server so nobody can just report extra hours. The one
-exception is what you type to Byte yourself, and only you can read that back.
-[docs/privacy.md](docs/privacy.md) has the full list of what's recorded and what gets uploaded.
+exception is what you type to Byte yourself: it's yours to read back, and Hindsight's
+reviewers can open it only when checking activity that looks forged. Your stats stay private
+unless you make them public. [docs/privacy.md](docs/privacy.md) has the full list of what's
+recorded, what gets uploaded and who can see it.
 
 ## More
 
-- [How time is counted](docs/how-it-works.md): the rules, and how the pieces fit together
+- [How time is counted](docs/how-it-works.md): the rules, the dashboard, and how the pieces fit together
+- [Privacy](docs/privacy.md): what's recorded, what's uploaded, who can see it
 - [Development](docs/development.md): running the server, daemon and app locally
 - [Contributing](CONTRIBUTING.md)
 - [Self-hosting](deploy/README.md)

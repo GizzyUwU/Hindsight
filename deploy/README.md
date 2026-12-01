@@ -12,7 +12,7 @@ HTTPS reverse proxy (Nginx Proxy Manager, Traefik, Caddy...). Below,
 
 ## 1. Let Portainer pull the image
 
-The repo is private, so its image is too.
+The image on ghcr.io is private, even though the repo isn't.
 
 1. On GitHub: **Settings > Developer settings > Personal access tokens > Tokens (classic) >
    Generate new token**, with only the `read:packages` scope. (Fine-grained tokens can't
@@ -102,21 +102,37 @@ docker run --rm -v hindsight_backups:/b alpine cat /b/hindsight-<date>.sql.gz \
   | gunzip | docker exec -i hindsight-postgres-1 psql -U hindsight -d hindsight
 ```
 
-## 7. A tester's computer
+## 7. Signing computers in to your server
 
-1. Get the daemon: the `hindsight-daemon-<os>-<arch>` artifact of a green **Build** run, or
-   `cargo install --path crates/hindsight-daemon`. Put it on the `PATH`.
-2. Start it and link it to your server (the URL is saved, so this is once per computer):
+The installers on the Releases page sign people in at the hosted server. To point a computer
+at yours:
 
-   ```sh
-   hindsight-daemon run                                   # keep it running
-   hindsight-daemon login --server https://hindsight.example.com
-   ```
+- **Build your own installer** that signs in to your server, and hand that out:
 
-   `login` prints a link; they sign in with Hack Club and approve the device.
-3. Install the [Claude Code hooks](../adapters/claude-code/README.md) and the
-   [VS Code extension](../adapters/vscode/README.md).
-4. The desktop app (tray, Byte, dashboard) is built with `npm run tauri build` in
-   `apps/desktop`; it talks to the local daemon only.
+  ```sh
+  node scripts/build-installer.mjs --server https://hindsight.example.com
+  ```
+
+  Setup's sign-in then goes to your server. See
+  [INSTALL.md](../INSTALL.md#building-the-installer) for what the build needs.
+- **Or switch a computer that has the normal installer.** Before signing in (or after
+  signing out), sign in from a terminal with the daemon's full path from
+  [INSTALL.md](../INSTALL.md#signing-in-from-a-terminal):
+
+  ```sh
+  hindsight-daemon login --server https://hindsight.example.com
+  ```
+
+  `login` prints a link; they sign in with Hack Club and approve the device. The server is
+  saved, so this is once per computer.
+- **Without the app** (a server, a lab machine): build the daemon with
+  `cargo install --path crates/hindsight-daemon`, run `hindsight-daemon run`, `login` as
+  above, then `hindsight-daemon connect` to set up the tools it finds.
 
 `hindsight-daemon status` shows whether batches are syncing.
+
+Installed apps update themselves from this repo's GitHub Releases, whatever server they're
+signed in to (`plugins.updater` in `apps/desktop/src-tauri/tauri.conf.json`). That includes an
+installer you built: an update replaces it with the official build, which keeps each
+computer's saved server but sends new sign-ins to the hosted one. To stop that, point the
+updater at your own releases with your own key ([RELEASING.md](../RELEASING.md)).

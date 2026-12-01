@@ -10,7 +10,9 @@ Only lengths, typed-vs-pasted ratios, line counts and keyed hashes may be record
 
 The single exception is text the user deliberately writes to Byte (answers and notes), in
 `EventMeta::checkin_text`. It's allowed only on check-in events (`Event::check_text`, enforced
-by both daemon and server) and is readable only by its author. Don't widen it.
+by both daemon and server) and is readable only by its author (and by a reviewer who opens a
+flagged person's answer, which is logged). Don't widen it. Snapshot pictures are uploaded
+only for their owner, and never on the event itself.
 
 - Put sensitive strings through `hindsight_core::privacy::Hasher`; don't add free-text fields
   to `EventMeta` (it rejects unknown fields on purpose).
@@ -29,24 +31,27 @@ You need Rust (the stable toolchain is pinned by `rust-toolchain.toml`), Node 20
 ```sh
 docker compose up -d                       # Postgres
 cp .env.example .env
+(cd apps/desktop && npm install && npm run build)   # the app embeds this at compile time
 cargo build --workspace
-cd apps/desktop && npm install             # only for the desktop app
 ```
 
-On Linux the desktop app also needs the Tauri system libraries (webkit2gtk 4.1, libappindicator,
-librsvg). See [the Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Building the
-daemon and server needs none of this: `cargo build -p hindsight-daemon -p hindsight-server`.
+On Linux the desktop app also needs the Tauri system libraries (the full list is in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml); see also
+[the Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)). Building the daemon and
+server needs none of this: `cargo build -p hindsight-daemon -p hindsight-server`.
 
 ## Before you open a PR
 
 CI runs exactly these, so please run them first:
 
 ```sh
+(cd apps/desktop && npm ci && npm run check && npm run build)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 DATABASE_URL=postgres://hindsight:hindsight@localhost:5432/hindsight cargo test --workspace
-cd apps/desktop && npm run check && npm run build
 ```
+
+CI also builds the app for Windows, macOS and Linux on every pull request.
 
 The server's integration test creates a throwaway database, so it never touches your dev data.
 Without `DATABASE_URL` it is skipped.
@@ -54,7 +59,10 @@ Without `DATABASE_URL` it is skipped.
 ## Guidelines
 
 - **Keep the daemon light.** It targets under about 20 MB of idle RAM on a 10-year-old laptop:
-  no screen capture, no polling loops, no new heavy dependencies without a good reason.
+  no background screen capture (snapshots happen only when asked), no polling loops beyond
+  presence's 5-second check, no new heavy dependencies without a good reason.
+- **Nothing an antivirus would flag.** No keyboard hooks, no raw input: presence asks the OS
+  for the idle time and the focused app, nothing more.
 - **Test the logic that decides time.** Anything touching `attention.rs`, the hash chain or
   validation needs unit tests, including the awkward edge cases.
 - **sqlx queries are runtime queries** (no `query!` macros) so builds never need a database.
@@ -67,8 +75,11 @@ Without `DATABASE_URL` it is skipped.
 ## Adding an adapter
 
 An adapter turns another tool's activity into `Event`s. Look at `adapters/claude-code` and
-`crates/hindsight-daemon/src/hook.rs` for the pattern: map the payload to events, store
-lengths and hashes only, print nothing to stdout, and document exactly what is recorded.
+`crates/hindsight-daemon/src/hook.rs` for the pattern (`codex.rs`, `cursor.rs`,
+`antigravity.rs` and `zed_agent.rs` are the others): map the payload to events, store lengths
+and hashes only, print nothing to stdout, and document exactly what is recorded in the
+adapter's README and [docs/privacy.md](docs/privacy.md). If installing it touches the user's
+config, add it to `hindsight-daemon connect` / `disconnect` (`connect.rs`).
 
 ## Reporting security issues
 
