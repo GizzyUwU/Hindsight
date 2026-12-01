@@ -745,8 +745,38 @@ document.querySelectorAll('[data-grant]').forEach((row) => {
   });
 });
 
+/** An app's picture, or its initial (settings.rs, app_picture). */
+const appPicture = (a) => (a.logo_url ? `<img src="${esc(a.logo_url)}" alt="" width="44" height="44">` : `<span>${esc((a.name.trim()[0] || '?').toUpperCase())}</span>`);
+const CAMERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></svg>';
+const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
 function appRow(row) {
   const name = row.querySelector('[data-row-name]').textContent;
+  // Picking a picture on the tile uploads it straight away.
+  const pick = row.querySelector('[data-app-logo]');
+  const error = row.querySelector('[data-row-error]');
+  const showError = (text) => { error.textContent = text; error.hidden = !text; };
+  pick?.addEventListener('change', async () => {
+    const file = pick.files[0];
+    pick.value = '';
+    if (!file) return;
+    if (!PICTURE_TYPES.includes(file.type)) return showError('Use a PNG, JPEG or WebP picture.');
+    if (file.size > 256 * 1024) return showError('Pictures are 256 KB at most.');
+    showError('');
+    const tile = pick.closest('.ds-st-logo');
+    tile.classList.add('is-busy');
+    try {
+      const res = await fetch(`/api/v1/oauth/apps/${row.dataset.app}/logo`, { method: 'PUT', headers: { 'content-type': file.type }, body: file, credentials: 'same-origin' });
+      const said = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(said?.error || `The server said ${res.status}. Try again in a minute.`);
+      tile.querySelector(':scope > img, :scope > span:not(.ds-st-logo__badge)')?.remove();
+      pick.insertAdjacentHTML('afterend', appPicture({ name, logo_url: said.logo_url }));
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      tile.classList.remove('is-busy');
+    }
+  });
   rowActions(row, {
     rotate: {
       title: `Make a new secret for ${name}?`, body: 'The old one stops working straight away.', yes: 'Make a new secret', busy: 'Making it…',
@@ -767,9 +797,10 @@ document.querySelectorAll('[data-app]').forEach(appRow);
 /** The row the server draws for an app (settings.rs, dev_apps), for one made just now. */
 function newAppRow(a) {
   const li = document.createElement('li');
-  li.className = 'ds-st-device ds-st-device--plain';
+  li.className = 'ds-st-device';
   li.dataset.app = a.id;
-  li.innerHTML = `<div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>${esc(a.name)}</span> <span class="ds-st-pill">Unverified</span></span><span class="ds-sub mono">${esc(a.client_id)}</span><span class="ds-st-scopes">${a.redirect_uris.map((u) => `<span class="ds-st-pill mono">${esc(u)}</span>`).join('')}</span></div>
+  li.innerHTML = `<label class="ds-st-logo ds-st-logo--edit" title="Upload a picture"><input type="file" class="sr-only" accept="${PICTURE_TYPES.join(',')}" data-app-logo aria-label="Picture for ${esc(a.name)}">${appPicture(a)}<span class="ds-st-logo__badge" aria-hidden="true">${CAMERA}</span></label>
+  <div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>${esc(a.name)}</span> <span class="ds-st-pill">Unverified</span></span><span class="ds-sub mono">${esc(a.client_id)}</span><span class="ds-st-scopes">${a.redirect_uris.map((u) => `<span class="ds-st-pill mono">${esc(u)}</span>`).join('')}</span></div>
   <div class="ds-st-device__actions" data-row-actions>${a.confidential ? '<button type="button" class="btn btn--secondary btn--sm" data-ask="rotate">New secret</button>' : ''}<button type="button" class="btn btn--secondary btn--sm" data-ask="delete">Delete</button></div>${confirmPanel}`;
   appRow(li);
   return li;

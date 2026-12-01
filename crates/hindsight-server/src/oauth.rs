@@ -13,6 +13,7 @@
 //!
 //! Only blake3 hashes of client secrets, codes and tokens are kept.
 
+use axum::body::Bytes;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -526,11 +527,11 @@ fn page(body: &str) -> Html<String> {
 
 fn error_body(why: &str) -> String {
     format!(
-        r#"<section class="ds-oauth ds-oauth--error" aria-labelledby="oauth-title">
+        r#"<div class="ds-oauth ds-oauth--error" role="region" aria-labelledby="oauth-title">
 <img class="ds-oauth-byte" src="/img/byte-dumb.png" alt="" width="120" height="115">
 <header class="ds-oauth-head"><h1 id="oauth-title" class="ds-oauth-title">This link doesn’t work</h1><p class="ds-oauth-lede">{}</p></header>
 <div class="ds-oauth-foot"><a class="btn btn--primary" href="/">Go to Hindsight</a></div>
-</section>"#,
+</div>"#,
         esc(why)
     )
 }
@@ -649,8 +650,8 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, who: &Who) -> String {
     ]
     .concat();
     format!(
-        r#"<section class="ds-oauth" aria-labelledby="oauth-title">
-<div class="ds-oauth-link" aria-hidden="true"><span class="ds-oauth-tile ds-oauth-tile--app">{tile}</span><span class="ds-oauth-dots"><i></i><i></i><i></i></span><span class="ds-oauth-tile"><img src="/img/byte-wave.png" alt="" width="44" height="42"></span></div>
+        r#"<div class="ds-oauth" role="region" aria-labelledby="oauth-title">
+<div class="ds-oauth-link" aria-hidden="true"><span class="ds-oauth-tile ds-oauth-tile--app">{tile}</span><span class="ds-oauth-dots"><i></i><i></i><i></i></span><span class="ds-oauth-tile ds-oauth-tile--hs"><img src="/img/byte-pfp.png" alt="" width="64" height="64"></span></div>
 <header class="ds-oauth-head">
   <h1 id="oauth-title" class="ds-oauth-title">{app} wants to see your Hindsight</h1>
   {lede}
@@ -664,7 +665,7 @@ fn consent_body(v: &Valid, p: &AuthorizeParams, who: &Who) -> String {
 <button type="submit" name="decision" value="approve" class="btn btn--primary">Allow</button>
 <button type="submit" name="decision" value="deny" class="btn ds-oauth-cancel">Cancel</button>
 </form>
-</section>"#,
+</div>"#,
         name = esc(name),
     )
 }
@@ -1110,6 +1111,7 @@ pub struct AppRow {
     pub client_id: String,
     pub name: String,
     pub homepage_url: Option<String>,
+    pub logo_url: Option<String>,
     pub redirect_uris: Vec<String>,
     pub allowed_scopes: Vec<String>,
     pub confidential: bool,
@@ -1119,8 +1121,8 @@ pub struct AppRow {
 
 pub async fn apps_of(pool: &PgPool, user_id: Uuid) -> AppResult<Vec<AppRow>> {
     Ok(sqlx::query_as(
-        "SELECT id, client_id, name, homepage_url, redirect_uris, allowed_scopes, confidential,
-                verified, created_at
+        "SELECT id, client_id, name, homepage_url, logo_url, redirect_uris, allowed_scopes,
+                confidential, verified, created_at
          FROM oauth_apps WHERE owner_user_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC",
     )
     .bind(user_id)
@@ -1238,8 +1240,8 @@ pub async fn create_app(
         "INSERT INTO oauth_apps (client_id, client_secret_hash, name, homepage_url, logo_url,
                                  redirect_uris, allowed_scopes, confidential, owner_user_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id, client_id, name, homepage_url, redirect_uris, allowed_scopes, confidential,
-                   verified, created_at",
+         RETURNING id, client_id, name, homepage_url, logo_url, redirect_uris, allowed_scopes,
+                   confidential, verified, created_at",
     )
     .bind(&client_id)
     .bind(secret.as_deref().map(hash_token))
@@ -1315,11 +1317,111 @@ pub async fn delete_app(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ---- an app's picture -------------------------------------------------------------------------
+
+/// The biggest picture an app may have (the migration holds the database to it too).
+pub const MAX_LOGO_BYTES: usize = 256 * 1024;
+
+/// What a picture is, from its first bytes: PNG, JPEG or WebP, never SVG (it can carry script).
+pub fn picture_type(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// `PUT /api/v1/oauth/apps/{id}/logo`: the app's picture, as the request's body.
+pub async fn put_logo(
+    State(s): State<AppState>,
+    auth: UserAuth,
+    Path(id): Path<Uuid>,
+    body: Bytes,
+) -> AppResult<Json<serde_json::Value>> {
+    let user = website(&auth)?;
+    if body.len() > MAX_LOGO_BYTES {
+        return Err(AppError::bad_request("Pictures are 256 KB at most."));
+    }
+    let Some(kind) = picture_type(&body) else {
+        return Err(AppError::bad_request("Use a PNG, JPEG or WebP picture."));
+    };
+    let url: Option<Option<String>> = sqlx::query_scalar(
+        "UPDATE oauth_apps SET logo = $3, logo_type = $4,
+             logo_url = '/oauth/apps/' || client_id || '/logo?v='
+                        || floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
+         WHERE id = $1 AND owner_user_id = $2 AND revoked_at IS NULL
+         RETURNING logo_url",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(body.as_ref())
+    .bind(kind)
+    .fetch_optional(&s.pool)
+    .await?;
+    let url = url.ok_or_else(|| AppError::not_found("No app of yours by that id."))?;
+    Ok(Json(json!({ "logo_url": url })))
+}
+
+/// `DELETE /api/v1/oauth/apps/{id}/logo`: back to the app's initial.
+pub async fn delete_logo(
+    State(s): State<AppState>,
+    auth: UserAuth,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let user = website(&auth)?;
+    let done = sqlx::query(
+        "UPDATE oauth_apps SET logo = NULL, logo_type = NULL, logo_url = NULL
+         WHERE id = $1 AND owner_user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(user)
+    .execute(&s.pool)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::not_found("No app of yours by that id."));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /oauth/apps/{client_id}/logo`: public, as the consent page shows it to whoever opens
+/// the app's sign-in link. Its address changes with each new picture, so it caches for good.
+pub async fn logo(State(s): State<AppState>, Path(client_id): Path<String>) -> AppResult<Response> {
+    let found: Option<(Vec<u8>, String)> = sqlx::query_as(
+        "SELECT logo, logo_type FROM oauth_apps
+         WHERE client_id = $1 AND revoked_at IS NULL AND logo IS NOT NULL",
+    )
+    .bind(&client_id)
+    .fetch_optional(&s.pool)
+    .await?;
+    let (bytes, kind) = found.ok_or_else(|| AppError::not_found("no such picture"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind),
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable".to_string(),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox".to_string(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct GrantRow {
     pub app_id: Uuid,
     pub name: String,
     pub homepage_url: Option<String>,
+    pub logo_url: Option<String>,
     pub verified: bool,
     pub scopes: Vec<String>,
     pub granted_at: DateTime<Utc>,
@@ -1328,7 +1430,7 @@ pub struct GrantRow {
 
 pub async fn grants_of(pool: &PgPool, user_id: Uuid) -> AppResult<Vec<GrantRow>> {
     Ok(sqlx::query_as(
-        "SELECT g.app_id, a.name, a.homepage_url, a.verified, g.scopes, g.granted_at,
+        "SELECT g.app_id, a.name, a.homepage_url, a.logo_url, a.verified, g.scopes, g.granted_at,
                 (SELECT max(t.last_used_at) FROM oauth_tokens t
                  WHERE t.app_id = g.app_id AND t.user_id = g.user_id) AS last_used_at
          FROM oauth_grants g JOIN oauth_apps a ON a.id = g.app_id
@@ -1390,6 +1492,22 @@ mod tests {
         );
         assert!(valid_verifier(verifier));
         assert!(!valid_verifier("short"));
+    }
+
+    #[test]
+    fn pictures_are_known_by_their_bytes() {
+        assert_eq!(
+            picture_type(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]),
+            Some("image/png")
+        );
+        assert_eq!(picture_type(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(picture_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(
+            picture_type(b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+            None
+        );
+        assert_eq!(picture_type(b"GIF89a"), None);
+        assert_eq!(picture_type(b""), None);
     }
 
     #[test]

@@ -1253,6 +1253,16 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
   .ds-st-device--plain .ds-st-device__actions { grid-column: 1; }
 }
 .ds-st-devices:empty { display: none; }
+/* An app's picture (or its initial on ink, as the consent page draws it); on your own app's row
+   it's a button that uploads a new one, with a camera badge saying so. */
+.ds-st-logo { position: relative; display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: 12px; background: var(--d-ink); color: var(--d-bg); font-family: var(--font-display); font-size: 19px; font-weight: 600; letter-spacing: -0.03em; }
+.ds-st-logo > img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
+.ds-st-logo--edit { cursor: pointer; transition: opacity var(--d-out) var(--d-ease); }
+.ds-st-logo--edit.is-busy { opacity: 0.5; pointer-events: none; }
+.ds-st-logo:has(input:focus-visible) { outline: 2px solid var(--d-accent); outline-offset: 2px; }
+.ds-st-logo__badge { position: absolute; right: -6px; bottom: -6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--d-raised); color: var(--d-ink); box-shadow: 0 0 0 2px var(--d-surface); transition: transform var(--d-out) var(--d-ease); }
+.ds-st-logo__badge svg { width: 12px; height: 12px; }
+@media (hover: hover) and (pointer: fine) { .ds-st-logo--edit:hover .ds-st-logo__badge { transform: scale(1.12); transition-duration: var(--d-in); } }
 /* The card keeps 4px top and bottom (rows); the form makes it up to the card's 24px. */
 .ds-st-newkey { padding: 20px 0 20px; border-top: 1px solid var(--d-line); }
 /* Nothing above the form yet: no rule over it. */
@@ -1270,17 +1280,20 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 /* ---- A page of its own (dashboard::solo_page): the OAuth consent page ----------------------
  * The desktop app's setup screens on the web: one centred column, a big quiet heading, flat
  * grey cards, and one wide main action with the other choice as plain text under it. */
-.dash--solo { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
-.ds-solo-top { padding: 24px 24px 0; }
-.ds-solo { display: flex; flex: 1; align-items: center; justify-content: center; padding: 32px 16px 64px; }
-.ds-oauth { display: flex; flex-direction: column; gap: 24px; width: 100%; max-width: 460px; animation: ds-oauth-in 320ms 40ms var(--d-ease-enter) both; }
+/* It fits the window and doesn't scroll; a window too small for it still scrolls inside, rather
+   than cutting off Allow. */
+html:has(.dash--solo), html:has(.dash--solo) body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.dash--solo { display: flex; flex-direction: column; height: 100vh; height: 100dvh; min-height: 0; }
+.ds-solo-top { flex: none; padding: 24px 24px 0; }
+.ds-solo { display: flex; flex: 1; min-height: 0; overflow-y: auto; padding: 16px 16px 48px; scrollbar-width: none; }
+.ds-solo::-webkit-scrollbar { display: none; }
+.ds-oauth { display: flex; flex-direction: column; gap: 24px; width: 100%; max-width: 460px; margin: auto; animation: ds-oauth-in 320ms 40ms var(--d-ease-enter) both; }
 
 /* The app and Hindsight, side by side, joined by three dots that light up in turn. */
 .ds-oauth-link { display: flex; align-items: center; justify-content: center; gap: 14px; }
 .ds-oauth-tile { display: grid; place-items: center; width: 64px; height: 64px; flex: none; border-radius: 18px; background: var(--d-surface); overflow: hidden; }
-.ds-oauth-tile img { width: 44px; height: auto; }
+.ds-oauth-tile img { width: 100%; height: 100%; object-fit: cover; }
 .ds-oauth-tile--app { background: var(--d-ink); color: var(--d-bg); font-family: var(--font-display); font-size: 28px; font-weight: 600; letter-spacing: -0.03em; }
-.ds-oauth-tile--app img { width: 100%; height: 100%; object-fit: cover; }
 .ds-oauth-dots { display: flex; gap: 6px; }
 .ds-oauth-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--d-faint); animation: ds-oauth-dot 1.2s var(--d-ease) 3 both; }
 .ds-oauth-dots i:nth-child(2) { animation-delay: 0.15s; }
@@ -1320,9 +1333,32 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
 
 @keyframes ds-oauth-in { from { opacity: 0; transform: translateY(10px); } }
 @media (prefers-reduced-motion: reduce) { .ds-oauth, .ds-oauth-dots i { animation: none; } }
+/* Shorter windows: the same page, tighter, so it still fits. */
+@media (max-height: 860px) {
+  .ds-oauth { gap: 18px; }
+  .ds-oauth-tile { width: 54px; height: 54px; border-radius: 15px; }
+  .ds-oauth-title { font-size: 32px; }
+  .ds-oauth-scopes li { padding-block: 9px; }
+  .ds-oauth-scopes li:first-child { padding-top: 12px; }
+  .ds-oauth-scopes li:last-child { padding-bottom: 12px; }
+  .ds-solo { padding-bottom: 24px; }
+}
+@media (max-height: 780px) {
+  .ds-solo-top { padding-top: 16px; }
+  .ds-solo { padding-top: 8px; padding-bottom: 16px; }
+  .ds-oauth { gap: 14px; }
+  .ds-oauth-tile { width: 46px; height: 46px; border-radius: 13px; }
+  .ds-oauth-tile--app { font-size: 22px; }
+  .ds-oauth-title { font-size: 28px; }
+  .ds-oauth-warn { padding-block: 10px; }
+  .ds-oauth-who { min-height: 48px; padding-block: 8px; }
+  .ds-oauth-scopes li { padding-block: 7px; }
+  .ds-oauth-scopes .ds-st-glyph { width: 36px; height: 36px; border-radius: 10px; }
+  .ds-oauth-foot .btn--primary { min-height: 46px; }
+  .ds-oauth-cancel { min-height: 40px; }
+}
 @media (max-width: 520px) {
   .ds-solo-top { padding: 16px 16px 0; }
-  .ds-solo { align-items: flex-start; padding-top: 24px; }
   .ds-oauth-title { font-size: 28px; }
   .ds-oauth-foot .btn--primary { max-width: none; }
   .ds-oauth-card { padding-inline: 16px; }

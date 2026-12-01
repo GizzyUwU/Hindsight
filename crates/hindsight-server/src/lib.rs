@@ -83,6 +83,13 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/oauth/apps/{id}", delete(oauth::delete_app))
         .route("/api/v1/oauth/apps/{id}/secret", post(oauth::rotate_secret))
+        .route(
+            "/api/v1/oauth/apps/{id}/logo",
+            put(oauth::put_logo)
+                .delete(oauth::delete_logo)
+                .layer(DefaultBodyLimit::max(oauth::MAX_LOGO_BYTES)),
+        )
+        .route("/oauth/apps/{client_id}/logo", get(oauth::logo))
         .route("/api/v1/oauth/grants", get(oauth::list_grants))
         .route("/api/v1/oauth/grants/{id}", delete(oauth::revoke_grant))
         .route(

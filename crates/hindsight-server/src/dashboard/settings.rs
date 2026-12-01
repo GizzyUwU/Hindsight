@@ -56,6 +56,25 @@ impl SettingsTab {
 
 const CHEVRON_DOWN: &str = r#"<svg class="ds-st-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>"#;
 // Lucide monitor and laptop (lucide.dev, ISC licence), as in the app.
+/// Lucide's camera (lucide.dev, ISC licence): the badge on an app's picture you can change.
+const ICON_CAMERA: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></svg>"#;
+
+/// An app's picture, or its initial on ink as the consent page draws it.
+fn app_picture(name: &str, logo_url: Option<&str>) -> String {
+    match logo_url {
+        Some(u) => format!(r#"<img src="{}" alt="" width="44" height="44">"#, esc(u)),
+        None => format!(
+            r#"<span>{}</span>"#,
+            esc(&name
+                .trim()
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".into()))
+        ),
+    }
+}
+
 const ICON_MONITOR: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>"#;
 const ICON_LAPTOP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg>"#;
 
@@ -311,7 +330,8 @@ fn connected(v: &Viewer, grants: &[GrantRow]) -> String {
             .collect();
         let _ = write!(
             rows,
-            r#"<li class="ds-st-device ds-st-device--plain" data-grant="{id}">
+            r#"<li class="ds-st-device" data-grant="{id}">
+  <span class="ds-st-logo">{picture}</span>
   <div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>{name}</span>{badge}</span><span class="ds-sub">{used}</span><span class="ds-st-scopes">{scopes}</span></div>
   <div class="ds-st-device__actions" data-row-actions><button type="button" class="btn btn--secondary btn--sm" data-ask="disconnect" aria-label="Disconnect {name}">Disconnect</button></div>
   <div class="ds-st-panel" data-confirm hidden><p class="ds-st-panel__title" data-confirm-title></p><p class="ds-sub ds-sub--body" data-confirm-body></p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-confirm-yes></button><button type="button" class="btn btn--secondary btn--sm" data-confirm-no>Cancel</button></div></div>
@@ -319,6 +339,7 @@ fn connected(v: &Viewer, grants: &[GrantRow]) -> String {
 </li>"#,
             id = g.app_id,
             used = used(v.now, g.last_used_at),
+            picture = app_picture(&g.name, g.logo_url.as_deref()),
         );
     }
     let body = if grants.is_empty() {
@@ -354,7 +375,8 @@ fn dev_apps(apps: &[AppRow]) -> String {
         };
         let _ = write!(
             rows,
-            r#"<li class="ds-st-device ds-st-device--plain" data-app="{id}">
+            r#"<li class="ds-st-device" data-app="{id}">
+  <label class="ds-st-logo ds-st-logo--edit" title="Upload a picture"><input type="file" class="sr-only" accept="image/png,image/jpeg,image/webp" data-app-logo aria-label="Picture for {name}">{picture}<span class="ds-st-logo__badge" aria-hidden="true">{ICON_CAMERA}</span></label>
   <div class="ds-st-device__text"><span class="ds-st-device__name"><span data-row-name>{name}</span>{badge}</span><span class="ds-sub mono">{client}</span><span class="ds-st-scopes">{uris}</span></div>
   <div class="ds-st-device__actions" data-row-actions>{rotate}<button type="button" class="btn btn--secondary btn--sm" data-ask="delete" aria-label="Delete {name}">Delete</button></div>
   <div class="ds-st-panel" data-confirm hidden><p class="ds-st-panel__title" data-confirm-title></p><p class="ds-sub ds-sub--body" data-confirm-body></p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-confirm-yes></button><button type="button" class="btn btn--secondary btn--sm" data-confirm-no>Cancel</button></div></div>
@@ -362,6 +384,7 @@ fn dev_apps(apps: &[AppRow]) -> String {
 </li>"#,
             id = a.id,
             client = esc(&a.client_id),
+            picture = app_picture(&a.name, a.logo_url.as_deref()),
         );
     }
     format!(
@@ -474,6 +497,7 @@ mod tests {
                 app_id: uuid::Uuid::nil(),
                 name: "<em>evil</em>".into(),
                 homepage_url: None,
+                logo_url: None,
                 verified: false,
                 scopes: vec!["profile".into()],
                 granted_at: Utc::now(),
@@ -484,6 +508,7 @@ mod tests {
                 client_id: "hsc_x".into(),
                 name: "<em>mine</em>".into(),
                 homepage_url: None,
+                logo_url: Some("/oauth/apps/hsc_x/logo?v=1&\"x".into()),
                 redirect_uris: vec!["https://x.dev/<cb>".into()],
                 allowed_scopes: vec![],
                 confidential: true,

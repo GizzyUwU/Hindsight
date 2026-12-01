@@ -12,6 +12,10 @@ The server publishes its metadata (RFC 8414) at
 Sign in on the Hindsight website and open **Settings → Developer → Your OAuth apps**:
 
 - **Name** and **homepage**: shown on the consent page.
+- **Picture**: click the app's tile in its row to upload one (PNG, JPEG or WebP, 256 KB at
+  most, square looks best). It's shown on the consent page and in people's Connected apps,
+  and anyone can load it. `PUT /api/v1/oauth/apps/{id}/logo` with the image as the body does
+  the same; `DELETE` puts the initial back.
 - **Redirect URIs**, one per line: where people are sent back. They must be `https://`
   (or `http://localhost` / `127.0.0.1` while developing), and the `redirect_uri` you send
   must match one exactly.

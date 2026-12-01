@@ -3149,3 +3149,112 @@ async fn a_claim_is_signed_frozen_and_checked_again() {
     assert!(html.contains("Shipped to Summer of Making with"), "{html}");
     db.drop().await;
 }
+
+/// A request with raw bytes for a body, and what came back with its content type.
+async fn bytes_call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Option<(&str, Vec<u8>)>,
+) -> (StatusCode, Option<String>, Vec<u8>) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie);
+    let req = match body {
+        Some((kind, bytes)) => req
+            .header(header::CONTENT_TYPE, kind)
+            .body(Body::from(bytes)),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let kind = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, kind, bytes)
+}
+
+#[tokio::test]
+async fn an_apps_picture_goes_up_shows_on_the_consent_page_and_comes_down() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let dev = user(pool, "ident!dev", "dev").await;
+    let other = user(pool, "ident!other", "other").await;
+    let web = session(&state, dev);
+    let (st, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/oauth/apps",
+        &web,
+        Some(json!({"name": "Pics", "redirect_uris": ["https://pics.example/cb"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    // Settings no longer asks: an app is confidential unless it says otherwise.
+    assert_eq!(made["app"]["confidential"], true);
+    assert!(made["client_secret"].is_string());
+    let id = made["app"]["id"].as_str().unwrap().to_string();
+    let client_id = made["app"]["client_id"].as_str().unwrap().to_string();
+    let put = format!("/api/v1/oauth/apps/{id}/logo");
+    let png = [
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..],
+        &[7u8; 64][..],
+    ]
+    .concat();
+
+    // Not a picture, too big, or not your app: refused.
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".to_vec();
+    let (st, _, _) = bytes_call(&app, "PUT", &put, &web, Some(("image/svg+xml", svg))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let mut big = png.clone();
+    big.resize(300 * 1024, 0);
+    let (st, _, _) = bytes_call(&app, "PUT", &put, &web, Some(("image/png", big))).await;
+    assert!(st.is_client_error(), "{st}");
+    let (st, _, _) = bytes_call(
+        &app,
+        "PUT",
+        &put,
+        &session(&state, other),
+        Some(("image/png", png.clone())),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Up: a versioned public address, served with its type, and on the consent page.
+    let (st, _, body) = bytes_call(&app, "PUT", &put, &web, Some(("image/png", png.clone()))).await;
+    assert_eq!(st, StatusCode::OK);
+    let said: Value = serde_json::from_slice(&body).unwrap();
+    let url = said["logo_url"].as_str().unwrap().to_string();
+    assert!(
+        url.starts_with(&format!("/oauth/apps/{client_id}/logo?v=")),
+        "{url}"
+    );
+    let (st, kind, bytes) = bytes_call(&app, "GET", &url, "", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(kind.as_deref(), Some("image/png"));
+    assert_eq!(bytes, png);
+    let (_, apps) = call_web(&app, "GET", "/api/v1/oauth/apps", &web, None).await;
+    assert_eq!(apps[0]["logo_url"], json!(url));
+    let authorize = format!(
+        "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=https%3A%2F%2Fpics.example%2Fcb&scope=profile&state=s"
+    );
+    let me = session(&state, other);
+    let (st, _, html) = send(&app, "GET", &authorize, &[("cookie", me.as_str())], None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains(&format!(r#"src="{}""#, url.replace('&', "&amp;"))));
+
+    // Down: the initial again, and the address is gone.
+    let (st, _, _) = bytes_call(&app, "DELETE", &put, &web, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _, _) = bytes_call(&app, "GET", &url, "", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    db.drop().await;
+}

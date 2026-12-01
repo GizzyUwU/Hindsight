@@ -29,7 +29,8 @@ What Hindsight records, what it uploads, and what never leaves your computer.
   (`email`), your projects with their totals (`projects:read`), and your time, work
   sessions and time per day (`time:read`). The page says when Hindsight hasn't checked who
   runs an app. Disconnect an app in Settings → Connections and its tokens stop working.
-  Only blake3 hashes of app secrets, codes and tokens are kept. An app a Hindsight admin
+  Only blake3 hashes of app secrets, codes and tokens are kept. A picture an app's maker
+  uploads for it is public: anyone who opens its sign-in link sees it. An app a Hindsight admin
   verified can also be allowed to review other people's time (`admin`), with the same
   limits as a promoted key.
 - **Claims.** When a program records a ship with a promoted key, the server keeps a frozen
