@@ -286,15 +286,12 @@ fn privacy(v: &Viewer) -> String {
   <div class="ds-card ds-card--rows">
   <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label" id="st-public-l">Public stats</span><span class="ds-sub ds-sub--body" id="st-public-h">Anyone can see your hours at <span class="mono">@{}</span>.</span></div>
     <button type="button" role="switch" class="ds-st-switch" aria-checked="{}" aria-labelledby="st-public-l" aria-describedby="st-public-h" data-public><span class="knob"></span></button></div>
-  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label" id="st-share-l">Share my time with Hack Club reviewers</span><span class="ds-sub ds-sub--body" id="st-share-h">YSWS programs and review tools (like Sidekick and Ari) can see your projects, credited time, spans and commits through keys a Hindsight admin approved, to check the hours you ship. Never your answers to Byte, notes, snapshots or summaries. Off, they only learn that it’s off and have to ask you.</span></div>
-    <button type="button" role="switch" class="ds-st-switch" aria-checked="{}" aria-labelledby="st-share-l" aria-describedby="st-share-h" data-share><span class="knob"></span></button></div>
   <p class="ds-st-status" data-status role="status"></p>
   <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label">Snapshot pictures</span><span class="ds-sub ds-sub--body">Set on each computer, in the app.</span></div></div>
   </div>
 </section>"#,
         esc(&v.profile.username),
         v.profile.public_profile,
-        v.profile.share_with_reviewers,
     )
 }
 

@@ -1,6 +1,6 @@
 //! `/api/v1/my/*`: your own projects and time, for your scripts (an API key with `self:read`)
 //! and for apps you connected (an OAuth token with `projects:read` or `time:read`). The same
-//! shapes as the Review API (`crate::review`), without `sharing`: it's your own data.
+//! shapes as the Review API (`crate::review`), without `user_id` and `held`.
 
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;

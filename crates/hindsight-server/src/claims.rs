@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::auth::{ApiAuth, Credential};
 use crate::error::{AppError, AppResult};
-use crate::review::{self, Shared};
+use crate::review::{self, About};
 use crate::state::AppState;
 use crate::timedata;
 
@@ -120,7 +120,7 @@ pub async fn create(
     State(s): State<AppState>,
     auth: ApiAuth,
     Json(req): Json<NewClaim>,
-) -> AppResult<(StatusCode, Json<Shared<ClaimOut>>)> {
+) -> AppResult<(StatusCode, Json<About<ClaimOut>>)> {
     auth.require("review:claims")?;
     let w = timedata::window(Some(&req.start), Some(&req.end), 0, Utc::now())
         .map_err(AppError::bad_request)?;
@@ -158,9 +158,6 @@ pub async fn create(
         json!({ "projects": projects, "start": w.start, "end": w.end }),
     )
     .await?;
-    if !t.sharing {
-        return Ok((StatusCode::OK, Json(Shared::off())));
-    }
     if let Some(r) = &external_ref {
         let existing: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM claims WHERE user_id = $1 AND external_ref = $2")
@@ -246,7 +243,7 @@ pub async fn create(
     }
     Ok((
         StatusCode::CREATED,
-        Json(Shared::on(
+        Json(About::new(
             t,
             ClaimOut {
                 id,
@@ -265,7 +262,7 @@ pub async fn get(
     State(s): State<AppState>,
     auth: ApiAuth,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Shared<ClaimOut>>> {
+) -> AppResult<Json<About<ClaimOut>>> {
     auth.require("review:claims")?;
     type Row = (
         Uuid,
@@ -287,14 +284,11 @@ pub async fn get(
         row.ok_or_else(|| AppError::not_found("no claim by that id"))?;
     let t = review::target(&s.pool, &user_id.to_string()).await?;
     review::log(&s.pool, &auth, t.id, "claims", json!({ "claim": id })).await?;
-    if !t.sharing {
-        return Ok(Json(Shared::off()));
-    }
     let frozen: TimeReport = serde_json::from_value(totals).map_err(AppError::internal)?;
     let now =
         timedata::time_report(&s, user_id, &timedata::Window { start, end }, &projects).await?;
     let claim: Value = serde_json::from_str(&payload).map_err(AppError::internal)?;
-    Ok(Json(Shared::on(
+    Ok(Json(About::new(
         t,
         ClaimOut {
             id,

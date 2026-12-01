@@ -9,14 +9,12 @@ What Hindsight records, what it uploads, and what never leaves your computer.
   Signing in from the app doesn't refresh it, so it updates at your next website sign-in. One
   account holds an address at a time: if another account signs in with it, the newer
   sign-in keeps it.
-- **"Share my time with Hack Club reviewers" is on unless you turn it off.** YSWS programs
-  and the review tools they use (Sidekick, Ari) read Hindsight with API keys that a Hindsight
-  admin promoted, like Hackatime's admin keys. With sharing on, those keys can see your
-  projects, credited time, spans and commits (see [review-api.md](review-api.md) for exactly
-  what). Never your answers to Byte, your notes, snapshot pictures, day summaries or
-  dashboard settings. Turn it off in Settings → Privacy and they only learn that it's off;
-  a held account stays readable to them, marked as held. The dashboard explains this once,
-  the first time you open it after signing in.
+- **Hack Club reviewers can see your tracked time.** YSWS programs and the review tools
+  they use (Sidekick, Ari) read Hindsight with API keys that a Hindsight admin promoted, like
+  Hackatime's admin keys, to check the hours you ship. Those keys can see your projects,
+  credited time, spans and commits (see [review-api.md](review-api.md) for exactly what),
+  for every account, including one on hold (marked as held). Never your answers to Byte,
+  your notes, snapshot pictures, day summaries or dashboard settings.
 - **What a promoted key can read** (the Review API, `/api/review/v1`), each part needing
   its own scope: finding your account by email, Hack Club id, Slack id or username (an email
   only ever travels in a request body, never a URL); your projects and credited time per

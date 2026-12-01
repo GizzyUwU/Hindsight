@@ -303,7 +303,6 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
             esc(href)
         ));
     }
-    let notice = reviewer_notice(v);
     let same = v.name == v.username;
     let system_css = crate::site::versioned("assets/system.css");
     let dashboard_css = crate::site::versioned("assets/dashboard.css");
@@ -351,7 +350,7 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
     </div>
   </aside>
   <main class="ds-main" aria-label="Your hours">
-    <div class="ds-content">{notice}{body}</div>
+    <div class="ds-content">{body}</div>
   </main>
 </div>
 </body>
@@ -371,15 +370,6 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
             ""
         },
     )
-}
-
-/// Explains, once, that Hack Club reviewers can see your time, until it's dismissed or the
-/// setting is changed.
-fn reviewer_notice(v: &Viewer) -> &'static str {
-    if v.profile.reviewer_notice_seen {
-        return "";
-    }
-    r#"<aside class="ds-card ds-notice" data-reviewer-notice aria-label="Sharing with reviewers"><p><strong>Hack Club reviewers can see your tracked time.</strong> When you ship to a YSWS program, its reviewers can check your projects, credited time, spans and commits through keys a Hindsight admin approved. Never your answers to Byte, notes, snapshots or summaries. You can turn this off in <a href="/settings?tab=privacy">Settings → Privacy</a>.</p><button type="button" class="btn btn--secondary btn--sm" data-notice-ok>Got it</button></aside>"#
 }
 
 /// The admin link's mark: a person with a star (Lucide's `user-star`), for the review panel.

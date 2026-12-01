@@ -56,18 +56,15 @@ A missing scope is a 403 naming it: `{"error": "this key needs the `review:time`
   of URLs and logs.
 - Bad input is a 400 with `{"error": "…"}` saying what's wrong. An unknown user is a 404.
 
-### Sharing and holds
+### Holds
 
-Every answer about a user carries `sharing`, `user_id` and `held`:
+Every answer about a user carries `user_id` and `held`:
 
 ```json
-{ "sharing": true, "user_id": "0190…", "held": false, … }
+{ "user_id": "0190…", "held": false, … }
 ```
 
-People can turn off **Share my time with Hack Club reviewers** in Settings (it's on unless
-they do). Then the answer is exactly `{ "sharing": false }`, with a 200, so you know to ask
-them rather than treat them as missing. Accounts on hold for review are readable like any
-other and marked `"held": true`.
+Accounts on hold for review are readable like any other and marked `"held": true`.
 
 Every request about a user is logged, with the key or app, what it asked for (projects and
 window; for lookups only *how* the user was found, never the email), and when. Hindsight's
@@ -109,7 +106,7 @@ Content-Type: application/json
 
 ```json
 {
-  "sharing": true, "user_id": "0190…", "held": false,
+  "user_id": "0190…", "held": false,
   "id": "0190…", "username": "orpheus", "hca_id": "ident!abc123",
   "slack_id": "U062UG485EE", "timezone": "Europe/Warsaw",
   "created_at": "2026-09-01T10:00:00Z",
@@ -130,7 +127,7 @@ Every project with credited time, all time, most recently worked on first.
 
 ```json
 {
-  "sharing": true, "user_id": "0190…", "held": false,
+  "user_id": "0190…", "held": false,
   "projects": [
     {
       "name": "hindsight", "repo_url": null,
@@ -151,7 +148,7 @@ project with time in the window.
 
 ```json
 {
-  "sharing": true, "user_id": "0190…", "held": false,
+  "user_id": "0190…", "held": false,
   "start": "2026-11-01T00:00:00Z", "end": "2026-12-01T00:00:00Z",
   "rules_version": "v12.3 window=35 confirm=20 contribution=300",
   "computed_at": "2026-11-30T18:04:11Z",
@@ -201,7 +198,7 @@ Contiguous credited minutes, per project, with Hackatime's span field names.
 
 ```json
 {
-  "sharing": true, "user_id": "0190…", "held": false,
+  "user_id": "0190…", "held": false,
   "start": "2026-11-24T00:00:00Z", "end": "2026-12-01T00:00:00Z",
   "spans": [
     {
@@ -221,7 +218,7 @@ that decides where days and hours start.
 
 ```json
 {
-  "sharing": true, "user_id": "0190…", "held": false,
+  "user_id": "0190…", "held": false,
   "start": "…", "end": "…", "granularity": "hour", "tz": "Europe/Warsaw",
   "buckets": [
     {
@@ -239,7 +236,7 @@ Commit markers, never messages or diffs.
 
 ```json
 {
-  "sharing": true, "user_id": "0190…", "held": false, "start": "…", "end": "…",
+  "user_id": "0190…", "held": false, "start": "…", "end": "…",
   "commits": [
     {
       "time": "2026-11-30T15:39:12Z", "project": "hindsight", "branch": "main",
@@ -258,7 +255,7 @@ extension; `by_agent` marks commits made from inside an agent (Claude Code, Code
 Counts of review flags by category, never what the checks found.
 
 ```json
-{ "sharing": true, "user_id": "0190…", "held": false,
+{ "user_id": "0190…", "held": false,
   "open": { "backdated": 1 }, "resolved": { "borrowed": 2 } }
 ```
 
@@ -269,7 +266,7 @@ page with `offset` while `has_more` is true.
 
 ```json
 {
-  "sharing": true, "user_id": "0190…", "held": false,
+  "user_id": "0190…", "held": false,
   "date": "2026-11-30", "limit": 500, "offset": 0, "has_more": false,
   "events": [
     { "id": "0193…", "time": "2026-11-30T14:02:11Z", "type": "prompt_submitted",
@@ -306,7 +303,7 @@ Content-Type: application/json
 
 ```json
 {
-  "sharing": true, "user_id": "0190…", "held": false,
+  "user_id": "0190…", "held": false,
   "id": "4c1e…",
   "claim": {
     "version": 1, "issuer": "https://hindsight.example.com",
@@ -343,7 +340,7 @@ Content-Type: application/json
 
 With a key that has `self:read` (any key a person makes) or an OAuth token with
 `projects:read` / `time:read`, these return the shapes above for the caller's own account,
-without `sharing`:
+without `user_id` and `held`:
 
 | Endpoint | Scope (or `self:read`) |
 |---|---|
@@ -375,8 +372,6 @@ Differences worth knowing:
 - Hindsight's time is **Effort** (Hands-on + Watching), not heartbeat time. Use `effort_s`
   where you use Hackatime's total seconds; `hands_on_s` is the part typed or prompted by
   hand.
-- A user with sharing off answers `{ "sharing": false }`: show "asked not to share" and ask
-  them, rather than "no Hindsight account".
 - `final` tells you when a window's numbers stop moving. Freeze a ship with
   `POST /claims` when your program records it, and store the claim id.
 

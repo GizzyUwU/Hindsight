@@ -5,9 +5,8 @@
 //! - Each endpoint needs its own elevated scope ([`crate::apikeys::SCOPES`]).
 //! - A user is named by id, Hack Club id (`ident!...`), Slack id or username; an email only
 //!   in the body of `POST /users/lookup`, so addresses stay out of URLs and logs.
-//! - Every answer about a user carries `sharing`. With "Share my time with Hack Club
-//!   reviewers" off it is `{ "sharing": false }` and nothing else. Held accounts are read
-//!   like any other, marked `held: true`.
+//! - Every answer about a user carries `user_id` and `held`: held accounts are read like
+//!   any other, marked `held: true`.
 //! - Every read about a user is written to `review_access_log`, for the review panel.
 
 use axum::extract::{Path, Query, State};
@@ -32,33 +31,21 @@ use crate::timedata::{self, Window};
 #[derive(Debug, Clone, Copy)]
 pub struct Target {
     pub id: Uuid,
-    pub sharing: bool,
     pub held: bool,
 }
 
-/// An answer about a user: what was asked for, or only that they don't share.
+/// An answer about a user: who, whether they're held, and what was asked for.
 #[derive(Debug, Serialize)]
-#[serde(untagged)]
-pub enum Shared<T> {
-    Off {
-        sharing: bool,
-    },
-    On {
-        sharing: bool,
-        user_id: Uuid,
-        held: bool,
-        #[serde(flatten)]
-        data: T,
-    },
+pub struct About<T> {
+    pub user_id: Uuid,
+    pub held: bool,
+    #[serde(flatten)]
+    pub data: T,
 }
 
-impl<T> Shared<T> {
-    pub fn off() -> Self {
-        Shared::Off { sharing: false }
-    }
-    pub fn on(t: Target, data: T) -> Self {
-        Shared::On {
-            sharing: true,
+impl<T> About<T> {
+    pub fn new(t: Target, data: T) -> Self {
+        About {
             user_id: t.id,
             held: t.held,
             data,
@@ -102,14 +89,14 @@ async fn find(pool: &PgPool, column: &str, value: &str) -> AppResult<Option<Targ
         column,
         "id::text" | "hca_id" | "slack_id" | "lower(username)" | "lower(email)"
     ));
-    let row: Option<(Uuid, bool, bool)> = sqlx::query_as(&format!(
-        "SELECT id, share_with_reviewers, held_at IS NOT NULL FROM users
+    let row: Option<(Uuid, bool)> = sqlx::query_as(&format!(
+        "SELECT id, held_at IS NOT NULL FROM users
          WHERE {column} = $1 ORDER BY updated_at DESC LIMIT 1"
     ))
     .bind(value)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(id, sharing, held)| Target { id, sharing, held }))
+    Ok(row.map(|(id, held)| Target { id, held }))
 }
 
 /// Writes the read to `review_access_log`, which the review panel shows admins.
@@ -223,7 +210,7 @@ pub async fn lookup(
     State(s): State<AppState>,
     auth: ApiAuth,
     Json(req): Json<LookupRequest>,
-) -> AppResult<Json<Shared<ReviewUser>>> {
+) -> AppResult<Json<About<ReviewUser>>> {
     auth.require("users:lookup")?;
     fn given(v: &Option<String>) -> Option<&str> {
         v.as_deref().map(str::trim).filter(|v| !v.is_empty())
@@ -259,9 +246,6 @@ pub async fn lookup(
         .ok_or_else(|| AppError::not_found("no user matches"))?;
     // How they were found, never what was looked up.
     log(&s.pool, &auth, t.id, "users/lookup", json!({ "by": by })).await?;
-    if !t.sharing {
-        return Ok(Json(Shared::off()));
-    }
 
     type Row = (
         String,
@@ -307,7 +291,7 @@ pub async fn lookup(
     } else {
         None
     };
-    Ok(Json(Shared::on(
+    Ok(Json(About::new(
         t,
         ReviewUser {
             id: t.id,
@@ -333,15 +317,12 @@ pub async fn projects(
     State(s): State<AppState>,
     auth: ApiAuth,
     Path(id): Path<String>,
-) -> AppResult<Json<Shared<Projects>>> {
+) -> AppResult<Json<About<Projects>>> {
     auth.require("review:time")?;
     let t = target(&s.pool, &id).await?;
     log(&s.pool, &auth, t.id, "projects", json!({})).await?;
-    if !t.sharing {
-        return Ok(Json(Shared::off()));
-    }
     let projects = timedata::projects(&s.pool, t.id).await?;
-    Ok(Json(Shared::on(t, Projects { projects })))
+    Ok(Json(About::new(t, Projects { projects })))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -380,12 +361,9 @@ pub async fn time(
     let mut params = window_params(&w);
     params["projects"] = json!(wanted);
     log(&s.pool, &auth, t.id, "time", params).await?;
-    if !t.sharing {
-        return Ok(Json(Shared::<()>::off()).into_response());
-    }
     let report = timedata::time_report(&s, t.id, &w, &wanted).await?;
     let is_final = report.is_final;
-    Ok(cached_json(&headers, is_final, &Shared::on(t, report)))
+    Ok(cached_json(&headers, is_final, &About::new(t, report)))
 }
 
 #[derive(Debug, Serialize)]
@@ -401,7 +379,7 @@ pub async fn spans(
     auth: ApiAuth,
     Path(id): Path<String>,
     Query(q): Query<WindowQuery>,
-) -> AppResult<Json<Shared<Spans>>> {
+) -> AppResult<Json<About<Spans>>> {
     auth.require("review:timeline")?;
     let w = timedata::window(
         q.start.as_deref(),
@@ -415,11 +393,8 @@ pub async fn spans(
     let mut params = window_params(&w);
     params["project"] = json!(project);
     log(&s.pool, &auth, t.id, "spans", params).await?;
-    if !t.sharing {
-        return Ok(Json(Shared::off()));
-    }
     let spans = timedata::spans(&s.pool, t.id, &w, project.as_deref()).await?;
-    Ok(Json(Shared::on(
+    Ok(Json(About::new(
         t,
         Spans {
             start: w.start,
@@ -453,7 +428,7 @@ pub async fn days(
     auth: ApiAuth,
     Path(id): Path<String>,
     Query(q): Query<WindowQuery>,
-) -> AppResult<Json<Shared<Days>>> {
+) -> AppResult<Json<About<Days>>> {
     auth.require("review:timeline")?;
     let hourly = granularity(q.granularity.as_deref())?;
     let w = timedata::window(
@@ -470,11 +445,8 @@ pub async fn days(
     params["projects"] = json!(wanted);
     params["granularity"] = json!(if hourly { "hour" } else { "day" });
     log(&s.pool, &auth, t.id, "days", params).await?;
-    if !t.sharing {
-        return Ok(Json(Shared::off()));
-    }
     let buckets = timedata::buckets(&s.pool, t.id, &w, hourly, &tz, &wanted).await?;
-    Ok(Json(Shared::on(
+    Ok(Json(About::new(
         t,
         Days {
             start: w.start,
@@ -499,7 +471,7 @@ pub async fn commits(
     auth: ApiAuth,
     Path(id): Path<String>,
     Query(q): Query<WindowQuery>,
-) -> AppResult<Json<Shared<Commits>>> {
+) -> AppResult<Json<About<Commits>>> {
     auth.require("review:timeline")?;
     let w = timedata::window(
         q.start.as_deref(),
@@ -513,11 +485,8 @@ pub async fn commits(
     let mut params = window_params(&w);
     params["project"] = json!(project);
     log(&s.pool, &auth, t.id, "commits", params).await?;
-    if !t.sharing {
-        return Ok(Json(Shared::off()));
-    }
     let commits = timedata::commits(&s.pool, t.id, &w, project.as_deref()).await?;
-    Ok(Json(Shared::on(
+    Ok(Json(About::new(
         t,
         Commits {
             start: w.start,
@@ -532,13 +501,10 @@ pub async fn flags(
     State(s): State<AppState>,
     auth: ApiAuth,
     Path(id): Path<String>,
-) -> AppResult<Json<Shared<FlagSummary>>> {
+) -> AppResult<Json<About<FlagSummary>>> {
     auth.require("review:flags")?;
     let t = target(&s.pool, &id).await?;
     log(&s.pool, &auth, t.id, "flags", json!({})).await?;
-    if !t.sharing {
-        return Ok(Json(Shared::off()));
-    }
     let mut summary = FlagSummary::default();
     if has_table(&s.pool, "fraud_flags").await? {
         let rows: Vec<(String, bool, i64)> = sqlx::query_as(
@@ -557,7 +523,7 @@ pub async fn flags(
             into.insert(kind, n.max(0) as u64);
         }
     }
-    Ok(Json(Shared::on(t, summary)))
+    Ok(Json(About::new(t, summary)))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -585,7 +551,7 @@ pub async fn timeline(
     auth: ApiAuth,
     Path(id): Path<String>,
     Query(q): Query<TimelineQuery>,
-) -> AppResult<Json<Shared<Timeline>>> {
+) -> AppResult<Json<About<Timeline>>> {
     auth.require("review:events")?;
     let date = q
         .date
@@ -608,9 +574,6 @@ pub async fn timeline(
         json!({ "date": date, "limit": limit, "offset": offset }),
     )
     .await?;
-    if !t.sharing {
-        return Ok(Json(Shared::off()));
-    }
     let start = date.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc();
     let rows: Vec<(SqlJson<Event>,)> = sqlx::query_as(
         "SELECT body FROM (
@@ -633,7 +596,7 @@ pub async fn timeline(
         .take(limit as usize)
         .map(|(SqlJson(e),)| TimelineEvent::from_event(e))
         .collect();
-    Ok(Json(Shared::on(
+    Ok(Json(About::new(
         t,
         Timeline {
             date,
@@ -657,16 +620,12 @@ mod tests {
     }
 
     #[test]
-    fn sharing_off_says_nothing_else() {
-        let off = serde_json::to_value(Shared::<Spans>::off()).unwrap();
-        assert_eq!(off, json!({ "sharing": false }));
+    fn answers_say_who_and_whether_held() {
         let t = Target {
             id: Uuid::nil(),
-            sharing: true,
             held: true,
         };
-        let on = serde_json::to_value(Shared::on(t, json!({ "x": 1 }))).unwrap();
-        assert_eq!(on["sharing"], true);
-        assert_eq!(on["held"], true);
+        let on = serde_json::to_value(About::new(t, json!({ "x": 1 }))).unwrap();
+        assert_eq!(on, json!({ "user_id": Uuid::nil(), "held": true, "x": 1 }));
     }
 }

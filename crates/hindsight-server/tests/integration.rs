@@ -1879,22 +1879,6 @@ async fn api_keys_are_made_listed_and_revoked_on_the_website_only() {
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
-
-    // Sharing with reviewers starts on, the notice unread; turning it off reads the notice.
-    let (_, p) = call_web(&app, "GET", "/api/v1/me", &web, None).await;
-    assert_eq!(p["share_with_reviewers"], true);
-    assert_eq!(p["reviewer_notice_seen"], false);
-    let (st, p) = call_web(
-        &app,
-        "PATCH",
-        "/api/v1/me",
-        &web,
-        Some(json!({"share_with_reviewers": false})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{p}");
-    assert_eq!(p["share_with_reviewers"], false);
-    assert_eq!(p["reviewer_notice_seen"], true);
     db.drop().await;
 }
 
@@ -1964,7 +1948,7 @@ async fn credit(
 }
 
 #[tokio::test]
-async fn the_review_api_follows_scopes_sharing_and_holds() {
+async fn the_review_api_follows_scopes_and_holds() {
     let Some((db, app, state)) = fresh().await else {
         return;
     };
@@ -1979,11 +1963,6 @@ async fn the_review_api_follows_scopes_sharing_and_holds() {
     .execute(pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE users SET share_with_reviewers = false WHERE id = $1")
-        .bind(bob)
-        .execute(pool)
-        .await
-        .unwrap();
 
     // Alice worked on "Hindsight" on the 10th: 10:00, 10:01 and 10:03.
     let t = |h: u32, m: u32| {
@@ -2077,7 +2056,6 @@ async fn the_review_api_follows_scopes_sharing_and_holds() {
         .await;
         assert_eq!(st, StatusCode::OK, "{body} -> {found}");
         assert_eq!(found["id"], json!(alice), "{body}");
-        assert_eq!(found["sharing"], true);
         assert_eq!(found["devices"], 1);
         assert!(found.get("email").is_none(), "{found}");
     }
@@ -2122,7 +2100,6 @@ async fn the_review_api_follows_scopes_sharing_and_holds() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{time}");
-    assert_eq!(time["sharing"], true);
     assert_eq!(time["held"], false);
     let p = &time["projects"];
     assert_eq!(p[0]["name"], "HINDSIGHT");
@@ -2261,8 +2238,8 @@ async fn the_review_api_follows_scopes_sharing_and_holds() {
         "no branch names: {tl}"
     );
 
-    // Bob doesn't share: only that, and the read is still logged.
-    let (st, off) = call(
+    // Anyone can be read, and every read is logged.
+    let (st, bobs) = call(
         &app,
         "GET",
         "/api/review/v1/users/bob/time",
@@ -2271,8 +2248,9 @@ async fn the_review_api_follows_scopes_sharing_and_holds() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(off, json!({"sharing": false}));
-    let (_, off) = call(
+    assert_eq!(bobs["user_id"], json!(bob));
+    assert_eq!(bobs["total"]["effort_s"], 0);
+    let (_, found) = call(
         &app,
         "POST",
         "/api/review/v1/users/lookup",
@@ -2280,7 +2258,7 @@ async fn the_review_api_follows_scopes_sharing_and_holds() {
         Some(json!({"username": "bob"})),
     )
     .await;
-    assert_eq!(off, json!({"sharing": false}));
+    assert_eq!(found["id"], json!(bob));
     let logged: i64 =
         sqlx::query_scalar("SELECT count(*) FROM review_access_log WHERE user_id = $1")
             .bind(bob)

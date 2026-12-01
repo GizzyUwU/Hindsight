@@ -48,9 +48,3 @@ CREATE TABLE review_access_log (
     at             timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX review_access_log_user_idx ON review_access_log (user_id, at DESC);
-
--- "Share my time with Hack Club reviewers", on unless turned off in Settings. Off, promoted
--- keys learn only that it's off. `reviewer_notice_at` is when the dashboard last explained it.
-ALTER TABLE users
-    ADD COLUMN share_with_reviewers boolean NOT NULL DEFAULT true,
-    ADD COLUMN reviewer_notice_at   timestamptz;

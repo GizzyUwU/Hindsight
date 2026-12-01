@@ -506,32 +506,6 @@ document.querySelectorAll('[data-slack-refresh]').forEach((b) => b.addEventListe
   }
 }));
 
-document.querySelectorAll('[data-share]').forEach((sw) => sw.addEventListener('click', async () => {
-  const status = sw.closest('.ds-card').querySelector('[data-status]');
-  const next = sw.getAttribute('aria-checked') !== 'true';
-  sw.disabled = true;
-  say(status, '');
-  try {
-    const p = await api('PATCH', '/api/v1/me', { share_with_reviewers: next });
-    sw.setAttribute('aria-checked', String(!!p?.share_with_reviewers));
-    say(status, p?.share_with_reviewers ? 'Reviewers can see your time again.' : 'Reviewers now only see that sharing is off.', 'ok');
-  } catch (err) {
-    say(status, err.message, 'error');
-  } finally {
-    sw.disabled = false;
-  }
-}));
-
-document.querySelectorAll('[data-notice-ok]').forEach((b) => b.addEventListener('click', async () => {
-  b.disabled = true;
-  try {
-    await api('PATCH', '/api/v1/me', { reviewer_notice_seen: true });
-    b.closest('[data-reviewer-notice]')?.remove();
-  } catch {
-    b.disabled = false;
-  }
-}));
-
 // ---- API keys (Settings → Developer) ------------------------------------------------------------
 
 function keyRow(row) {
