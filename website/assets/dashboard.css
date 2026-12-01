@@ -1219,3 +1219,13 @@ html:has(.ds-rdays) { scroll-behavior: smooth; }
   .dash *, .dash *::before, .dash *::after, .ds-viewer, .ds-viewer * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
   html:has(.ds-rdays) { scroll-behavior: auto; }
 }
+
+/* Settings → Developer: API keys, and the one-time notice about reviewers. */
+.ds-st-scopes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.ds-st-scopes .ds-st-pill { font-size: 12px; }
+.ds-st-newkey { padding: 16px 0 8px; border-top: 1px solid var(--d-line); }
+.ds-st-secret { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.ds-st-secret code { flex: 1 1 260px; min-width: 0; padding: 10px 12px; border: 1px solid var(--d-line-strong); border-radius: var(--d-r-control); background: var(--d-raised); font-size: 13px; overflow-wrap: anywhere; user-select: all; }
+.ds-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-bottom: 24px; }
+.ds-notice p { flex: 1 1 320px; margin: 0; font-size: 14px; line-height: 1.5; }
+.ds-notice a { color: var(--d-accent); }

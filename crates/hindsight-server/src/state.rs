@@ -35,6 +35,8 @@ pub struct AppState {
     /// Slack names and pictures by Slack ID, with when each was looked up, so drawing a
     /// dashboard page doesn't wait on Slack every time.
     pub slack: Arc<crate::auth::SlackCache>,
+    /// Requests per key or token, for [`crate::auth::ApiAuth`].
+    pub api_rate: Arc<crate::ratelimit::RateLimiter>,
 }
 
 impl FromRef<AppState> for Key {
@@ -69,6 +71,7 @@ impl AppState {
             events,
             http,
             slack: Arc::default(),
+            api_rate: Arc::default(),
         })
     }
 }

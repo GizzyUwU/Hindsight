@@ -37,6 +37,11 @@ pub struct Profile {
     /// An IANA zone, like `Europe/Warsaw`. None: each computer uses its own clock.
     pub timezone: Option<String>,
     pub public_profile: bool,
+    /// "Share my time with Hack Club reviewers": promoted API keys and admin OAuth apps can
+    /// read this account's time. On unless turned off.
+    pub share_with_reviewers: bool,
+    /// Whether the dashboard has explained the setting above (and the notice can go).
+    pub reviewer_notice_seen: bool,
     /// When the username can change next; None when it can now.
     pub username_locked_until: Option<DateTime<Utc>>,
 }
@@ -51,6 +56,8 @@ struct Row {
     country: Option<String>,
     timezone: Option<String>,
     public_profile: bool,
+    share_with_reviewers: bool,
+    reviewer_notice_at: Option<DateTime<Utc>>,
     username_changed_at: Option<DateTime<Utc>>,
     slack_copied_at: Option<DateTime<Utc>>,
 }
@@ -66,6 +73,8 @@ impl Row {
             country: self.country,
             timezone: self.timezone,
             public_profile: self.public_profile,
+            share_with_reviewers: self.share_with_reviewers,
+            reviewer_notice_seen: self.reviewer_notice_at.is_some(),
             username_locked_until: self
                 .username_changed_at
                 .map(|at| at + USERNAME_EVERY)
@@ -77,7 +86,8 @@ impl Row {
 async fn row(pool: &PgPool, user_id: Uuid) -> AppResult<Row> {
     Ok(sqlx::query_as(
         "SELECT username, display_name, avatar_url, slack_id, email, country, timezone,
-                public_profile, username_changed_at, slack_copied_at
+                public_profile, share_with_reviewers, reviewer_notice_at, username_changed_at,
+                slack_copied_at
          FROM users WHERE id = $1",
     )
     .bind(user_id)
@@ -154,6 +164,9 @@ pub struct ProfileChange {
     pub country: Option<String>,
     pub timezone: Option<String>,
     pub public_profile: Option<bool>,
+    pub share_with_reviewers: Option<bool>,
+    /// `true` once the dashboard's notice about reviewers has been read.
+    pub reviewer_notice_seen: Option<bool>,
 }
 
 /// A username someone may pick: what [`slugify`] would make of it, 2 to 32 characters, and
@@ -256,6 +269,27 @@ pub async fn patch(
             .bind(public)
             .execute(&mut *tx)
             .await?;
+    }
+    if let Some(share) = change.share_with_reviewers {
+        // Choosing either way is reading the notice, too.
+        sqlx::query(
+            "UPDATE users SET share_with_reviewers = $2,
+                    reviewer_notice_at = COALESCE(reviewer_notice_at, now()), updated_at = now()
+             WHERE id = $1",
+        )
+        .bind(auth.user_id)
+        .bind(share)
+        .execute(&mut *tx)
+        .await?;
+        tracing::info!(user = %auth.user_id, share, "reviewer sharing changed");
+    }
+    if change.reviewer_notice_seen == Some(true) {
+        sqlx::query(
+            "UPDATE users SET reviewer_notice_at = COALESCE(reviewer_notice_at, now()) WHERE id = $1",
+        )
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
     }
     if let Some(raw) = &change.username {
         let wanted = raw.trim().to_lowercase();

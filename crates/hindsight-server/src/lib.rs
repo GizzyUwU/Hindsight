@@ -1,6 +1,7 @@
 //! Hindsight central API.
 
 pub mod admin_proxy;
+pub mod apikeys;
 pub mod auth;
 pub mod batches;
 pub mod checkins;
@@ -14,6 +15,7 @@ pub mod extras;
 pub mod health;
 pub mod history;
 pub mod profile;
+pub mod ratelimit;
 pub mod receipts;
 pub mod rollups;
 pub mod site;
@@ -51,6 +53,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/me", get(profile::get).patch(profile::patch))
         .route("/api/v1/me/slack", post(profile::refresh_slack))
         .route("/api/v1/devices", get(profile::devices))
+        .route("/api/v1/api-keys", get(apikeys::list).post(apikeys::create))
+        .route("/api/v1/api-keys/{id}", delete(apikeys::revoke))
         .route(
             "/api/v1/devices/{id}",
             patch(profile::rename_device).delete(profile::revoke_device),

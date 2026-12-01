@@ -9,6 +9,18 @@ What Hindsight records, what it uploads, and what never leaves your computer.
   Signing in from the app doesn't refresh it, so it updates at your next website sign-in. One
   account holds an address at a time: if another account signs in with it, the newer
   sign-in keeps it.
+- **"Share my time with Hack Club reviewers" is on unless you turn it off.** YSWS programs
+  and the review tools they use (Sidekick, Ari) read Hindsight with API keys that a Hindsight
+  admin promoted, like Hackatime's admin keys. With sharing on, those keys can see your
+  projects, credited time, spans and commits (see [review-api.md](review-api.md) for exactly
+  what). Never your answers to Byte, your notes, snapshot pictures, day summaries or
+  dashboard settings. Turn it off in Settings → Privacy and they only learn that it's off;
+  a held account stays readable to them. The dashboard explains this once, the first time
+  you open it after signing in.
+- **API keys.** Keys you make in Settings → Developer read only your own data. Only a
+  blake3 hash of each is kept (and a short preview); the key is shown to you once. The
+  server records when each key was last used (at most once a minute), and every change to a
+  key's scopes, with who made it.
 
 - **Prompt text and code are never stored.** Events carry only lengths, a typed-vs-pasted
   ratio and keyed hashes. The event metadata type has no field that can hold content, and

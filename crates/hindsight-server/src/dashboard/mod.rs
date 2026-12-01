@@ -243,11 +243,13 @@ async fn page(
     };
     let profile = crate::profile::load(s, user_id).await?;
     let tz = day_zone(s, &profile, headers).await;
-    let devices = if tab == Tab::Settings {
-        crate::profile::device_list(&s.pool, user_id, None).await?
-    } else {
-        Vec::new()
-    };
+    let mut data = settings::SettingsData::default();
+    if tab == Tab::Settings {
+        data.devices = crate::profile::device_list(&s.pool, user_id, None).await?;
+        if settings_tab == settings::SettingsTab::Developer {
+            data.keys = crate::apikeys::list_for(&s.pool, user_id).await?;
+        }
+    }
     let (status, viewer, body) = match load(s, user_id, profile.clone(), tz, tab).await {
         Ok((viewer, Some(m))) => {
             let body = if m.is_empty() && tab != Tab::Settings {
@@ -258,7 +260,7 @@ async fn page(
             (StatusCode::OK, viewer, body)
         }
         Ok((viewer, None)) => {
-            let body = settings::page(&viewer, &devices, settings_tab);
+            let body = settings::page(&viewer, &data, settings_tab);
             (StatusCode::OK, viewer, body)
         }
         Err(e) => {
@@ -296,6 +298,7 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
             esc(href)
         ));
     }
+    let notice = reviewer_notice(v);
     let same = v.name == v.username;
     let system_css = crate::site::versioned("assets/system.css");
     let dashboard_css = crate::site::versioned("assets/dashboard.css");
@@ -343,7 +346,7 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
     </div>
   </aside>
   <main class="ds-main" aria-label="Your hours">
-    <div class="ds-content">{body}</div>
+    <div class="ds-content">{notice}{body}</div>
   </main>
 </div>
 </body>
@@ -363,6 +366,15 @@ fn shell(tab: Tab, title: &str, v: &Viewer, body: &str) -> String {
             ""
         },
     )
+}
+
+/// Explains, once, that Hack Club reviewers can see your time, until it's dismissed or the
+/// setting is changed.
+fn reviewer_notice(v: &Viewer) -> &'static str {
+    if v.profile.reviewer_notice_seen {
+        return "";
+    }
+    r#"<aside class="ds-card ds-notice" data-reviewer-notice aria-label="Sharing with reviewers"><p><strong>Hack Club reviewers can see your tracked time.</strong> When you ship to a YSWS program, its reviewers can check your projects, credited time, spans and commits through keys a Hindsight admin approved. Never your answers to Byte, notes, snapshots or summaries. You can turn this off in <a href="/settings?tab=privacy">Settings → Privacy</a>.</p><button type="button" class="btn btn--secondary btn--sm" data-notice-ok>Got it</button></aside>"#
 }
 
 /// The admin link's mark: a person with a star (Lucide's `user-star`), for the review panel.

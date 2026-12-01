@@ -1704,3 +1704,196 @@ async fn sign_in_keeps_the_email_and_public_pages_never_show_it() {
     assert_eq!(me["email"], "DINO@hackclub.com");
     db.drop().await;
 }
+
+/// A `Cookie` header that signs the website in as `user_id`, as `/auth/callback` would.
+fn session(state: &AppState, user_id: Uuid) -> String {
+    use axum::response::IntoResponse;
+    use axum_extra::extract::cookie::{Cookie, PrivateCookieJar};
+    let jar = PrivateCookieJar::new(state.key.clone())
+        .add(Cookie::build(("hs_session", user_id.to_string())).path("/"));
+    let res = jar.into_response();
+    let set = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap();
+    set.split(';').next().unwrap().to_string()
+}
+
+/// [`call`] signed in on the website by `cookie`.
+async fn call_web(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie);
+    let req = match body {
+        Some(v) => req
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn user(pool: &PgPool, hca: &str, name: &str) -> Uuid {
+    sqlx::query_scalar("INSERT INTO users (hca_id, username) VALUES ($1, $2) RETURNING id")
+        .bind(hca)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn device_key(pool: &PgPool, user_id: Uuid, key: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO devices (user_id, name, api_key_hash) VALUES ($1, 'pc', $2) RETURNING id",
+    )
+    .bind(user_id)
+    .bind(blake3::hash(key.as_bytes()).as_bytes().to_vec())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn api_keys_are_made_listed_and_revoked_on_the_website_only() {
+    let Some((db, app, state)) = fresh().await else {
+        return;
+    };
+    let me = user(&db.pool, "ident!keys", "orpheus").await;
+    let web = session(&state, me);
+    device_key(&db.pool, me, "hsd_keys_pc").await;
+
+    let (st, made) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &web,
+        Some(json!({"name": "stats script", "expires_in_days": 30})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let token = made["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("hsk_") && token.len() == 68, "{token}");
+    assert_eq!(made["key"]["scopes"], json!(["self:read"]));
+    assert!(!made["key"]["expires_at"].is_null());
+    let id = made["key"]["id"].as_str().unwrap().to_string();
+
+    // Only a blake3 hash is kept.
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM api_keys")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, blake3::hash(token.as_bytes()).as_bytes().to_vec());
+
+    for (body, status) in [
+        (json!({"name": "stats script"}), StatusCode::CONFLICT),
+        (json!({"name": "  "}), StatusCode::BAD_REQUEST),
+        (
+            json!({"name": "x", "scopes": ["review:time"]}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            json!({"name": "y", "expires_in_days": 0}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, said) = call_web(&app, "POST", "/api/v1/api-keys", &web, Some(body.clone())).await;
+        assert_eq!(st, status, "{body} -> {said}");
+    }
+    // The app's device key can't manage keys, and neither can a key.
+    let (st, _) = call(&app, "GET", "/api/v1/api-keys", Some("hsd_keys_pc"), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(&app, "GET", "/api/v1/api-keys", Some(&token), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, list) = call_web(&app, "GET", "/api/v1/api-keys", &web, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(
+        list.to_string().find(&token[8..60]).is_none(),
+        "never the key again"
+    );
+
+    // Someone else can't revoke it; its owner can, once.
+    let other = user(&db.pool, "ident!other", "heidi").await;
+    let (st, _) = call_web(
+        &app,
+        "DELETE",
+        &format!("/api/v1/api-keys/{id}"),
+        &session(&state, other),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call_web(
+        &app,
+        "DELETE",
+        &format!("/api/v1/api-keys/{id}"),
+        &web,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call_web(
+        &app,
+        "DELETE",
+        &format!("/api/v1/api-keys/{id}"),
+        &web,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let audit: Vec<(String, String)> =
+        sqlx::query_as("SELECT action, actor FROM api_key_audit ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        audit,
+        [
+            ("created".into(), "owner".into()),
+            ("revoked".into(), "owner".into())
+        ]
+    );
+    // The name is free again.
+    let (st, _) = call_web(
+        &app,
+        "POST",
+        "/api/v1/api-keys",
+        &web,
+        Some(json!({"name": "stats script"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // Sharing with reviewers starts on, the notice unread; turning it off reads the notice.
+    let (_, p) = call_web(&app, "GET", "/api/v1/me", &web, None).await;
+    assert_eq!(p["share_with_reviewers"], true);
+    assert_eq!(p["reviewer_notice_seen"], false);
+    let (st, p) = call_web(
+        &app,
+        "PATCH",
+        "/api/v1/me",
+        &web,
+        Some(json!({"share_with_reviewers": false})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["share_with_reviewers"], false);
+    assert_eq!(p["reviewer_notice_seen"], true);
+    db.drop().await;
+}

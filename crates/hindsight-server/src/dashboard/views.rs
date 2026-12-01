@@ -67,6 +67,8 @@ impl Viewer {
             country: None,
             timezone: None,
             public_profile: false,
+            share_with_reviewers: true,
+            reviewer_notice_seen: true,
             username_locked_until: None,
         };
         Viewer::new(profile, chrono::Utc::now().with_timezone(&Tz::UTC), None)

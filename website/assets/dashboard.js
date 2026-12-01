@@ -505,3 +505,87 @@ document.querySelectorAll('[data-slack-refresh]').forEach((b) => b.addEventListe
     b.textContent = 'Use Slack name and picture';
   }
 }));
+
+document.querySelectorAll('[data-share]').forEach((sw) => sw.addEventListener('click', async () => {
+  const status = sw.closest('.ds-card').querySelector('[data-status]');
+  const next = sw.getAttribute('aria-checked') !== 'true';
+  sw.disabled = true;
+  say(status, '');
+  try {
+    const p = await api('PATCH', '/api/v1/me', { share_with_reviewers: next });
+    sw.setAttribute('aria-checked', String(!!p?.share_with_reviewers));
+    say(status, p?.share_with_reviewers ? 'Reviewers can see your time again.' : 'Reviewers now only see that sharing is off.', 'ok');
+  } catch (err) {
+    say(status, err.message, 'error');
+  } finally {
+    sw.disabled = false;
+  }
+}));
+
+document.querySelectorAll('[data-notice-ok]').forEach((b) => b.addEventListener('click', async () => {
+  b.disabled = true;
+  try {
+    await api('PATCH', '/api/v1/me', { reviewer_notice_seen: true });
+    b.closest('[data-reviewer-notice]')?.remove();
+  } catch {
+    b.disabled = false;
+  }
+}));
+
+// ---- API keys (Settings → Developer) ------------------------------------------------------------
+
+function keyRow(row) {
+  const actions = row.querySelector('[data-key-actions]');
+  const panel = row.querySelector('[data-key-revoke]');
+  const error = row.querySelector('[data-row-error]');
+  const showError = (text) => { error.textContent = text; error.hidden = !text; };
+  row.querySelector('[data-key-revoke-open]').addEventListener('click', () => { showError(''); actions.hidden = true; panel.hidden = false; panel.querySelector('[data-key-revoke-yes]').focus(); });
+  row.querySelector('[data-key-revoke-no]').addEventListener('click', () => { panel.hidden = true; actions.hidden = false; });
+  panel.querySelector('[data-key-revoke-yes]').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    b.textContent = 'Revoking…';
+    try {
+      await api('DELETE', `/api/v1/api-keys/${row.dataset.key}`);
+      row.remove();
+    } catch (err) {
+      showError(err.message);
+      b.disabled = false;
+      b.textContent = 'Revoke it';
+    }
+  });
+}
+document.querySelectorAll('[data-key]').forEach(keyRow);
+
+const keyForm = document.querySelector('[data-key-form]');
+if (keyForm) {
+  const status = keyForm.querySelector('[data-status]');
+  const fresh = document.querySelector('[data-key-new]');
+  keyForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = keyForm.elements.namedItem('name').value.trim();
+    const days = keyForm.elements.namedItem('expires_in_days').value;
+    if (!name) { say(status, 'Give the key a name.', 'error'); return; }
+    const submit = keyForm.querySelector('[type=submit]');
+    submit.disabled = true;
+    say(status, '');
+    try {
+      const made = await api('POST', '/api/v1/api-keys', { name, expires_in_days: days ? Number(days) : null });
+      fresh.querySelector('[data-key-token]').textContent = made.token;
+      fresh.hidden = false;
+      keyForm.reset();
+      say(status, `Made “${made.key.name}”. It shows in the list next time you open this page.`, 'ok');
+      document.querySelector('[data-keys-empty]')?.remove();
+    } catch (err) {
+      say(status, err.message, 'error');
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  fresh?.querySelector('[data-copy]')?.addEventListener('click', async (e) => {
+    try {
+      await navigator.clipboard.writeText(fresh.querySelector('[data-key-token]').textContent);
+      e.currentTarget.textContent = 'Copied';
+    } catch { /* the key stays selectable by hand */ }
+  });
+}

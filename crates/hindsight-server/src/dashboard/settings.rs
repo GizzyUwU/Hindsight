@@ -9,7 +9,15 @@ use chrono_tz::Tz;
 
 use super::text::esc;
 use super::views::{avatar, head, Viewer, DOWNLOAD};
+use crate::apikeys::KeyRow;
 use crate::profile::DeviceRow;
+
+/// What the Settings tabs show besides the profile, loaded for the tab being drawn.
+#[derive(Debug, Default)]
+pub struct SettingsData {
+    pub devices: Vec<DeviceRow>,
+    pub keys: Vec<KeyRow>,
+}
 
 /// The tabs. The app has a Tracking tab too; its settings belong to each computer, so the
 /// website leaves it out.
@@ -20,15 +28,17 @@ pub enum SettingsTab {
     Setup,
     Connections,
     Privacy,
+    Developer,
 }
 
 impl SettingsTab {
-    const ALL: [(SettingsTab, &'static str, &'static str); 5] = [
+    const ALL: [(SettingsTab, &'static str, &'static str); 6] = [
         (SettingsTab::Profile, "profile", "Profile"),
         (SettingsTab::Appearance, "appearance", "Appearance"),
         (SettingsTab::Setup, "setup", "Setup"),
         (SettingsTab::Connections, "connections", "Connections"),
         (SettingsTab::Privacy, "privacy", "Privacy"),
+        (SettingsTab::Developer, "developer", "Developer"),
     ];
 
     pub fn parse(s: Option<&str>) -> Self {
@@ -44,7 +54,7 @@ const CHEVRON_DOWN: &str = r#"<svg class="ds-st-chev" viewBox="0 0 24 24" fill="
 const ICON_MONITOR: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>"#;
 const ICON_LAPTOP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg>"#;
 
-pub fn page(v: &Viewer, devices: &[DeviceRow], tab: SettingsTab) -> String {
+pub fn page(v: &Viewer, data: &SettingsData, tab: SettingsTab) -> String {
     let mut tabs = String::new();
     for (t, id, label) in SettingsTab::ALL {
         let href = if t == SettingsTab::Profile {
@@ -67,9 +77,10 @@ pub fn page(v: &Viewer, devices: &[DeviceRow], tab: SettingsTab) -> String {
     let body = match tab {
         SettingsTab::Profile => profile(v),
         SettingsTab::Appearance => appearance(),
-        SettingsTab::Setup => setup(v, devices),
+        SettingsTab::Setup => setup(v, &data.devices),
         SettingsTab::Connections => connections(v),
         SettingsTab::Privacy => privacy(v),
+        SettingsTab::Developer => developer(v, &data.keys),
     };
     format!(
         r#"{}<div class="ds-st"><nav class="ds-st-tabs" aria-label="Settings">{tabs}</nav><div class="ds-st-stack">{body}</div></div>"#,
@@ -270,12 +281,88 @@ fn privacy(v: &Viewer) -> String {
   <div class="ds-card ds-card--rows">
   <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label" id="st-public-l">Public stats</span><span class="ds-sub ds-sub--body" id="st-public-h">Anyone can see your hours at <span class="mono">@{}</span>.</span></div>
     <button type="button" role="switch" class="ds-st-switch" aria-checked="{}" aria-labelledby="st-public-l" aria-describedby="st-public-h" data-public><span class="knob"></span></button></div>
+  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label" id="st-share-l">Share my time with Hack Club reviewers</span><span class="ds-sub ds-sub--body" id="st-share-h">YSWS programs and review tools (like Sidekick and Ari) can see your projects, credited time, spans and commits through keys a Hindsight admin approved, to check the hours you ship. Never your answers to Byte, notes, snapshots or summaries. Off, they only learn that it’s off and have to ask you.</span></div>
+    <button type="button" role="switch" class="ds-st-switch" aria-checked="{}" aria-labelledby="st-share-l" aria-describedby="st-share-h" data-share><span class="knob"></span></button></div>
   <p class="ds-st-status" data-status role="status"></p>
   <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-st-label">Snapshot pictures</span><span class="ds-sub ds-sub--body">Set on each computer, in the app.</span></div></div>
   </div>
 </section>"#,
         esc(&v.profile.username),
         v.profile.public_profile,
+        v.profile.share_with_reviewers,
+    )
+}
+
+/// "Expires in 12 days", "Never expires".
+fn expiry(now: DateTime<Tz>, at: Option<DateTime<Utc>>) -> String {
+    let Some(at) = at else {
+        return "Never expires".into();
+    };
+    match (at.timestamp() - now.timestamp()) / 86_400 {
+        d if d < 1 => "Expires today".into(),
+        1 => "Expires tomorrow".into(),
+        d => format!("Expires in {d} days"),
+    }
+}
+
+/// "Used 3 h ago", "Never used".
+fn used(now: DateTime<Tz>, at: Option<DateTime<Utc>>) -> String {
+    match at {
+        None => "Never used".into(),
+        Some(_) => seen(now, at)
+            .replace("Last seen", "Used")
+            .replace("Active now", "Used just now"),
+    }
+}
+
+fn developer(v: &Viewer, keys: &[KeyRow]) -> String {
+    let mut rows = String::new();
+    for k in keys {
+        let id = k.id;
+        let name = esc(&k.name);
+        let scopes = k
+            .scopes
+            .iter()
+            .map(|s| format!(r#"<span class="ds-st-pill mono">{}</span>"#, esc(s)))
+            .collect::<String>();
+        let promoted = if k.promoted_at.is_some() {
+            r#" <span class="ds-st-pill ds-st-pill--accent">Promoted</span>"#
+        } else {
+            ""
+        };
+        let _ = write!(
+            rows,
+            r#"<li class="ds-st-device" data-key="{id}">
+  <div class="ds-st-device__text"><span class="ds-st-device__name">{name}{promoted}</span><span class="ds-sub"><span class="mono">{preview}</span> · {used} · {expires}</span><span class="ds-st-scopes">{scopes}</span></div>
+  <div class="ds-st-device__actions" data-key-actions><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-open aria-label="Revoke {name}">Revoke</button></div>
+  <div class="ds-st-panel" data-key-revoke hidden><p class="ds-st-panel__title">Revoke {name}?</p><p class="ds-sub ds-sub--body">Anything using it stops working straight away.</p><div class="btn-row"><button type="button" class="btn btn--danger btn--sm" data-key-revoke-yes>Revoke it</button><button type="button" class="btn btn--secondary btn--sm" data-key-revoke-no>Cancel</button></div></div>
+  <p class="ds-st-error" data-row-error role="alert" hidden></p>
+</li>"#,
+            preview = esc(&k.token_preview),
+            used = used(v.now, k.last_used_at),
+            expires = expiry(v.now, k.expires_at),
+        );
+    }
+    let empty = if keys.is_empty() {
+        r#"<p class="ds-st-empty" data-keys-empty>No API keys yet.</p>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<section class="ds-st-group" aria-labelledby="st-keys"><h2 id="st-keys" class="ds-st-group__title">API keys</h2>
+  <div class="ds-card ds-card--rows">
+  <div class="ds-st-row"><div class="ds-st-row__text"><span class="ds-sub ds-sub--body">A key lets your own scripts read your projects and time from <span class="mono">/api/v1/my/*</span>, sent as <span class="mono">Authorization: Bearer hsk_…</span>. Hack Club reviewers’ keys are promoted by a Hindsight admin; you can’t give a key more than your own data.</span></div></div>
+  {empty}<ul class="ds-st-devices" data-keys>{rows}</ul>
+  <form class="ds-st-newkey" data-key-form novalidate>
+    <div class="ds-st-fields">
+      <div class="ds-st-field"><label for="st-key-name">Name</label><span class="ds-st-input"><input id="st-key-name" name="name" maxlength="64" autocomplete="off" placeholder="My stats script" required></span></div>
+      <div class="ds-st-field"><label for="st-key-exp">Expires</label><span class="ds-st-input"><select id="st-key-exp" name="expires_in_days"><option value="30">In 30 days</option><option value="90" selected>In 90 days</option><option value="365">In a year</option><option value="">Never</option></select>{CHEVRON_DOWN}</span></div>
+    </div>
+    <div class="ds-st-foot"><p class="ds-st-status" role="status" data-status></p><button type="submit" class="btn btn--primary">Create key</button></div>
+  </form>
+  <div class="ds-st-panel" data-key-new hidden><p class="ds-st-panel__title">Your new key</p><p class="ds-sub ds-sub--body">Copy it now: it won’t be shown again.</p><div class="ds-st-secret"><code class="mono" data-key-token></code><button type="button" class="btn btn--secondary btn--sm" data-copy>Copy</button></div></div>
+  </div>
+</section>"#
     )
 }
 
@@ -296,16 +383,28 @@ mod tests {
         v.name = "<b>Orpheus</b>".into();
         v.profile.display_name = Some("<b>Orpheus</b>".into());
         v.profile.slack_id = Some("U062UG485EE".into());
-        let devices = vec![DeviceRow {
-            id: uuid::Uuid::nil(),
-            name: "my <pc>".into(),
-            platform: "windows".into(),
-            created_at: Utc::now(),
-            last_seen_at: None,
-            this_device: false,
-        }];
+        let data = SettingsData {
+            devices: vec![DeviceRow {
+                id: uuid::Uuid::nil(),
+                name: "my <pc>".into(),
+                platform: "windows".into(),
+                created_at: Utc::now(),
+                last_seen_at: None,
+                this_device: false,
+            }],
+            keys: vec![KeyRow {
+                id: uuid::Uuid::nil(),
+                name: "<script>".into(),
+                token_preview: "hsk_abcd…wxyz".into(),
+                scopes: vec!["self:read".into()],
+                promoted_at: None,
+                expires_at: None,
+                last_used_at: None,
+                created_at: Utc::now(),
+            }],
+        };
         for (t, _, label) in SettingsTab::ALL {
-            let html = page(&v, &devices, t);
+            let html = page(&v, &data, t);
             // The current tab carries its underline; the others are the label alone.
             assert!(
                 html.contains(&format!(
@@ -322,7 +421,8 @@ mod tests {
                 "{label}: name not escaped"
             );
             assert!(!html.contains("my <pc>"), "{label}: device not escaped");
+            assert!(!html.contains("<script>"), "{label}: key not escaped");
         }
-        assert!(page(&v, &devices, SettingsTab::Setup).contains("Never synced"));
+        assert!(page(&v, &data, SettingsTab::Setup).contains("Never synced"));
     }
 }
