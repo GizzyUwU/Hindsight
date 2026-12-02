@@ -445,7 +445,10 @@ pub async fn days(
     params["projects"] = json!(wanted);
     params["granularity"] = json!(if hourly { "hour" } else { "day" });
     log(&s.pool, &auth, t.id, "days", params).await?;
-    let buckets = timedata::buckets(&s.pool, t.id, &w, hourly, &tz, &wanted).await?;
+    let mut buckets = timedata::buckets(&s.pool, t.id, &w, hourly, &tz, &wanted).await?;
+    if !hourly {
+        timedata::add_languages(&s, t.id, &w, &tz, &mut buckets).await?;
+    }
     Ok(Json(About::new(
         t,
         Days {
