@@ -88,7 +88,10 @@ pub async fn days(
     .map_err(bad)?;
     let wanted = timedata::project_list(q.projects.as_deref()).map_err(bad)?;
     let tz = timedata::zone(&s.pool, q.tz.as_deref()).await?;
-    let buckets = timedata::buckets(&s.pool, auth.user_id, &w, hourly, &tz, &wanted).await?;
+    let mut buckets = timedata::buckets(&s.pool, auth.user_id, &w, hourly, &tz, &wanted).await?;
+    if !hourly {
+        timedata::add_languages(&s, auth.user_id, &w, &tz, &mut buckets).await?;
+    }
     Ok(Json(Days {
         start: w.start,
         end: w.end,

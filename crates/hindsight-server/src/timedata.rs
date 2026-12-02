@@ -13,6 +13,7 @@ use hindsight_core::api::{
     BucketProject, CommitMarker, ProjectSummary, ProjectTime, Span, TimeBucket, TimeFigures,
     TimeReport, TimeTotals, WorkFigures,
 };
+use hindsight_core::rollup::DayRollup;
 use hindsight_core::Event;
 use sqlx::types::Json as SqlJson;
 use sqlx::PgPool;
@@ -445,6 +446,7 @@ pub async fn buckets(
             b.projects.push(BucketProject {
                 name: project_or_none(name),
                 time: t,
+                languages: BTreeMap::new(),
             });
         }
     }
@@ -453,6 +455,48 @@ pub async fn buckets(
             .sort_by_key(|p| std::cmp::Reverse(p.time.effort_s));
     }
     Ok(out)
+}
+
+/// Fills in each day bucket's projects' seconds of effort per language, from the day
+/// rollups in the zone `tz`.
+pub async fn add_languages(
+    s: &AppState,
+    user_id: Uuid,
+    w: &Window,
+    tz: &str,
+    buckets: &mut [TimeBucket],
+) -> AppResult<()> {
+    if buckets.is_empty() {
+        return Ok(());
+    }
+    let rollups = crate::rollups::load(s, user_id, None, tz, w.start, w.end).await?;
+    let mut languages = languages_by_day_and_project(rollups.days);
+    for b in buckets {
+        for p in &mut b.projects {
+            let project = key(&crate::credit::project_name(p.name.as_deref()));
+            if let Some(found) = languages.remove(&(b.date.clone(), project)) {
+                p.languages = found;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Seconds of effort per language, by day and by project (matched as [`key`] spells it).
+fn languages_by_day_and_project(
+    days: Vec<DayRollup>,
+) -> HashMap<(String, String), BTreeMap<String, u64>> {
+    let mut out: HashMap<(String, String), BTreeMap<String, u64>> = HashMap::new();
+    for day in days {
+        for p in day.projects {
+            let project = key(&crate::credit::project_name(p.project.as_deref()));
+            let languages = out.entry((day.date.clone(), project)).or_default();
+            for (language, seconds) in p.languages {
+                *languages.entry(language).or_default() += seconds;
+            }
+        }
+    }
+    out
 }
 
 /// Commit markers, oldest first; an event uploaded by two devices counts once.
@@ -516,6 +560,7 @@ pub async fn zone(pool: &PgPool, tz: Option<&str>) -> AppResult<String> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use hindsight_core::rollup::ProjectDay;
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap()
@@ -573,5 +618,45 @@ mod tests {
         assert_eq!(pct(1, 3), Some(33));
         assert_eq!(pct(2, 3), Some(67));
         assert_eq!(pct(0, 0), None);
+    }
+
+    #[test]
+    fn languages_add_up_per_day_and_project() {
+        let project = |name: Option<&str>, langs: &[(&str, u64)]| ProjectDay {
+            project: name.map(str::to_string),
+            languages: langs.iter().map(|(l, s)| (l.to_string(), *s)).collect(),
+            ..Default::default()
+        };
+        let days = vec![
+            DayRollup {
+                date: "2026-11-30".into(),
+                projects: vec![
+                    project(Some("Comet"), &[("Rust", 600), ("TOML", 60)]),
+                    project(Some(" comet "), &[("Rust", 300)]),
+                    project(Some("Other"), &[("Python", 900)]),
+                ],
+                ..Default::default()
+            },
+            DayRollup {
+                date: "2026-12-01".into(),
+                projects: vec![project(Some("Other"), &[("Python", 60)])],
+                ..Default::default()
+            },
+        ];
+        let got = languages_by_day_and_project(days);
+        let at = |d: &str, p: &str| {
+            got.get(&(d.to_string(), p.to_string()))
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            at("2026-11-30", "comet"),
+            vec![("Rust".to_string(), 900), ("TOML".to_string(), 60)]
+        );
+        assert_eq!(at("2026-11-30", "other"), vec![("Python".to_string(), 900)]);
+        assert_eq!(at("2026-12-01", "other"), vec![("Python".to_string(), 60)]);
+        assert!(at("2026-12-01", "comet").is_empty());
     }
 }

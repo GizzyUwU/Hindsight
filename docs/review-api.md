@@ -230,6 +230,10 @@ that decides where days and hours start.
 }
 ```
 
+In day buckets, each project also carries `languages`: its estimated seconds of effort per
+language, from the day as the dashboard rolls it up (`{ "Rust": 1800, "TypeScript": 600 }`).
+Hour buckets leave it out.
+
 ### `GET /users/{id}/commits?project=&start=&end=` (`review:timeline`)
 
 Commit markers, never messages or diffs.

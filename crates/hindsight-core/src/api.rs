@@ -647,6 +647,10 @@ pub struct BucketProject {
     pub name: Option<String>,
     #[serde(flatten)]
     pub time: TimeFigures,
+    /// Estimated seconds of effort per language, from the day's rollup as the dashboard
+    /// shows it. Days only; hours have no rollup and leave it empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub languages: std::collections::BTreeMap<String, u64>,
 }
 
 /// A day or an hour of time, in `GET /users/{id}/days`.
