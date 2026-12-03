@@ -322,13 +322,7 @@ fn spawn_daemon(
         .create(true)
         .append(true)
         .open(&log_path)?;
-    let mut cmd = Command::new(exe);
-    cmd.arg("run")
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log.try_clone()?)
-        // Plain text in the log file, no colour codes.
-        .env("NO_COLOR", "1");
+    let mut cmd = daemon_command(exe, data_dir, &log)?;
     in_background(&mut cmd);
     let mut child = cmd.spawn()?;
     // Collect its exit status if it stops while the app runs (it keeps running after the
@@ -348,6 +342,37 @@ fn spawn_daemon(
         *problem.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
     });
     Ok(())
+}
+
+/// Build the command to start `hindsight-daemon run`.
+///
+/// On Linux the app (when packaged as an AppImage) holds file descriptors open to the FUSE
+/// mount at `/tmp/.mount_*`. A child process inherits those, and when the mount dir is its
+/// working directory, hangs before it can accept connections. Setting the working directory
+/// to the data dir avoids that.
+#[cfg(target_os = "linux")]
+fn daemon_command(exe: &Path, data_dir: &Path, log: &File) -> std::io::Result<Command> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("run")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log.try_clone()?))
+        .env("NO_COLOR", "1")
+        // Run from the data directory so the daemon doesn't hold references to the AppImage
+        // mount (which would prevent unmounting and cause the daemon to hang).
+        .current_dir(data_dir);
+    Ok(cmd)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn daemon_command(exe: &Path, data_dir: &Path, log: &File) -> std::io::Result<Command> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("run")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log.try_clone()?))
+        .env("NO_COLOR", "1");
+    Ok(cmd)
 }
 
 /// Why a daemon that stopped stopped, in words.
