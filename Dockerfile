@@ -3,12 +3,22 @@
 #
 #   docker build -t hindsight-server .
 
+# The docs site (docs/, built with Blume). It ends up in website/docs, so the server serves it
+# at /docs along with the rest of the website.
+FROM node:24-bookworm-slim AS docs
+WORKDIR /docs
+COPY docs/package.json docs/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY docs/ ./
+RUN npm run docs:build
+
 FROM rust:1-bookworm AS build
 # aws-lc-sys (rustls' crypto) may need cmake to build.
 RUN apt-get update && apt-get install -y --no-install-recommends cmake \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
+COPY --from=docs /docs/dist website/docs
 # Build with the image's toolchain; the toolchain file only adds rustfmt and clippy.
 RUN rm -f rust-toolchain.toml
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

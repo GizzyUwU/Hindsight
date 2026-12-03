@@ -1,0 +1,58 @@
+---
+title: Snapshots
+description: A picture of your screen, kept with the branch and commit you were on, and visible only to you.
+sidebar:
+  order: 5
+---
+
+A snapshot is a bookmark on your day. It saves the branch and commit you were on and, in the app, a picture of your screen. Take one when something works, or when you want to remember what a morning of agent work actually looked like.
+
+Only you can see the pictures, in the app and on the website. They're never on a public page. See [who can see what](/privacy/who-can-see).
+
+## Take one
+
+There are two ways, both in the desktop app:
+
+- Click **Take snapshot** at the top of the Snapshots page.
+- Pick **Take snapshot** from the tray menu. Byte tells you how it went: "Snapshot saved, picture and all." or, if the screen capture failed, "Snapshot saved, but without a picture" with the reason.
+
+The picture is of the monitor your cursor is on. Hindsight hides its own windows for a moment while it captures, so the shot shows your work and not the dashboard.
+
+If the capture fails, the snapshot is still saved without a picture. The page says "Saved without a picture:" and why.
+
+The website can show snapshots but not take them.
+
+## The page
+
+The line above the title says how many you took this week, and how many projects they span.
+
+The newest snapshot gets a big card: the date and time, the project, and four facts:
+
+- **Branch**, which says "detached" if you weren't on one,
+- **Commit**,
+- **Working tree**: "Clean", or "3 files changed",
+- **Session**, the time range of the counted session it was taken in.
+
+Under it, earlier ones are grouped by day, newest first. With more than one project you also get a row of chips ("All projects" and each project, with counts) to filter, and a **Days** / **Projects** switch ("Show snapshots by") to group them by project instead.
+
+Click one to open the viewer. The arrow buttons or the left and right keys step through them, with a count like "3 / 12" beside the close button.
+
+A snapshot with no picture shows its commit (or its time) in place of the image. On the website a fresh one can say "No picture of this one yet." The app uploads pictures in the background, so give it a minute.
+
+## Where the pictures go
+
+Each picture is saved in a `snapshots` folder inside Hindsight's data folder on the computer that took it, as a full-size JPEG and a small thumbnail. On each sync, the app also uploads them to the server so the website can show them. The server keeps your newest 500, and drops the oldest when you go over.
+
+Deleting a picture in the app (in the viewer: **Delete picture**, then **Delete it**) removes it from the server too.
+
+### Keeping pictures on your computer
+
+You can stop the uploads. In the app, go to Settings, then Privacy, and turn off **Upload snapshot pictures**. The hint reads "Off, only proof of each picture leaves this computer."
+
+That proof is a fingerprint of the picture, made when the snapshot is taken, stored on the snapshot. It can't be turned back into the picture. It exists so you can show a picture later and let the server check it's the one you really took then.
+
+With uploads off, the viewer gets a **Verify picture** button. It uploads that one picture, and the server checks it against the fingerprint. If it matches, the picture is marked as verified, and the page says "Verified at capture time" (the viewer's footer says "Picture verified at capture time"). In the app, you'll see "Uploaded. The server checked it is the picture taken with this snapshot." Uploads from the normal setting are never marked verified.
+
+:::note
+The website's Settings page has no switch for this. Picture uploads are set on each computer, in the app.
+:::

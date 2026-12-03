@@ -1,0 +1,70 @@
+---
+title: Who can see your data
+description: You, the public if you switch Public stats on, apps you connect, Hack Club's reviewers and admins.
+sidebar:
+  order: 4
+---
+
+By default, only you. Everyone else gets in through one of the doors below.
+
+## You
+
+You see all of it: the dashboard on the website and in the app (Today, Projects, Recaps, Snapshots, Settings), your notes to Byte, and your snapshot pictures. Nobody else gets your pictures from the server, and your notes aren't part of anything public.
+
+## The public
+
+**Public stats** starts off. You turn it on under Settings, then Privacy, in the app or on the website. Setup with Byte shows the same switch as **Public profile**.
+
+When it's on, anyone can ask the server for your stats at `/api/v1/users/<your-username>/stats`. In the app the switch says "Anyone can see your hours at @your-username". They get:
+
+- Your username.
+- Your Hands-on, Watching and Unattended seconds, your total effort and your daily average.
+- Each project's name, seconds and share of the total.
+- How many check-ins you answered.
+
+They don't get your notes, pictures, prompts, hashes or branch names. The response leaves languages and editors empty. The default range is the last 7 days, and one request covers 366 days at most. A live feed also tells watchers that you synced, with how many events arrived and when.
+
+:::warning
+Project names are public with your stats. A project is usually named after its repo folder, so check yours before you switch it on.
+:::
+
+When it's off, asking about your username gets the same "user not found" as asking about a username that doesn't exist. That's true for the stats and for the live feed. Only you, signed in, can open your own.
+
+## Apps you connect
+
+A program's site can offer "Sign in with Hindsight". Its consent page lists what it asks for, in these words:
+
+| Scope | What the page says |
+|---|---|
+| `profile` | Your username, display name and picture |
+| `email` | The one on your Hack Club account |
+| `projects:read` | Their names and the total time on each |
+| `time:read` | Work sessions and time per day |
+
+Nothing is shared until you approve. An access token lasts an hour and a refresh token 90 days. To end it sooner, open Settings, then Connections, on the website and press **Disconnect** under Connected apps. Its tokens stop working at once.
+
+Your own API keys work the same way, for your own scripts. They start with `self:read` and read only your own projects, time, spans and days. [Your account](/privacy/your-account#api-keys-and-apps) covers making and revoking them.
+
+## Hack Club's reviewers
+
+Programs that run on Hindsight check ships with the Review API. A reviewer's tool, like Sidekick or Ari, holds an API key that an admin promoted, or is an OAuth app an admin verified. With it, the tool can look up your account, read your time, and read a timeline of your activity with no text in it.
+
+Hindsight doesn't send your data to reviewers. They ask for it, when their tool asks, and the server writes down every read: who, which endpoint, and for which window and projects. [Reviews](/privacy/reviews) lists exactly what each part of the API returns and what it can't.
+
+The email on your Hack Club account is for this. It's copied in when you sign in on the website, never shown on a public page, and reviewers use it to find your account.
+
+The server keeps that log for you, but the Settings page doesn't show it yet.
+
+## Admins
+
+A short list of Hack Club accounts see an Admin link in the dashboard's sidebar. It opens the review panel at `/admin` on the same address. The panel is a separate, private project, so its code isn't open and these docs can't list everything it shows. What the server tells us about it:
+
+- An admin can **hold** an account. A held account still shows its owner everything, but no one else, whatever the Public stats switch says, and it can't submit.
+- An admin promotes API keys and verifies OAuth apps, and gives a reason each time.
+- The panel works against the same database that holds your events.
+
+[Reviews](/privacy/reviews) has the careful version of what that means for your notes.
+
+## Nobody else
+
+Other Hindsight users see nothing of yours. Your computers can read your own check-ins back (`GET /api/v1/checkins`), but only with your sign-in key, and they never appear in public stats, the live feed or the Review API.

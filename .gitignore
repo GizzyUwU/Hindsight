@@ -10,3 +10,8 @@ apps/desktop/src-tauri/binaries/
 *.db-shm
 *.db-wal
 .DS_Store
+# The docs site's build (docs/), and its copy into the website
+docs/dist/
+docs/.blume/
+docs/.astro/
+website/docs/

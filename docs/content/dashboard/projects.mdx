@@ -1,0 +1,53 @@
+---
+title: Projects
+description: Every project you've worked on, in one list, with a page for each.
+sidebar:
+  order: 3
+---
+
+Projects lists everything that has counted time, under the title and a line like "12 projects since 3 November 2026". Work with no project attached shows up as "No project". It's listed like the others, but it has no page of its own.
+
+How Hindsight decides what a project is called is in [projects and languages](/counting/projects-and-languages).
+
+## The list
+
+Each row has the project name with its stack under it (up to two languages and one tool, like "Rust · TypeScript · Claude Code"), then:
+
+- a column of little bars, one per week, under the heading "Weekly since" and a date,
+- **Last 7 days**,
+- **Total**, with a hands-on and watching bar under it,
+- **Last active**, and a "today" figure if you've worked on it today.
+
+Three buttons sort the list under the heading "Sort projects":
+
+- **Recent** puts what you touched last on top, in groups: "This week", "This month" and "Earlier".
+- **Most time** orders by total effort, biggest first ("By total time").
+- **A–Z** is by name ("By name").
+
+The search box finds projects by name, language or tool ("Name, language or tool"). Press `/` to jump into it and Escape to clear it. When nothing matches it says so and offers "Clear the search".
+
+## One project
+
+Click a project to open its page. The range switch (7 days, 30 days, All time) starts on 30 days.
+
+The dark panel shows the project's **Effort** for the range, with its hands-on and watching split. If any unattended time fell on this project, it's listed there too, hatched, as "unattended". Next to it are four facts: **Active days** ("5 of 30"), **Prompts**, **Commits** and **Average active day**. Underneath is a column chart of effort, one column a day (one a week once the range is longer than about two months).
+
+**Recent work** is a log of the project, newest day first, kept for the last 60 days. Each day shows its total ("nothing counted" if it was only unattended time) and then its entries:
+
+- sessions, like "45m session" with the time range and prompt count,
+- "Agent ran alone for 20m", with the note "Not counted: nobody was there",
+- commits, with the short hash, "agent" when the agent made it, and the lines added and removed,
+- snapshots, with the branch and how many files changed,
+- notes and check-ins, with your text if you wrote any ("Wrote a note" or "Answered a check-in" if not).
+
+**How you steer it** repeats the Home card for just this project: reprompts per session, AI code kept, Rework rounds, Failures you steered through and Check-ins.
+
+**Who wrote the code** splits the lines in this project's commits into **Typed by you** and **Agent or pasted**, with a headline like "70% yours". Only commits that say what you typed count, so it can read "No commits yet." even for a busy project.
+
+The page ends with the project's **Languages**, **Tools**, **Tokens and cost**, and a calendar called "Every day on" and the project name.
+
+On the website, a project also gets a **Ships** section when a Hack Club program has frozen your time on it for a ship. Each line reads like "Shipped to Summer of Making with 12h 30m", with the date.
+
+:::note
+Time on a project page is effort only: hands-on plus watching. Unattended time never adds to it.
+:::

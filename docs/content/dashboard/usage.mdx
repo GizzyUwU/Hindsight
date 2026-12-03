@@ -1,0 +1,35 @@
+---
+title: Usage
+description: How many tokens your agents used, which models used them, and what that would cost at API prices.
+sidebar:
+  order: 6
+---
+
+Usage is about your agents' tokens, not your time. Nothing on this page changes how long you're credited for. It's here so you can see what your sessions cost, and whether your subscription is worth it.
+
+Tokens come from finished agent runs: each run says which model it used and how many tokens it took. Runs from before Hindsight kept models and agents show up in the totals but not in the tables, and the page says so.
+
+## The controls
+
+Top right, a **Cache** switch and a range: **7 days**, **30 days**, **90 days** or **All time**. It starts on 30 days. Turn Cache off to leave cache reads and writes out of the token counts. The website keeps both choices in the address, so a link to the page opens the same view.
+
+## The numbers
+
+The dark panel shows the total tokens for the range, with a bar splitting them into four kinds: **Cache read**, **Input**, **Cache write** and **Output**. Beside it are four facts:
+
+- **At API prices**: what the tokens would cost if you paid per token. Models without a known price add nothing, and the tooltip says how many tokens that left out. Claude Code's 1-hour cache writes are priced as 5-minute writes, so long sessions read a little low.
+- **Agent runs**: finished runs that reported tokens. The website shows this. The app shows **What you paid** in its place.
+- **Cache hit rate**: cache reads over everything sent to the model.
+- **Cache savings**: what the cache reads would have cost at the input price, minus what they actually cost.
+
+**What you paid** takes the monthly amount you set under Settings, Tracking, "AI subscriptions, per month", and spreads it over the days in the range (a month counts as 30.4 days). Until you've set it, the app shows a "Set your plan" link. The website can't know your plan, which is why it shows the run count instead.
+
+## The tables
+
+**Tokens per day** is a column chart (**Tokens per week** past about three months). Under it:
+
+- **Models**, sortable by **Cost**, **Tokens** or **Runs**,
+- **Agents**, one row per agent,
+- **Projects**, your projects by tokens.
+
+If there are no tokens in the range, the page says "No agent tokens in the last 30 days" (or whichever range) and offers to show all time.

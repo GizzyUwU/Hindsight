@@ -1,0 +1,55 @@
+---
+title: Time is missing from the dashboard
+description: Where to look when your dashboard shows less time than you worked, or nothing at all.
+sidebar:
+  order: 5
+---
+
+First work out which of two things is going on: the time never got recorded, or it was recorded and not counted. They look the same on the dashboard and have different fixes.
+
+## Is it uploading?
+
+Hindsight uploads once a minute. Click **Sync now** in Settings > Setup. The row next to it says how many events were waiting.
+
+| Result | What it means |
+| --- | --- |
+| `Up to date.` | Everything is already on the server. The time isn't missing from the upload. Skip to [counted or not](#was-it-counted). |
+| `Uploaded 12 events.` (or any number) | Those were waiting, and they're up now. Refresh the dashboard. |
+| `this computer isn't signed in` | See [sign-in problems](/troubleshooting/sign-in-problems). |
+| `couldn't reach the Hindsight server` | No internet, or the server is down. The tracker keeps trying every minute, and nothing is lost. |
+| `the server no longer accepts this computer's sign in; sign out and in again` | This computer's key was ended. See [sign-in problems](/troubleshooting/sign-in-problems#the-server-stopped-accepting-this-computer). |
+| `this computer's history doesn't match what the server holds` | See below. |
+| `the server didn't accept the upload; it retries every minute` | Look in `daemon.log` for the line that starts `sync failed (will retry)`. It has the server's own message. |
+
+The same facts, from a terminal: `hindsight-daemon status` shows `last sync:` and how many events are `not yet sealed`. You can run `hindsight-daemon sync` to upload right now. It prints `uploaded N batches (M events); the server now holds batch #K`.
+
+Everything the tracker records waits in `hindsight.db` until it's uploaded, so a long offline stretch isn't lost. It uploads when you're back.
+
+### "History doesn't match what the server holds"
+
+Each upload links onto the last one, like links in a chain, and the server checks that they fit. This message means this computer's records and the server's don't line up. The log says `was the local database replaced?` or `batch N on this computer differs from the one on the server`. It happens if the data folder was restored from a backup, copied from another machine, or `hindsight.db` was deleted while `device.json` stayed. The server won't accept uploads that don't fit, by design. Don't copy a data folder between computers. Sign out and in again from Settings > Profile for a fresh start.
+
+## Was it counted?
+
+Time on the dashboard is worked out by the server, and only some of what you did counts.
+
+- Time counts while you're doing something to the work. Idle time stops counting about 35 seconds after your last input.
+- Agent time counts only when you were there for it. Time the agent spent working while you were away is **Unattended**, shown hatched on your timeline and left out of your effort total.
+- Even presence needs a contribution within 5 minutes, such as a prompt, an edit, a review, an answer to Byte or a commit. Scrolling while an agent builds doesn't earn time for long.
+- A prompt from a headless run (`claude -p`, `codex exec`) isn't counted as you typing it, because nobody was at a session.
+
+[How time counts](/counting) has the full rules, and [unattended time](/counting/unattended) explains the hatched runs.
+
+## Is the tool sending anything?
+
+If nothing is recorded in the first place, the tool isn't reaching Hindsight. Run `hindsight-daemon status`, use your agent, and run it again. If `events` doesn't go up, see [a tool isn't connected](/troubleshooting/tool-not-connected).
+
+Claude Code hooks that Cursor runs (Cursor's CLI also reads `~/.claude/settings.json`) deliberately record nothing, since Cursor's own hooks already cover its agent. Claude Code you start yourself from Cursor still counts.
+
+## Which day is it?
+
+Your days start and end by your time zone. If you set one in your profile, it applies on every computer. If you left it as **Each computer's own clock**, each computer uses its own, so a laptop that travelled can put the same hour on a different day. Set it in Settings > Profile.
+
+## A few more minutes at the end of the day
+
+The server settles the last few minutes as time passes. Time you worked a minute ago can still shift a little. That's normal.

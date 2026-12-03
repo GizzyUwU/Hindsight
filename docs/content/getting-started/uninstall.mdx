@@ -1,0 +1,100 @@
+---
+title: Uninstall
+description: Removing Hindsight on Windows, macOS and Linux, and what stays behind.
+sidebar:
+  order: 5
+---
+
+Your hours live on your account, so removing Hindsight from a computer doesn't delete them. What you take off the computer is the app, the tracker, the hooks in your tools, and optionally the local history.
+
+Quitting from the tray menu is not enough. The tracker keeps running after the app quits, so closing the window doesn't stop the counting.
+
+<Tabs>
+  <Tab title="Windows">
+    <Steps>
+      <Step title="Open Settings > Apps > Installed apps">
+        Find **Hindsight** and choose Uninstall.
+      </Step>
+      <Step title="Decide about your local data">
+        The uninstaller offers **Delete the application data**. Tick it to also delete the app's own folder and `%LOCALAPPDATA%\hackclub\hindsight`, which holds your local history, your sign-in and the logs. Leave it unticked to keep them, for a reinstall later.
+      </Step>
+    </Steps>
+
+    The uninstaller stops the app and the tracker first. Then it runs `hindsight-daemon.exe disconnect`, which takes Hindsight's hooks back out of your tools, and removes the start-at-login entry.
+  </Tab>
+  <Tab title="macOS">
+    <Steps>
+      <Step title="Disconnect your tools">
+        In Terminal:
+
+        ```bash
+        /Applications/Hindsight.app/Contents/MacOS/hindsight-daemon disconnect
+        ```
+      </Step>
+      <Step title="Turn off Start at login">
+        Click the tray icon and untick **Start at login**, then choose **Quit Hindsight**.
+      </Step>
+      <Step title="Stop the tracker">
+        The tracker keeps running after you quit the app:
+
+        ```bash
+        pkill hindsight-daemon
+        ```
+      </Step>
+      <Step title="Remove the app">
+        Drag **Hindsight** from Applications to the Trash.
+      </Step>
+      <Step title="Optional: delete the local data">
+        This deletes your local history and your sign-in on this computer:
+
+        ```bash
+        rm -r ~/Library/Application\ Support/org.hackclub.hindsight
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Linux">
+    <Steps>
+      <Step title="Disconnect your tools">
+        The AppImage keeps a copy of the tracker in the data folder, and that's the one to run:
+
+        ```bash
+        ~/.local/share/hindsight/bin/hindsight-daemon disconnect
+        ```
+      </Step>
+      <Step title="Turn off Start at login">
+        Click the tray icon and untick **Start at login**, then choose **Quit Hindsight**.
+      </Step>
+      <Step title="Stop the tracker">
+        ```bash
+        pkill hindsight-daemon
+        ```
+      </Step>
+      <Step title="Delete the AppImage">
+        Delete the `.AppImage` file wherever you saved it.
+      </Step>
+      <Step title="Optional: delete the local data">
+        This deletes your local history and your sign-in on this computer:
+
+        ```bash
+        rm -r ~/.local/share/hindsight
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## What `disconnect` takes out
+
+It removes what [connecting added](/getting-started/install#what-connecting-your-tools-changes): the hooks in Claude Code, Codex, Cursor and Antigravity, the OpenCode plugin, the editor extension in VS Code, Cursor and Antigravity, and the `daemon-path` file for Zed. Your other hooks and settings stay as they are. A hooks file that held nothing but Hindsight's is deleted.
+
+If a tool was never connected, or isn't installed, `disconnect` says so and moves on.
+
+## What stays behind
+
+- Git `post-commit` hooks in your repos. They do nothing once the tracker is gone, and you can delete the file or the line marked `# hindsight-git-hook`.
+- `settings.json.before-hindsight` in your Claude Code folder, the copy Hindsight saved before it first changed your settings. Delete it when you like.
+- The Hindsight extension in Zed, if you added it. Remove it inside Zed.
+- Your hours and profile on your account. See [your account](/privacy/your-account) for what you can do about those.
+
+Already deleted the app without running `disconnect`? Your tools still point at a tracker that's gone. Remove the hooks by hand: in Claude Code, the entries in `~/.claude/settings.json` whose command contains `hindsight-daemon emit`, and the equivalent entries in the other files listed on the [install page](/getting-started/install#what-connecting-your-tools-changes).

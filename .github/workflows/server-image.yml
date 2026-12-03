@@ -10,6 +10,7 @@ on:
       - crates/hindsight-core/**
       - crates/hindsight-server/**
       - website/**
+      - docs/**
       - Cargo.toml
       - Cargo.lock
       - Dockerfile

@@ -100,3 +100,17 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
+
+  docs:
+    name: docs site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Build the docs (Blume)
+        working-directory: docs
+        run: npm ci && npm run docs:build

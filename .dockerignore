@@ -16,3 +16,8 @@ img
 *.db-wal
 website/.taste-skill
 website/shots
+# The docs are built in their own stage; a local build is left out.
+docs/dist
+docs/.blume
+docs/.astro
+website/docs

@@ -1,0 +1,93 @@
+---
+title: Settings
+description: Every setting in the app and on the website, tab by tab, with what each one does.
+sidebar:
+  order: 8
+---
+
+Settings is the gear next to your name, bottom left. It has tabs along the top, and each tab has its own address (`/settings?tab=setup`, for example), so you can link to one.
+
+The app and the website share most tabs. Some settings belong to a computer, so they only exist in the app. Others belong to your account, and a few of those only exist on the website.
+
+| Tab | App | Website |
+|---|---|---|
+| Profile | yes | yes |
+| Appearance | yes | yes |
+| Setup | yes | yes |
+| Connections | yes | yes |
+| Tracking | yes | no |
+| Privacy | yes | yes |
+| API keys | no | yes |
+| OAuth apps | no | yes |
+
+## Profile
+
+Your name, username, country and time zone, plus signing in and out. The fields and their rules are on [Profile and public stats](/dashboard/profile#your-details).
+
+Signed out, the app's Profile tab says "Not signed in" and offers **Sign in with Hack Club**. It shows a code to approve in your browser ("Approve this code in your browser"), with **Open the page again** and **Cancel**. [Sign in](/getting-started/sign-in) walks through it.
+
+## Appearance
+
+**Theme**: **Light**, **Dark** or **System**, which follows your computer. The app and the website each remember their own choice. The website keeps it in your browser, so it doesn't follow you to another browser.
+
+## Setup
+
+In the app, the first card is **This computer**:
+
+- its name, and a line like "Counting, synced 4 min ago". It says "Not signed in" if you aren't, and "The tracker isn’t running" if Hindsight's background tracker is down,
+- **Version**: the app's version and the tracker's,
+- **Sync**, with **Sync now**. When uploads are queued it says how many are "waiting to upload",
+- **Start at login**, a switch. If your system refuses, it says "Your system didn’t take the change.",
+- **Setup**, with **Run setup again**: "Go through setup with Byte again."
+
+The second card, **Your computers**, is on both the app and the website. It lists every computer signed in to your account, with its system ("Windows", "macOS" or "Linux") and when it last synced ("Active now", "Last seen 3 h ago", "Never synced"). The one you're on is marked "This computer".
+
+- **Rename** lets you change its name (up to 64 characters), then **Save name**.
+- **Sign out** asks "Sign out" followed by the computer's name, and promises "Its hours stay on your account." Confirm with **Sign it out**. The app doesn't offer it for the computer you're sitting at, since you'd use Profile for that.
+
+**Add another computer** (Windows, macOS and Linux) has a **Download** button.
+
+## Connections
+
+**Accounts** shows your Slack link and a GitHub placeholder.
+
+- **Slack** has a "Linked" tag when your Hack Club account has Slack. The line below shows your Slack id, "through Hack Club". **Use Slack name and picture** copies your Slack name and picture over your profile. See [Slack](/dashboard/slack).
+- **GitHub** says "Coming soon" and "Matches the commits you push to you." Its **Connect GitHub** button is switched off.
+
+On the website, **Connected apps** lists the apps you've let sign in with Hindsight, with what each can read, when it was last used, and a **Disconnect** button. Until you allow one, it says "No apps connected." A "Verified" tag means an admin checked the app.
+
+## Tracking
+
+App only. These belong to the computer you're on.
+
+**Byte** has **Snooze check-ins**, with three buttons: **30 min**, **1 h** and **2 h**. Press one and Byte stays quiet that long. The tab then says "Quiet until 15:40". Byte answers "Okay, quiet for 30 minutes." You can do the same from the tray menu.
+
+**Dashboard** has two settings:
+
+- **AI subscriptions, per month**: what you pay for agents all together, like Claude, ChatGPT or Cursor. Type a dollar amount, like 20, then **Save**. The box takes 0 to 10,000, and empty clears it. It's what **What you paid** on Home and [Usage](/dashboard/usage) is built from.
+- **Day summaries**: **Automatic**, one of the agents installed here, or **Off**. It controls the sentence under each day in [Recaps](/dashboard/recaps#where-the-summary-comes-from).
+
+Both of these sync across your computers. If you change them in two places, the later change wins.
+
+## Privacy
+
+**Who sees what**:
+
+- **Public stats**, a switch (website and app). Off by default. When on, "Anyone can see your hours at @username." What that shows is on [Profile and public stats](/dashboard/profile#public-stats).
+- **Upload snapshot pictures**, a switch (app only, on by default). Off, "only proof of each picture leaves this computer." See [Snapshots](/dashboard/snapshots#keeping-pictures-on-your-computer). The website shows a row called "Snapshot pictures" that says "Set on each computer, in the app."
+
+## API keys
+
+Website only. A key lets your own scripts read your time. **New key** asks for a **Name** (up to 64 characters, like "My stats script") and when it **Expires**: In 30 days, In 90 days (the default), In a year, or Never. **Create key** shows the key once, with a **Copy** button, so copy it then. Each key afterwards shows its first and last characters, when it was used, when it expires, and what it's allowed to do. **Revoke** ends it.
+
+The [API reference](/developers/api) covers what a key can read.
+
+## OAuth apps
+
+Website only. This is for making a "Sign in with Hindsight" button on a site you run, like a program's site. **New app** takes a **Name**, a **Homepage** and **Redirect URIs** (one per line; `http` is only allowed for localhost), then **Create app**.
+
+An app's own page has its **Client id** (with **Copy**), its **Client secret** (shown once when made, and **New secret** makes another), **Details** to edit with **Save changes**, **Test sign-in** to try the real consent page, and **Delete app**. Deleting it stops it working and signs out everyone who signed in through it. A "Verified" app keeps the name and homepage an admin checked.
+
+## The tray menu
+
+Some controls live in the tray icon's menu, not in Settings: **Open Hindsight**, **Take snapshot**, **Write a note**, **Snooze Byte** (30 minutes, 1 hour, 2 hours), **Start at login** (installed apps only) and **Quit Hindsight**.

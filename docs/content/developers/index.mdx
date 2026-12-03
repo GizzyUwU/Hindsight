@@ -1,0 +1,35 @@
+---
+title: For developers
+description: How Hindsight is built, how to run it on your own machine, and how to add to it.
+sidebar:
+  label: Overview
+  order: 0
+---
+
+Hindsight is open source (AGPL-3.0-only) and lives at [github.com/MIXIDtheSilly/Hindsight](https://github.com/MIXIDtheSilly/Hindsight). This section is for people who want to look under the hood: run the whole thing locally, host their own server, read someone's time from another program, or teach Hindsight about a new editor or agent.
+
+If you only want to track your time, you're in the wrong section. Head to [Quick start](/getting-started/quick-start) instead.
+
+<CardGroup cols={2}>
+  <Card title="Architecture" href="/developers/architecture" icon="blocks">
+    The daemon, the server, the desktop app and the adapters, and how an event gets from one to the next.
+  </Card>
+  <Card title="Run it locally" href="/developers/run-locally" icon="terminal">
+    Postgres, the server, the daemon and the desktop app on your own computer.
+  </Card>
+  <Card title="Self-hosting" href="/developers/self-hosting" icon="server">
+    The Docker image, the compose file, every server setting, Hack Club sign-in and the Slack bot.
+  </Card>
+  <Card title="API" href="/developers/api" icon="plug">
+    API keys, OAuth apps, your own time as JSON, and the Review API.
+  </Card>
+  <Card title="Adding an adapter" href="/developers/adding-an-adapter" icon="puzzle">
+    How a tool talks to the daemon, and how the daemon hooks itself into that tool.
+  </Card>
+  <Card title="Contributing" href="/developers/contributing" icon="git-pull-request">
+    Branches, pull requests, what CI checks, and the privacy rule every change follows.
+  </Card>
+  <Card title="Releasing" href="/developers/releasing" icon="package">
+    From a version tag to installers, update files and a draft release.
+  </Card>
+</CardGroup>

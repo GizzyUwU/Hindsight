@@ -1,0 +1,52 @@
+---
+title: Unattended time
+description: Agent runs that don't count, how they show on your timeline, and how Hindsight notices you've left.
+sidebar:
+  order: 4
+---
+
+Unattended time is your agent working while nobody's watching. Went for a snack while it built? That run still shows up on your timeline, hatched out, and it's left out of your total.
+
+It's never subtracted from anything. It just doesn't earn. Hindsight shows it so you can see how much your agent did on its own.
+
+## What makes a run unattended
+
+Any stretch of an agent run that didn't turn into hands-on or watching time. In practice, one of these:
+
+- You switched to another app, locked the screen or minimized everything. The agent kept going.
+- You stopped touching the keyboard or mouse for more than 35 seconds, and didn't react within 20 seconds after.
+- You were there, but hadn't done anything to the work for 5 minutes. No prompt, edit, review or answer to Byte. See [Byte's check-ins](/counting/check-ins).
+- A prompt got sent with no keyboard or mouse input near it, like a script typing into your agent while you're away. That prompt counts as nobody's.
+- You came back too late after a run: more than 20 seconds. See [watching time](/counting/watching#react-within-20-seconds).
+
+Two cases that don't show up as unattended: the stretch where your computer slept or the agent sat waiting on you for more than 15 minutes (the run pauses, so that silence isn't part of any run), and agent time you spent switching between two agents (you were there for both).
+
+Unattended time can shrink after the fact. A stretch waiting for your reaction counts as unattended until you react, then flips to watching.
+
+## How it shows up
+
+On your Today timeline it's a hatched block, labelled "Unattended, not counted" in the legend. Counted time is a solid block. Two rules keep the timeline readable:
+
+- Counted stretches no more than 10 minutes apart merge into one block, so a day reads as a few sessions rather than a hundred slivers.
+- Unattended stretches shorter than 2 minutes are left off the timeline. They still count in the Unattended total.
+
+The Unattended number sits next to Hands-on and Watching, but it's not part of your effort. When agents run in parallel, their unattended spans are merged, so two agents running together can't add up to more than the clock.
+
+## How Hindsight notices you left
+
+The daemon on your computer checks every 5 seconds:
+
+1. **Which app is in front.** If it's a terminal, editor or an agent's desktop app (see [where presence is recorded](/counting/hands-on#where-presence-is-recorded)), it's your agent's app. Anything else, or nothing at all, means you left.
+2. **How long since your last keyboard or mouse input.** The operating system's idle timer answers this.
+
+Input in your agent's app is recorded as presence, at most every 15 seconds. When the agent's app stops being in front, Hindsight records a focus loss, which closes the 35-second window on the spot. If you're back within 15 seconds it's a glance and the focus loss is ignored.
+
+A locked screen counts as nothing being in front, and so does a minimized window. When the computer sleeps, no input arrives and nothing is recorded. A run that goes silent for more than 15 minutes (asleep, or stuck on a question) pauses itself.
+
+Focus is tracked per computer. Switching apps on your laptop doesn't cut off a stretch at your desktop, and a glance only counts if you're back on the same machine.
+
+On Linux it depends on the desktop. X11 works everywhere. GNOME on Wayland needs `gsettings set org.gnome.shell introspect true` before it can see which app is focused. Until it can, any input counts. KDE, Sway and Hyprland are covered, and on other Wayland desktops focus is unknown. Where the idle time can't be read at all, nothing is recorded. You can watch what the daemon sees with `hindsight-daemon presence`.
+
+:::tip
+If your time seems to stop when you're plainly there, run `hindsight-daemon presence` in a terminal. It prints the focused app and idle time every second and records nothing.
+:::

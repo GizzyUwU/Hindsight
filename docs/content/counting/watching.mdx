@@ -1,0 +1,68 @@
+---
+title: Watching time
+description: Agent runs that count, how fast you have to react when one finishes, and what happens with several agents at once.
+sidebar:
+  order: 2
+---
+
+Watching time is your agent working while you're there, hands off the keys, following along. It counts the same as hands-on time in your total.
+
+Some of it you earn by doing nothing, which is the reason it has the strictest rules on the site. Anyone could start an agent and walk away if that paid out.
+
+## What counts as a run
+
+A run starts when you send a prompt and ends when the agent stops. Every tool call the agent makes in between (editing a file, running a command, searching) extends it. This works the same for Claude Code, Codex, Cursor, Antigravity, OpenCode and Zed's agent.
+
+Not every run ends cleanly, so Hindsight closes the loose ones:
+
+- **You stopped the agent.** Claude Code doesn't announce that, so the daemon finds it in the session transcript and ends the run where you pressed Esc.
+- **The agent never said it stopped.** The run ends at the earliest of: your next prompt in that session, 5 minutes after the agent's last activity, or now.
+- **The agent went silent for more than 15 minutes.** Your computer slept, or the agent sat waiting on a question nobody answered. The run pauses: it ends 5 minutes after its last activity and starts again when the agent does something. The silence isn't part of any run, so it doesn't count as watching or as unattended.
+
+That last rule is why a laptop lid closed overnight doesn't leave a run open until morning.
+
+## When a run counts as watching
+
+All of these have to be true for a stretch of a run:
+
+1. The agent was working.
+2. You were there. That means keyboard or mouse input in your agent's app, not more than 35 seconds ago, and you hadn't left the app. See [hands-on time](/counting/hands-on#the-35-second-rule).
+3. You weren't also working by hand. Those seconds are hands-on instead.
+4. You'd done something to the work within 5 minutes, before or after: a prompt, an edit, a review, an answer to Byte. See [how far each thing reaches](/counting/hands-on#how-far-each-thing-reaches).
+5. You reacted in time, which is the next section.
+
+If you keep scrolling the output or tapping a key at least every 35 seconds, rule 2 stays true. The 5-minute rule is the one that eventually stops it, unless you keep contributing. That's where [Byte](/counting/check-ins) comes in.
+
+## React within 20 seconds
+
+A stretch where your hands were off only counts if you do something within 20 seconds after it ends. A stretch ends when the agent finishes, when your 35-second window runs out, or when the 5 minutes from rule 4 run out, whichever comes first.
+
+"Something" is any sign you're there: a reply, a scroll, a keypress, opening the diff, answering Byte, stopping the agent. Exactly 20 seconds still counts. 21 doesn't.
+
+Someone actually watching reacts quickly. Someone who wandered off to their phone comes back minutes later. If you're back late, that stretch is unattended instead, and only that stretch. Everything you confirmed earlier stays.
+
+While a stretch is waiting for your reaction, it shows as unattended. When you react, it flips to watching.
+
+## Reading what the agent wrote
+
+When a run finishes, reading its result counts for a while, even without a fresh contribution. How long depends on how much there is to read: the text the agent showed you at 15 characters a second (about 180 words a minute), plus the lines it changed in that session at 2 a second. At least 30 seconds, at most 5 minutes.
+
+So a long answer with a big diff gives you time to read it. Scrolling a two-line answer for ten minutes doesn't. You still have to be there, with input in the agent's app, for it to count.
+
+## Several agents at once
+
+You can keep an eye on two agents and switch between them, and all of that time counts. But the clock never runs faster than real time. Where runs overlap, the time goes to the run whose session you prompted most recently (a tie goes to the run that started first), and that run's project gets it.
+
+Time on the other agent isn't unattended either, because you were right there. If you walk away from both, both are unattended, and they count once against the clock, not twice.
+
+All your computers are counted together, so an agent on your laptop and one on your desktop follow the same rule.
+
+## Short prompts
+
+A prompt like "continue" or "ok" is a quick reply. It only keeps time counting for 1 minute either side, not 5. That's how Hindsight stops someone typing "continue" every few minutes to keep a long run going.
+
+The same goes for a prompt you already sent in the last hour. Pasting the same request again doesn't show anything new.
+
+## Stopping the agent
+
+Pressing Esc in Claude Code ends the run, and counts as a quick reply. It proves you were watching closely enough to see something go wrong, so the watching before it is confirmed. What you do next (usually a new prompt) shows the thought.
