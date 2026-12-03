@@ -30,6 +30,11 @@ const EXE: &str = if cfg!(windows) {
 /// its port, say) isn't relaunched every few seconds.
 const RESTART_GAP: Duration = Duration::from_secs(30);
 
+/// Shown when the daemon holds its port but has stopped answering. Only Linux and macOS
+/// tell this apart (see [`classify_connect`]), so the command is theirs.
+const STUCK: &str = "The tracker is running but has stopped answering. End it \
+    (pkill -f hindsight-daemon) and Hindsight starts a new one.";
+
 /// Keep `daemon.log` around this size.
 const LOG_LIMIT: u64 = 2 * 1024 * 1024;
 
@@ -46,12 +51,40 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
-pub fn is_running(port: u16) -> bool {
-    TcpStream::connect_timeout(
+/// What's on the daemon's port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortState {
+    /// Something accepted the connection.
+    Listening,
+    /// Something holds the port but its queue of connections waiting to be accepted is full:
+    /// a daemon that has stopped answering. Starting another would only fail on the port.
+    Stuck,
+    /// Nothing is listening.
+    Free,
+}
+
+pub fn port_state(port: u16) -> PortState {
+    let result = TcpStream::connect_timeout(
         &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         Duration::from_millis(300),
-    )
-    .is_ok()
+    );
+    classify_connect(result.map(drop))
+}
+
+/// On Linux and macOS a free loopback port refuses at once, and one whose queue is full
+/// drops the attempt, so it times out. Windows retries a refused connect for about two
+/// seconds, so there a timeout most likely means nothing is listening.
+fn classify_connect(result: std::io::Result<()>) -> PortState {
+    match result {
+        Ok(()) => PortState::Listening,
+        Err(e) if cfg!(unix) && e.kind() == std::io::ErrorKind::TimedOut => PortState::Stuck,
+        Err(_) => PortState::Free,
+    }
+}
+
+/// Something holds the daemon's port, answering or not.
+pub fn is_running(port: u16) -> bool {
+    port_state(port) != PortState::Free
 }
 
 /// The daemon installed next to this app.
@@ -167,8 +200,14 @@ impl Supervisor {
         let Some(exe) = &self.exe else {
             return Ok(false);
         };
-        if is_running(port()) {
-            return Ok(false);
+        match port_state(port()) {
+            PortState::Listening => return Ok(false),
+            PortState::Stuck => {
+                // Starting another would fail on the port and hide why.
+                *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = Some(STUCK.into());
+                return Ok(false);
+            }
+            PortState::Free => {}
         }
         {
             let mut last = self.last_start.lock().unwrap_or_else(|e| e.into_inner());
@@ -180,7 +219,7 @@ impl Supervisor {
         let dir = self.data_dir.as_deref().ok_or("no home directory")?;
         let problem = self.problem.clone();
         if let Err(e) = spawn_daemon(exe, dir, problem.clone()) {
-            let why = format!("Windows wouldn't start the tracker: {e}");
+            let why = format!("The tracker couldn't be started: {e}");
             *problem.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
             return Err(why);
         }
@@ -322,6 +361,8 @@ fn exit_reason(code: Option<i32>) -> String {
             "The tracker couldn't start: Windows couldn't load it.".into()
         }
         Some(0xC000_0005) => "The tracker crashed.".into(),
+        // `watchdog::EXIT_STUCK` in the daemon.
+        Some(75) => "The tracker got stuck and stopped itself; Hindsight starts it again.".into(),
         Some(0) => "The tracker stopped.".into(),
         Some(c) => format!("The tracker stopped with code {c:#x}."),
         None => "The tracker was stopped.".into(),
@@ -392,6 +433,22 @@ mod tests {
         assert_eq!(exit_reason(Some(0)), "The tracker stopped.");
         assert_eq!(exit_reason(Some(3)), "The tracker stopped with code 0x3.");
         assert_eq!(exit_reason(None), "The tracker was stopped.");
+    }
+
+    #[test]
+    fn a_daemon_that_stopped_answering_is_not_started_twice() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(classify_connect(Ok(())), PortState::Listening);
+        assert_eq!(
+            classify_connect(Err(Error::from(ErrorKind::ConnectionRefused))),
+            PortState::Free
+        );
+        let timed_out = classify_connect(Err(Error::from(ErrorKind::TimedOut)));
+        if cfg!(unix) {
+            assert_eq!(timed_out, PortState::Stuck);
+        } else {
+            assert_eq!(timed_out, PortState::Free);
+        }
     }
 
     fn temp_dir(name: &str) -> PathBuf {
