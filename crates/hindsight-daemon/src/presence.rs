@@ -33,6 +33,7 @@
 //! `presence/linux/mod.rs`); where the focused app can't be known, any input counts, and
 //! where the idle time can't be known, nothing is recorded. Other systems record nothing.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -384,7 +385,67 @@ fn write(db: &Db, now: DateTime<Utc>, events: &[Sampled]) -> Result<()> {
     Ok(())
 }
 
-pub async fn run_loop(db: Db) {
+/// Checks of [`watch_for_stalls`], 30s apart, without a sample before presence counts as
+/// stuck: two minutes.
+const STALL_CHECKS: u32 = 4;
+
+/// Samples taken, for [`watch_for_stalls`]. A count, not a time, so waking from sleep
+/// doesn't look like a stall.
+static SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+/// Start presence on a thread of its own. Asking the OS what's focused and how long since
+/// the last input can block (an X server, a D-Bus service or a compositor socket that stops
+/// answering), and the daemon's runtime has one thread: on it, one stuck call would stop
+/// the local API too, so the app would think the daemon was gone. Here it only stops
+/// presence, which [`watch_for_stalls`] reports in the log.
+///
+/// Call from inside the daemon's runtime (the watch runs there).
+pub fn spawn(db: Db) {
+    let started = std::thread::Builder::new()
+        .name("presence".into())
+        .spawn(move || {
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(run_loop(db)),
+                Err(e) => tracing::warn!(error = %e, "presence: can't start its runtime"),
+            }
+        });
+    match started {
+        Ok(_) => {
+            tokio::spawn(watch_for_stalls());
+        }
+        Err(e) => tracing::warn!(error = %e, "presence: can't start its thread"),
+    }
+}
+
+/// Logs once when presence stops sampling, and again when it's back.
+async fn watch_for_stalls() {
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    let mut last = SAMPLES.load(Ordering::Relaxed);
+    let mut still = 0;
+    loop {
+        tick.tick().await;
+        let samples = SAMPLES.load(Ordering::Relaxed);
+        if samples != last {
+            if still >= STALL_CHECKS {
+                tracing::info!("presence: answering again");
+            }
+            (last, still) = (samples, 0);
+            continue;
+        }
+        still += 1;
+        if still == STALL_CHECKS {
+            tracing::warn!(
+                "presence: stuck waiting for the OS to say what's focused or how long since \
+                 the last input; nothing is recorded until it answers"
+            );
+        }
+    }
+}
+
+async fn run_loop(db: Db) {
     let apps = agent_apps();
     tracing::info!(
         apps = apps.join(","),
@@ -404,6 +465,7 @@ pub async fn run_loop(db: Db) {
         if let Err(e) = write(&db, now, &events) {
             tracing::warn!(error = %e, "recording presence failed");
         }
+        SAMPLES.fetch_add(1, Ordering::Relaxed);
     }
 }
 

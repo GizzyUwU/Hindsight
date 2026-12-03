@@ -32,8 +32,9 @@ use x11rb::rust_connection::{ReplyError, RustConnection};
 
 use super::Window;
 
-/// Longest wait for the desktop to answer one question. The daemon runs on one thread, so a
-/// hung D-Bus service or socket must not stall it.
+/// Longest wait for the desktop to answer one question, so a hung D-Bus service or socket
+/// doesn't stop presence. X11 calls can't be given one (x11rb blocks until the server
+/// answers); presence runs on its own thread so a stuck X server can't stop the local API.
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Probe {

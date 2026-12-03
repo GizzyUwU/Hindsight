@@ -40,6 +40,7 @@ mod review;
 mod sync;
 mod typing;
 mod wakatime;
+mod watchdog;
 mod zed_agent;
 
 use std::io::Read;
@@ -611,7 +612,9 @@ async fn run(cfg: Config) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "hindsight_daemon=info".into()),
+                // axum's own warnings too: it reports a listener that can't accept (out of
+                // open files, say) only through its log.
+                .unwrap_or_else(|_| "hindsight_daemon=info,axum=warn".into()),
         )
         .init();
 
@@ -643,7 +646,8 @@ async fn run(cfg: Config) -> Result<()> {
         cfg.clone(),
         state.history.clone(),
     ));
-    tokio::spawn(presence::run_loop(db.clone()));
+    presence::spawn(db.clone());
+    watchdog::start();
     tokio::spawn(zed_agent::run_loop(db.clone()));
 
     axum::serve(listener, api::router(state))
