@@ -1,0 +1,78 @@
+---
+title: Troubleshooting
+description: Where to look first when Hindsight isn't counting, Byte has gone quiet, or a tool won't connect.
+sidebar:
+  order: 0
+---
+
+Most problems come down to one of four things: the tracker isn't running, this computer isn't signed in, a tool isn't connected, or the upload is failing. One command tells you which.
+
+## Ask the tracker
+
+```text
+hindsight-daemon status
+```
+
+The installer doesn't change your `PATH`, so use the full path. The [install page](/getting-started/install#run-the-command-line-tool) has it for each system. You get something like this:
+
+```text
+hindsight-daemon 0.1.1
+  daemon:        running
+  data dir:      C:\Users\you\AppData\Local\hackclub\hindsight\data
+  events:        412 (3 not yet sealed)
+  chain head:    #57 3f9a1c0b7d2e4a55
+  logged in:     yes
+  last sync:     2026-12-03T14:07:12+00:00
+  today:         1 hr 12 mins effort (48 mins hands-on, 24 mins watching), 5 mins unattended, 1 hr 17 mins total, 6 check-ins
+```
+
+Read it top to bottom.
+
+- `daemon: not running` means nothing is collecting or uploading. Go to [the tracker isn't running](/troubleshooting/tracker-not-running).
+- `logged in: no` means nothing can upload. Go to [sign-in problems](/troubleshooting/sign-in-problems).
+- `last sync: never`, or a date from days ago, while you're signed in, means uploads are failing. Go to [time is missing from the dashboard](/troubleshooting/time-missing).
+- `events` not going up while you work with an agent means the tool isn't reaching Hindsight. Go to [a tool isn't connected](/troubleshooting/tool-not-connected).
+- `today: (estimate: server not reachable, this computer only)` means the numbers come from this computer, because the server couldn't be reached.
+
+The same facts are in the app, in Settings > Setup, under **This computer**: whether it's counting, when it last synced, and the app and tracker versions.
+
+## Pick your problem
+
+<CardGroup cols={2}>
+  <Card title="The tracker isn't running" href="/troubleshooting/tracker-not-running" icon="power">
+    "Byte can't find the tracker", or "Tracker not running" under your name.
+  </Card>
+  <Card title="Sign-in problems" href="/troubleshooting/sign-in-problems" icon="key-round">
+    Not signed in, an expired code, or a computer that was signed out from somewhere else.
+  </Card>
+  <Card title="A tool isn't connected" href="/troubleshooting/tool-not-connected" icon="plug">
+    Hooks missing, a warning during setup, or Codex not trusting them yet.
+  </Card>
+  <Card title="Byte doesn't pop up" href="/troubleshooting/byte-not-showing" icon="message-circle">
+    When he asks, and why he stays quiet.
+  </Card>
+  <Card title="Time is missing from the dashboard" href="/troubleshooting/time-missing" icon="clock">
+    Uploads, error messages, and time that was never counted.
+  </Card>
+</CardGroup>
+
+## The log files
+
+Everything below is in the data folder:
+
+| System | Data folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\hackclub\hindsight\data` |
+| macOS | `~/Library/Application Support/org.hackclub.hindsight` |
+| Linux | `~/.local/share/hindsight` |
+
+| File | What's in it |
+| --- | --- |
+| `daemon.log` | What the tracker prints while it runs: sync results, warnings, and why it stopped. When it passes 2 MB it's renamed `daemon.old.log` and a new one starts. |
+| `connect.log` | One line per tool from the last time the app connected your tools. |
+| `update.log` | What the updater downloaded and installed, and why an update failed. |
+| `emit.log` | Errors from hooks, one line each, starting `emit error:`. Deleted when it passes 256 KB. |
+
+The tracker logs at `info` level by default. To see more, set the `RUST_LOG` environment variable to `hindsight_daemon=debug` and run `hindsight-daemon run` yourself in a terminal. Quit Hindsight and stop the running tracker first, because only one can use the port at a time.
+
+Still stuck? Open an issue on [GitHub](https://github.com/MIXIDtheSilly/Hindsight/issues) and paste the relevant lines from `daemon.log`. They can include folder names from your computer, so read them before you post.

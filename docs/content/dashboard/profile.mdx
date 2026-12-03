@@ -1,0 +1,53 @@
+---
+title: Profile and public stats
+description: What your profile holds, what the Public stats switch shares, and what a stranger can and can't see.
+sidebar:
+  order: 7
+---
+
+Two things get called your profile: the details on your account (name, username, picture, country, time zone) and your public stats. Both live in Settings. Details are on the Profile tab, and the public switch is on the Privacy tab.
+
+## Your details
+
+You get an account the first time you sign in with Hack Club. Hindsight names it after your Slack display name and copies your Slack picture, once. After that they're yours to change.
+
+In Settings, Profile, you can change:
+
+- **Display name**, up to 48 characters. Leave it empty to fall back to your username.
+- **Username**, shown with an @. It takes 2 to 32 lowercase letters, numbers, `-` and `_`, and can't start or end with `-` or `_`. A few words are reserved (like `admin`, `api` and `today`). You can change it **once every 30 days**: the hint says "Once every 30 days." and, after a change, "You can change it again on 14 December."
+- **Country**, or "Not set".
+- **Time zone**. The default is "Your browser’s, wherever you are". Pick one and your days on the dashboard start and end there. The shortcut under the field fills in this browser's or computer's zone.
+
+Press **Save changes** to keep them, or **Discard** in the app to throw your edits away.
+
+On the website you also see your **Email**, read-only. It's copied from your Hack Club account the next time you sign in, and it's never public. Hack Club reviewers can use it to find your account.
+
+The picture has no upload button. It comes from Slack, and **Use Slack name and picture** under Settings, Connections copies it again. See [Slack](/dashboard/slack).
+
+**Sign out** is at the top of the tab. In the app, it asks "Sign out on this computer?" and adds "Your hours stay on your account."
+
+## Public stats
+
+**Public stats** is a switch on the Privacy tab. It starts off. The line under it reads "Anyone can see your hours at @your-username."
+
+There's no profile page on the site to link to. What switching it on opens up is your stats, which anyone can read by username:
+
+```text
+/api/v1/users/<username>/stats
+```
+
+The answer is JSON in the same shape as WakaTime and Hackatime stats, so tools that read those can read yours ([API reference](/developers/api)). By default it covers the last 7 days. You can ask for a window with `start_date` and `end_date` (as `YYYY-MM-DD`), up to 366 days. There's also a live feed at `/ws?username=<username>` that streams updates as your computers sync.
+
+What a stranger gets:
+
+- your username, and the window's start and end,
+- total **Effort** (`total_seconds`), plus **Hands-on** (`human_seconds`), **Watching** (`ai_assisted_seconds`) and **Unattended** (`unattended_seconds`) time,
+- how many check-ins you answered (`checkin_count`),
+- your daily average,
+- your projects, with their names, time and percent.
+
+What they don't get: the text of your notes and check-in answers, snapshots and their pictures, day summaries, your email, your country, or your languages (the stats leave `languages` and `editors` empty).
+
+Switch it off and the same address answers "user not found", exactly as if you'd never signed up. You still see your own stats while signed in. An account that's on hold for review is also never public, whatever the switch says.
+
+For who else can see your data (reviewers, admins, apps you connect), read [who can see what](/privacy/who-can-see).

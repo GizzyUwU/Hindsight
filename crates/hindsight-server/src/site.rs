@@ -28,7 +28,8 @@ pub fn versioned(path: &str) -> String {
 }
 
 /// Serves a site file for any GET or HEAD the API routes don't match; `/` and paths ending
-/// in `/` get that folder's `index.html`.
+/// in `/` get that folder's `index.html`, and so does a folder named without its `/` (the
+/// docs link their pages as `/docs/getting-started`, built as `docs/getting-started/index.html`).
 pub async fn serve(method: Method, uri: Uri) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::NOT_FOUND.into_response();
@@ -39,7 +40,8 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
     } else {
         path.to_string()
     };
-    match Site::get(&path) {
+    let file = Site::get(&path).or_else(|| Site::get(&format!("{path}/index.html")));
+    match file {
         Some(file) => (
             [
                 (header::CONTENT_TYPE, file.metadata.mimetype().to_string()),
@@ -86,7 +88,14 @@ mod tests {
 
     #[tokio::test]
     async fn missing_and_hidden_files_are_not_found() {
-        for path in ["/nope", "/.gitignore", "/../Cargo.toml", "/api/v1/nope"] {
+        // `/assets` is a folder with no index.html of its own
+        for path in [
+            "/nope",
+            "/assets",
+            "/.gitignore",
+            "/../Cargo.toml",
+            "/api/v1/nope",
+        ] {
             assert_eq!(get(path).await.status(), StatusCode::NOT_FOUND, "{path}");
         }
     }

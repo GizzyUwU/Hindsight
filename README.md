@@ -5,8 +5,8 @@
 <p align="center">
   <a href="https://hindsight.mixidthesilly.dev">Website</a> ·
   <a href="https://github.com/MIXIDtheSilly/Hindsight/releases">Download</a> ·
-  <a href="INSTALL.md">Install guide</a> ·
-  <a href="docs/how-it-works.md">How it works</a>
+  <a href="https://hindsight.mixidthesilly.dev/docs">Docs</a> ·
+  <a href="https://hindsight.mixidthesilly.dev/docs/counting">How it works</a>
 </p>
 
 Hindsight is an open-source time tracker for [Hack Club](https://hackclub.com). It counts the
@@ -28,7 +28,7 @@ whichever of these you already have.
 Grab the installer for Windows, macOS or Linux from
 [Releases](https://github.com/MIXIDtheSilly/Hindsight/releases) and run it. Byte handles the
 rest: you sign in with Hack Club, he connects your tools, and you're done. After that it keeps
-itself up to date. If you want the details, they're in [INSTALL.md](INSTALL.md).
+itself up to date. If you want the details, they're in [the install guide](https://hindsight.mixidthesilly.dev/docs/getting-started/install).
 
 ## Privacy
 
@@ -36,18 +36,18 @@ Hindsight never stores your prompts or your code. It keeps timings, lengths, lin
 hashes, and the counting happens on the server so nobody can just report extra hours. The one
 exception is what you type to Byte yourself: it's yours to read back, and Hindsight's
 reviewers can open it only when checking activity that looks forged. Your stats stay private
-unless you make them public. [docs/privacy.md](docs/privacy.md) has the full list of what's
+unless you make them public. [The privacy docs](https://hindsight.mixidthesilly.dev/docs/privacy) have the full list of what's
 recorded, what gets uploaded and who can see it.
 
 ## More
 
-- [How time is counted](docs/how-it-works.md): the rules, the dashboard, and how the pieces fit together
-- [Privacy](docs/privacy.md): what's recorded, what's uploaded, who can see it
-- [Development](docs/development.md): running the server, daemon and app locally
+- [How time is counted](https://hindsight.mixidthesilly.dev/docs/counting): the rules, the dashboard, and how the pieces fit together
+- [Privacy](https://hindsight.mixidthesilly.dev/docs/privacy): what's recorded, what's uploaded, who can see it
+- [Development](https://hindsight.mixidthesilly.dev/docs/developers/run-locally): running the server, daemon and app locally
 - [Contributing](CONTRIBUTING.md)
-- [Self-hosting](deploy/README.md)
-- [Review API](docs/review-api.md): for YSWS programs and review tools reading tracked time
-- [Sign in with Hindsight](docs/oauth.md): OAuth for program sites
+- [Self-hosting](https://hindsight.mixidthesilly.dev/docs/developers/self-hosting)
+- [Review API](https://hindsight.mixidthesilly.dev/docs/developers/api#the-review-api): for YSWS programs and review tools reading tracked time
+- [Sign in with Hindsight](https://hindsight.mixidthesilly.dev/docs/developers/api#sign-in-with-hindsight): OAuth for program sites
 
 ## License
 

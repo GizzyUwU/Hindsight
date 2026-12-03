@@ -1,0 +1,69 @@
+---
+title: Privacy
+description: What Hindsight keeps on your computer, what it sends to the server, and who can see it.
+sidebar:
+  order: 1
+---
+
+Hindsight adds up your time without reading your work. It knows when you sent a prompt and how long it was. It never knows what the prompt said.
+
+## What never leaves your computer
+
+- The text of your prompts, and what the agent replied.
+- Your code, file contents and diffs.
+- File names and paths, as text. Hindsight sends a keyed hash of each one instead.
+- Commit messages, and the output or error text of the agent's tools.
+- Which keys you press, and what's on your screen. The one exception is a snapshot picture, which you ask for yourself.
+
+This isn't a promise in a policy. The event format is closed: it has no field for any of it, and both your computer and the server refuse an event that carries text where text doesn't belong. [What is recorded](/privacy/what-is-recorded) shows a real event.
+
+## What does leave
+
+Hindsight uploads one small event per thing you or your agent did. It's a time, the tool it came from, the project name, and numbers: lengths, line counts, token counts. A few more things travel too:
+
+- Keyed hashes of prompts, sessions and files, made with a key that never leaves your computer.
+- On commits and snapshots, the branch name and the short commit hash.
+- The exact words you write to Byte, in answers and notes. Public stats and the Review API never include them.
+- A one-line summary of each finished day, written by your own agent. It's on by default and you can turn it off.
+- Snapshot pictures, when you take a snapshot. This is on by default and you can turn it off.
+
+[What is uploaded](/privacy/what-is-uploaded) covers when, how and in what shape.
+
+## Who can see it
+
+You can see everything. The public sees nothing until you switch **Public stats** on, and then only your hours per project. Apps you connect see what you allow on the consent page. Hack Club's reviewers can read your time and a text-free timeline through the Review API, and every read is logged. Admins run the review panel, which is a separate private tool.
+
+[Who can see your data](/privacy/who-can-see) has the full picture.
+
+:::note
+Two settings start on: day summaries and snapshot picture uploads. If you'd rather they didn't, turn them off in the app's Settings. [Your account](/privacy/your-account) says where.
+:::
+
+## Check it yourself
+
+Hindsight is open source, so the rules above are in the code. Two commands show you what your own computer is doing:
+
+```bash
+hindsight-daemon status
+hindsight-daemon presence
+```
+
+`status` prints your data folder, how many events are waiting to upload and when the last sync ran. `presence` prints what the focus and idle checks see, once a second, without recording anything.
+
+<CardGroup cols={2}>
+  <Card title="What is recorded" href="/privacy/what-is-recorded" icon="eye">
+    Every field, per editor, agent, Byte and git.
+  </Card>
+  <Card title="What is uploaded" href="/privacy/what-is-uploaded" icon="upload">
+    Batches, the hash chain, receipts and what the server stores.
+  </Card>
+  <Card title="Who can see your data" href="/privacy/who-can-see" icon="users">
+    You, the public switch, apps you connect, reviewers and admins.
+  </Card>
+  <Card title="Reviews" href="/privacy/reviews" icon="search">
+    How odd-looking activity gets checked, and what a reviewer can open.
+  </Card>
+  <Card title="Your account" href="/privacy/your-account" icon="user">
+    Signing out, revoking keys, and what happens to your data.
+  </Card>
+</CardGroup>

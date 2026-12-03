@@ -1,0 +1,61 @@
+---
+title: Quick start
+description: From nothing to your first counted minutes, in about five minutes.
+sidebar:
+  order: 1
+---
+
+You need a [Hack Club](https://hackclub.com) account and one of the tools Hindsight knows about (Claude Code, Codex, Cursor, Antigravity, OpenCode, VS Code or Zed). The rest is a download and a few clicks.
+
+<Steps>
+  <Step title="Download Hindsight">
+    Open the [releases page](https://github.com/MIXIDtheSilly/Hindsight/releases) and grab the file for your computer.
+
+    | Your computer | File |
+    | --- | --- |
+    | Windows | `Hindsight-<version>-Windows-Setup.exe` |
+    | Mac with an M chip | `Hindsight-<version>-macOS-Apple-Silicon.dmg` |
+    | Mac with an Intel chip | `Hindsight-<version>-macOS-Intel.dmg` |
+    | Linux | `Hindsight-<version>-Linux-x64.AppImage` |
+    | Linux on ARM | `Hindsight-<version>-Linux-ARM64.AppImage` |
+
+    Ignore the `-update.tar.gz` files and `latest.json`. Those are for the app updating itself.
+  </Step>
+  <Step title="Run it">
+    Run the installer (Windows), drag the app into Applications (Mac), or make the AppImage executable and open it (Linux). The [install page](/getting-started/install) has the details for each.
+
+    The first time Hindsight opens, it starts Byte's setup instead of the dashboard.
+  </Step>
+  <Step title="Sign in with Hack Club">
+    Click **Sign in with Hack Club**. Your browser opens on a page showing the same code as the app. Check they match and approve it. The app moves on by itself. More in [sign in](/getting-started/sign-in).
+  </Step>
+  <Step title="Let Byte connect your tools">
+    Byte looks for your agents and editors and hooks into each one he finds. A check mark means that tool is ready. Anything he can't set up on his own gets a warning, and the [troubleshooting page](/troubleshooting/tool-not-connected) tells you what to do.
+
+    Codex is the one you have to help: it won't run Hindsight's hooks until you trust them (more on that in [install](/getting-started/install#what-connecting-your-tools-changes)).
+  </Step>
+  <Step title="Finish setup">
+    Setup also asks for a display name, country and time zone, a light or dark look, and two privacy switches. None of it is permanent, so don't overthink it. Click **Take me to the dashboard** at the end.
+  </Step>
+</Steps>
+
+## Check that it's counting
+
+Use your agent the way you normally do: send a prompt, or edit a file in an editor that Byte connected. Then open the dashboard and look at **Today** in the sidebar.
+
+Hindsight uploads once a minute, so give it a minute or two. The last few minutes of the day can still shift a little, because the server settles them as time passes.
+
+Closing the window doesn't stop anything. Hindsight keeps running in your tray, and it opens by itself when your computer starts (you can turn that off in Settings).
+
+Nothing showing up? Start with [time is missing from the dashboard](/troubleshooting/time-missing).
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="How time counts" href="/counting" icon="clock">
+    What keeps the clock going and what stops it.
+  </Card>
+  <Card title="Meet Byte" href="/counting/check-ins" icon="message-circle">
+    Why he pops up, and what to say to him.
+  </Card>
+</CardGroup>

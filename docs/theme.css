@@ -1,0 +1,24 @@
+/* Hindsight's colors, from the dashboard (website/assets/dashboard.css), so the docs feel like
+   the same app. */
+:root {
+  --blume-foreground: #111111;
+  --blume-muted: #f4f4f4;
+  --blume-muted-foreground: #6b6b6b;
+  --blume-border: #e2e2e2;
+  --blume-code-background: #f4f4f4;
+  --blume-content-width: 46rem;
+}
+
+:root[data-theme="dark"] {
+  --blume-foreground: #f1f1f2;
+  --blume-muted: #19191b;
+  --blume-muted-foreground: #9b9ba1;
+  --blume-border: #29292c;
+  --blume-code-background: #19191b;
+}
+
+/* Headings sit a little tighter, like the dashboard's titles. */
+.prose :where(h1, h2, h3) {
+  letter-spacing: -0.035em;
+  font-weight: 500;
+}

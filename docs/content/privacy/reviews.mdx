@@ -1,0 +1,69 @@
+---
+title: Reviews
+description: How odd-looking or forged activity gets caught and checked, and what a reviewer can and can't open.
+sidebar:
+  order: 5
+---
+
+Programs that pay out for hours need to trust them. So Hindsight does two things: the server catches clumsy forgery on its own, and reviewers can look at an account when something seems off. This page covers both, and where the limits are.
+
+## What the server catches by itself
+
+The server works out your time from your events, so editing a total isn't an option. A faked history has to get past these:
+
+- **The hash chain.** Uploaded batches can't be rewritten, reordered or dropped. See [what is uploaded](/privacy/what-is-uploaded#the-hash-chain).
+- **Receipts.** Events can't be backdated more than 20 minutes before a receipt the server already gave your computer. A client that keeps leaving receipts out of its chain gets a counter on its computer's record that reviewers can see. The counter changes nobody's time by itself.
+- **Set-aside events.** Events dated in the future or before 2026-01-01, with impossible numbers, oversized fields or a repeated id, are accepted into the chain but never counted.
+- **Typed or pasted.** Editor edits say how much was typed. A prompt you already sent within the hour only counts for about a minute.
+- **Not you.** Prompts nobody typed (headless runs, a subagent's task, Claude Code's own notices) and commits an agent made don't count as a sign you were there.
+
+A claim also freezes the time behind a ship. See below.
+
+## What a reviewer can open
+
+A reviewer's tool uses the Review API with a key an admin promoted, or an OAuth app an admin verified. Each part of the API needs its own permission, and a key whose owner is held can't use the elevated ones.
+
+| Permission | What it returns |
+|---|---|
+| `users:lookup` | Find an account by email, Hack Club id, Slack id or username. Gives the username, Hack Club id, Slack id, time zone, when the account was made, how many computers are signed in, which tools sent events in the last 90 days, and how many flags are open |
+| `review:time` | Your projects (with a repo link if one is set) and credited time per project and window: Hands-on, Watching, Unattended, check-ins. Also how the work went: the share of committed code you typed, lines typed and not typed, rework rounds, failures steered, how much agent code was kept, time per language and commit counts |
+| `review:timeline` | Spans of credited minutes, time per day or hour, and commit markers: time, project, branch, short hash, files changed, lines added, removed and typed, and whether an agent made it |
+| `review:flags` | Whether the account is held, and how many flags it has, by category. Never the checks behind them |
+| `review:events` | A day's events, one by one, with no text |
+| `review:claims` | Freeze a ship's time into a signed claim, and read claims back |
+
+The event timeline is the deepest one. It's built field by field from an allowed list, so a field added to events later never shows up in it by accident. For each event it gives the time, the kind, the tool, whether an agent made it, the app, project, tool name, language, lengths, typed share, deleted keys, line and file counts, duration, whether a tool call failed, interrupts, the check-in kind, the model, output tokens and reply length.
+
+## What a reviewer can't open through the API
+
+- Your prompts or code. They were never recorded.
+- Your Byte answers and notes. The timeline shows that a check-in happened and whether it was a question, a note or a snapshot, never what you wrote.
+- Hashes of any kind, and branch names on events. Branch names appear only on commit markers.
+- Snapshot pictures. Pictures are served only to you.
+- Your set-aside events, receipts and the contents of your batches.
+
+You can read this straight out of the code: the timeline's test puts a secret note, a hash and a branch name on an event and checks none of them come out.
+
+## About your words to Byte
+
+Your answers and notes are stored with your events, in plain text. The Review API doesn't return them. Your own computers can read them back, and nothing else that's public or API-facing does.
+
+What a person on the admin panel sees isn't something these docs can promise. The panel is a separate private project, and its code isn't in the Hindsight repository. It reads the same database that holds your events, so treat what you write to Byte as something Hindsight's admins could in principle read, and write it with that in mind. If that's a problem, skip Byte's questions: a skip records nothing.
+
+## Claims
+
+When a program records a ship, it can freeze the time behind it into a claim. The claim holds the projects and window, the totals as they were, which crediting rules were used, the newest batch of each of your computers, and who asked. The server signs it with an ed25519 key, and the public key is at `/.well-known/hindsight-claims.pub`. Reading a claim back also says whether working the time out again now gives the same figures. You see your claims on the project's page on the website.
+
+## Every read is logged
+
+Every read of your data by a key or an app that isn't yours is written to a log: which key or app, which endpoint and the window and projects asked for. Looking you up by email logs how you were found (`email`), never the address.
+
+The email you were looked up by travels only in a request body, so addresses stay out of URLs and server logs.
+
+:::note
+The log is stored, and the schema says it's meant to show up in Settings as "Who looked at your time". The Settings page doesn't have that section yet, so for now you can't see the log yourself.
+:::
+
+## Held accounts
+
+An admin can hold an account that's under review. A held account's owner still sees all of their own data, but nobody else sees any of it, public or not, and the account can't submit. Review API answers about it say `held: true`, so a reviewer always knows.

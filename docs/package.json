@@ -1,0 +1,14 @@
+{
+  "name": "hindsight-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "docs:dev": "blume dev",
+    "docs:build": "blume build",
+    "docs:website": "blume build && node to-website.mjs",
+    "docs:doctor": "blume doctor"
+  },
+  "dependencies": {
+    "blume": "2.2.7"
+  }
+}

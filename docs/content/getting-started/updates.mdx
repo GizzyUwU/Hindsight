@@ -1,0 +1,45 @@
+---
+title: Updates
+description: Hindsight updates itself in the background. Here's when, what you'll see, and how to check or do it by hand.
+sidebar:
+  order: 4
+---
+
+You don't have to do anything. An installed Hindsight looks for a newer version a minute after it starts, then again every 6 hours. It reads `latest.json` from the newest published release on the [releases page](https://github.com/MIXIDtheSilly/Hindsight/releases), so a release only reaches you once it's published.
+
+## What happens
+
+When there's a newer version, Hindsight downloads it quietly and checks its signature against the public key built into your copy. A file that doesn't match is refused.
+
+Then it waits until no window is open. The dashboard and Byte's popup both count, and Hindsight looks again every minute. If you leave the dashboard open all day, the update waits all day. Close the window (that only hides it) and the update goes ahead.
+
+Then it installs and starts again in your tray. It doesn't open the dashboard, even if you had opened the app by hand before the update.
+
+How the new version gets in depends on the system:
+
+- On Windows, the installer runs quietly. It stops the app and the tracker, replaces the files, and starts the app again. It doesn't disconnect your tools, since this isn't an uninstall.
+- On macOS and Linux, the app replaces itself and restarts. The tracker from the old version is still running at that point, so the new app stops it and starts its own.
+
+A development build never updates itself, and neither does a copy that isn't installed.
+
+## Which version do I have?
+
+Open Settings > Setup. The **Version** row shows the app and the tracker, like `App 0.1.1 · Tracker 0.1.1`.
+
+## Check the update log
+
+Everything the updater does goes to `update.log` in the [data folder](/getting-started/install#where-hindsight-keeps-its-files). Each line starts with a Unix timestamp:
+
+```text
+1764000000 downloading 0.1.2
+1764000040 installing 0.1.2
+1764000040 update failed: <reason>
+```
+
+Only the failure line has a reason after it. The file is deleted once it passes 256 KB, so it never grows large.
+
+If an update fails, you stay on the version you have and Hindsight tries again at the next check. Nothing breaks.
+
+## Update by hand
+
+Download the newest file for your system from the releases page and install it the way you did the first time. On Windows, run the new `Setup.exe` over the old install. It stops the running app first.

@@ -1,0 +1,96 @@
+---
+title: Your dashboard
+description: Where your hours show up, and what every number on the Home page means.
+sidebar:
+  order: 1
+---
+
+Your dashboard lives in two places. The desktop app has it in its window, and the website has it once you sign in with Hack Club. They show the same pages with the same names, so everything here applies to both.
+
+Both draw from the server's official numbers, which cover every computer you've signed in on. If the app can't reach the server, it counts this computer alone and tells you: a small "This computer" tag on Home, and "Estimated on this computer: the server isn’t reachable" on Today.
+
+On the website, a brand new account sees "Nothing counted yet" until you install the app, sign in there with the same Hack Club account and do some work. Your hours show up a few minutes after you start.
+
+## The pages
+
+<CardGroup cols={2}>
+  <Card title="Home" icon="house">
+    Your totals for the last 7 days, 30 days or all time. Read on.
+  </Card>
+  <Card title="Today" href="/dashboard/today" icon="calendar-days">
+    The timeline of your day, hour by hour.
+  </Card>
+  <Card title="Projects" href="/dashboard/projects" icon="folder-git-2">
+    Every project, and a page for each.
+  </Card>
+  <Card title="Usage" href="/dashboard/usage" icon="chart-column-stacked">
+    Agent tokens and what they would cost.
+  </Card>
+  <Card title="Recaps" href="/dashboard/recaps" icon="scroll-text">
+    Day by day, by week or month.
+  </Card>
+  <Card title="Snapshots" href="/dashboard/snapshots" icon="camera">
+    A picture of your screen with the branch and commit.
+  </Card>
+</CardGroup>
+
+The gear next to your name opens [Settings](/dashboard/settings). Admins also get an "Admin" link on the website.
+
+## Home
+
+The top of Home says "Good morning", "Good afternoon" or "Good evening" with your first name (and "Up late" between midnight and 5). Under it, a switch picks the range: **7 days**, **30 days** or **All time**. Everything below follows it. The line above the greeting says what the range covers, like "Mon 24 Nov to today" or "Since 3 November".
+
+### The big number
+
+The dark panel shows your **Effort** for the range: hands-on time plus watching time. The bar underneath splits it, and the key reads something like "62% hands-on" and "38% watching".
+
+Hands-on is you at the keyboard. Watching is your agent working while you're still there for it. Unattended time, where the agent kept running after you left, never counts toward Effort. [How time counts](/counting) has the rules.
+
+Next to it sit four quick facts:
+
+- **Top project**: the project with the most effort, and how much.
+- **Top language** and **Top tool**: the biggest of each, as a share of what counted. Top language skips the "Other" bucket.
+- **Best day**: your single biggest day in the range.
+
+### The cards
+
+**Projects** draws a bar per project, split into hands-on and watching, with the hands-on share beside the name. On the website it shows your top six and a "Show all" link.
+
+**Where the time went** is a ring with three slices: Hands-on, Watching, and Unattended. The unattended slice is hatched and labelled "Not counted". Under the title it tells you how many days were active and how much you averaged on each.
+
+**Languages** and **Tools** rank what you worked in and with. Each shows its top six, and Languages folds the rest into "Other". See [projects and languages](/counting/projects-and-languages) for how they're picked.
+
+**Every day** is a calendar with one square per day since you started. Darker means more, in four steps: under 1 hour, 1 to 2 hours, 2 to 3.5 hours, and 3.5 hours or more. Days before your range starts are faded.
+
+**Habits** shows your streak (days in a row with counted time), your **Longest run**, your **Busiest day** (the weekday you average the most on), and what a typical one of those adds up to, like "Typical Tuesday".
+
+:::note
+The streak counts back from today. If you haven't counted anything yet today, it reads 0 until you do.
+:::
+
+### How you steer
+
+This card is about how you work with your agent, not how long.
+
+- **reprompts per session** is how many prompts you send after the first one in an agent session. Lower means the agent got it sooner. A small arrow compares it with the stretch before your range, like "↓ from 2.1". That's the comparison with the previous 7 or 30 days. "All time" has nothing before it, so no arrow.
+- **AI code kept** is the share of agent-written lines that were still in your repo a week later.
+- **Code by you** is the share of committed lines you typed yourself.
+- **Rework rounds** counts the times you sent a file back to the agent.
+- **Failures you steered through** counts tool calls that failed, where you told the agent what to do and it then worked.
+- **Check-ins** is how many of Byte's questions you answered.
+
+AI code kept only looks at code old enough to judge, so the newest week is never in it. These numbers are shown, never counted: none of them add time.
+
+### Tokens and cost
+
+**Tokens** is how many tokens your agents used. **At API prices** is what that would cost if you paid per token. The website adds **Per active day**. The app shows **What you paid** instead, worked out from your plan: set it under Settings, Tracking, "AI subscriptions, per month", or tap "Set your plan" right there on the card. The website can't know your plan, so it doesn't show that line.
+
+"By model and day" opens [Usage](/dashboard/usage).
+
+## Good to know
+
+Durations round down to the minute, so 59 seconds reads as "0m" and an hour and five minutes reads "1h 05m".
+
+Days are your days. The website draws them in the time zone you picked in [Settings](/dashboard/settings#profile), or your browser's if you didn't pick one.
+
+The website holds about a year of history (371 days). The app holds 400 days.

@@ -1,0 +1,18 @@
+import { defineMeta } from "blume";
+
+export default defineMeta({
+  title: "Editors and agents",
+  icon: "plug",
+  order: 3,
+  pages: [
+    "index",
+    "claude-code",
+    "codex",
+    "cursor",
+    "antigravity",
+    "opencode",
+    "vscode",
+    "zed",
+    "other-editors",
+  ],
+});
